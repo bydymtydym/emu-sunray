@@ -1,0 +1,36 @@
+#!/usr/bin/expect -f
+# telnet.exp IP ПАРОЛЬ "команда1" ["команда2" ...] — telnet root@IP, выполнить команды по
+# очереди (каждая — короткой строкой: терминал Solaris режет строки длиннее ~256 символов).
+# Код выхода: 0 — все команды выполнены, 2 — нет входа, 3 — таймаут. Таймаут команды: $env(TMO) или 900 с.
+set ip [lindex $argv 0]; set pw [lindex $argv 1]; set cmds [lrange $argv 2 end]
+set timeout 60
+if {[info exists env(TMO)]} { set ctmo $env(TMO) } else { set ctmo 900 }
+spawn telnet $ip
+expect {
+    "login: " {}
+    timeout { puts "\n@@NO-LOGIN-PROMPT"; exit 2 }
+    eof     { puts "\n@@CONNECT-FAILED"; exit 2 }
+}
+send "root\r"
+expect "Password:" {} timeout { exit 2 }
+sleep 1
+send "$pw\r"
+expect {
+    -re {\n[^\n]*# $} {}
+    "Login incorrect" { puts "\n@@LOGIN-INCORRECT"; exit 2 }
+    timeout { exit 2 }
+}
+# однозначное приглашение, чтобы не путать с выводом команд
+send "PS1='ZT# '\r"
+expect -re {\nZT# $}
+set timeout $ctmo
+foreach c $cmds {
+    send "$c\r"
+    expect {
+        -re {\nZT# $} {}
+        timeout { puts "\n@@CMD-TIMEOUT: $c"; exit 3 }
+    }
+}
+send "exit\r"
+expect eof
+exit 0
