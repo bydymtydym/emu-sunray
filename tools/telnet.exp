@@ -15,8 +15,9 @@ send "root\r"
 expect "Password:" {} timeout { exit 2 }
 sleep 1
 send "$pw\r"
+# приглашение root может быть цветным (на некоторых серверах: «#\e[00m ») — коды цвета после «#»
 expect {
-    -re {\n[^\n]*# $} {}
+    -re {\n[^\n]*#(\x1b\[[0-9;]*m)* *$} {}
     "Login incorrect" { puts "\n@@LOGIN-INCORRECT"; exit 2 }
     timeout { exit 2 }
 }
