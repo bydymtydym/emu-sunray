@@ -1,0 +1,11 @@
+# Программный клиент Sun Ray (исследование)
+
+Подробности протокола и ход работы — `docs/srss-client/notes.md`.
+
+- `srclient.c` — клиент на C/Xlib (окно X, клавиатура, мышь, курсор, повтор потерянного):
+  - Debian: `cc -O2 -o srclient srclient.c -lX11`
+  - Solaris 10 (Sun Studio): `/opt/SUNWspro/bin/cc -O -o srclient srclient.c
+    -I/usr/openwin/include -L/usr/openwin/lib -R/usr/openwin/lib -lX11 -lsocket -lnsl`
+  - запуск: `srclient [-g WxH] [-n SN] СЕРВЕР` (SN — 12 hex, «MAC» терминала; у каждого клиента свой)
+- `sr_client.py`, `srproto.py` — прототип на Python (кадр в PPM, ввод по сценарию `SR_SCRIPT`).
+- `probe_auth.py` — только аутентификация; `pcapdump.py`, `replay.py` — разбор записей tcpdump.

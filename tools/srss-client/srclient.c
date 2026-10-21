@@ -1,0 +1,444 @@
+/*
+ * srclient.c — software Sun Ray DTU for SRSS 4.0 (X11 window, keyboard, mouse).
+ * Protocol: docs/srss-client/notes.md (reverse engineered). Builds on Linux and Solaris 10:
+ *   Linux:      cc -O2 -o srclient srclient.c -lX11
+ *   Solaris 10: cc -O -o srclient srclient.c -I/usr/openwin/include -L/usr/openwin/lib \
+ *               -R/usr/openwin/lib -lX11 -lsocket -lnsl
+ * Usage: srclient [-g WxH] [-n SN] SERVER
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
+#include <sys/types.h>
+#include <sys/time.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/keysym.h>
+
+#define FW "4.3_146928-03_2011.10.10.14.05,Boot:MfgPkg_5.01_4.2_2010.03.16.12.44"
+#define HW "SunRayP9"
+
+static int W = 1024, H = 768;
+static char SN[32] = "080020fe0002";
+static Display *dpy;
+static Window win;
+static GC gc;
+static XImage *img;
+static unsigned char *fbuf;          /* RGB, W*H*3 — model of the DTU screen */
+static int dx0, dy0, dx1, dy1;       /* dirty rectangle */
+static int tsock = -1, usock = -1;
+static struct sockaddr_in srv;
+static int have_srv;
+static unsigned short seq, rnd = 2, ack;
+static int pn;
+static struct timeval t0;
+static unsigned char pend[65536];
+static int npend;
+static int shiftmask, nkeys;
+static unsigned char keys[6];
+static int buttons, mx, my;
+static int npk, nlost, resync;
+static unsigned int liseq;
+
+static const unsigned char C6[] = {
+    0x00,0x78,0x39,'c','o','m','.','s','u','n','.','c','o','r','o','n','a',':','P','1',':',
+    'S','u','n','R','a','y','P','9','-','4','.','3','_','1','4','6','9','2','8','-','0','3','_',
+    '2','0','1','1','.','1','0','.','1','0','.','1','4','.','0','5',0x1b,0x71,0xd0,0xff,0x00,0x00,
+    0x00,0x3a,0,0,0,0,0,0,0,0,0x00,0x0f,0x00,0x20,0x00,0x06,0x00,0x06,0,0,0,0,0,0,0,0,0x00,0x04,
+    0x02,0x00,0x00,0x1e,0x00,0x0f,0x00,0x00,0x00,0x80,0x00,0x07,0x00,0x2e,0x00,0x80,0x00,0x03,
+    0x00,0x01,0,0,0,0,0,0,0,0 };
+static const unsigned char CB[] = { 0x00,0x18,0x00,0x80,0x00,0x06,0x02,0x80,0xff,0xff,0xff,0xff,
+    0xdc,0xd6,0x00,0x03,0x00,0x03,0xa2,0x4b };
+/* drawing commands we announce (c5): op, parameter as sent by a Sun Ray 3 */
+static const unsigned long CAPS[][2] = { {0xa6,0x1e40d5}, {0xa2,0x1cb001}, {0xa5,0x25e00c},
+    {0xa3,0x27d00c}, {0xa4,0x27d003}, {0xaa,0x001001}, {0xb9,0x002040}, {0xd2,0x011fff} };
+
+static void die(const char *m) { perror(m); exit(1); }
+static unsigned int g16(const unsigned char *p) { return p[0] << 8 | p[1]; }
+static void p16(unsigned char *p, unsigned int v) { p[0] = v >> 8; p[1] = v; }
+static void p32(unsigned char *p, unsigned long v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
+static int rup(int n, int a) { return (n + a - 1) / a * a; }
+static int bmlen(int w, int h) { return rup(rup(w, 8) / 8 * h, 4); }
+static double now(void) { struct timeval t; gettimeofday(&t, 0); return t.tv_sec + t.tv_usec / 1e6; }
+static unsigned long ms(void)
+{
+    struct timeval t; gettimeofday(&t, 0);
+    return ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_usec - t0.tv_usec) / 1000) & 0xffffff;
+}
+
+/* ---------- framebuffer ---------- */
+static void dirty(int x, int y, int w, int h)
+{
+    if (w <= 0 || h <= 0) return;
+    if (dx1 <= dx0) { dx0 = x; dy0 = y; dx1 = x + w; dy1 = y + h; return; }
+    if (x < dx0) dx0 = x;
+    if (y < dy0) dy0 = y;
+    if (x + w > dx1) dx1 = x + w;
+    if (y + h > dy1) dy1 = y + h;
+}
+static void clip(int *x, int *y, int *w, int *h)
+{
+    if (*x < 0) { *w += *x; *x = 0; }
+    if (*y < 0) { *h += *y; *y = 0; }
+    if (*x + *w > W) *w = W - *x;
+    if (*y + *h > H) *h = H - *y;
+}
+static void pset(int x, int y, const unsigned char *rgb)
+{
+    unsigned char *p;
+    if (x < 0 || y < 0 || x >= W || y >= H) return;
+    p = fbuf + (y * W + x) * 3; p[0] = rgb[0]; p[1] = rgb[1]; p[2] = rgb[2];
+}
+static void fill(int x, int y, int w, int h, const unsigned char *rgb)
+{
+    int i, j; clip(&x, &y, &w, &h);
+    for (j = 0; j < h; j++) for (i = 0; i < w; i++) pset(x + i, y + j, rgb);
+    dirty(x, y, w, h);
+}
+static void bitmap(int x, int y, int w, int h, const unsigned char *bm,
+                   const unsigned char *c1, const unsigned char *c0)
+{
+    int r, c, st = rup(w, 8) / 8;
+    for (r = 0; r < h; r++) for (c = 0; c < w; c++) {
+        if (bm[r * st + c / 8] >> (7 - c % 8) & 1) pset(x + c, y + r, c1);
+        else if (c0) pset(x + c, y + r, c0);
+    }
+    dirty(x, y, w, h);
+}
+static void copyarea(int sx, int sy, int x, int y, int w, int h)
+{
+    int r, n; unsigned char *tmp;
+    if (w <= 0 || h <= 0) return;
+    tmp = malloc(w * h * 3);
+    for (r = 0; r < h; r++) {
+        n = w; if (sx + n > W) n = W - sx;
+        if (sy + r >= 0 && sy + r < H && n > 0 && sx >= 0) memcpy(tmp + r * w * 3, fbuf + ((sy + r) * W + sx) * 3, n * 3);
+    }
+    for (r = 0; r < h; r++) {
+        n = w; if (x + n > W) n = W - x;
+        if (y + r >= 0 && y + r < H && n > 0 && x >= 0) memcpy(fbuf + ((y + r) * W + x) * 3, tmp + r * w * 3, n * 3);
+    }
+    free(tmp); dirty(x, y, w, h);
+}
+static void pixels(int x, int y, int w, int h, const unsigned char *d)
+{
+    int r, n, st = rup(3 * w, 4);
+    for (r = 0; r < h; r++) {
+        n = w; if (x + n > W) n = W - x;
+        if (y + r >= 0 && y + r < H && n > 0 && x >= 0) memcpy(fbuf + ((y + r) * W + x) * 3, d + r * st, n * 3);
+    }
+    dirty(x, y, w, h);
+}
+static void cursor(int hx, int hy, int w, int h, const unsigned char *d)
+{
+    Pixmap src, msk; XColor fg, bg; Cursor cur; int st = rup(w, 8) / 8, i, j;
+    char *a = calloc(st * h, 1), *b = calloc(st * h, 1);
+    /* Sun bitmaps: MSB first; X bitmaps: LSB first */
+    for (j = 0; j < st * h; j++) for (i = 0; i < 8; i++) {
+        if (d[8 + j] >> (7 - i) & 1) a[j] |= 1 << i;
+        if (d[8 + bmlen(w, h) + j] >> (7 - i) & 1) b[j] |= 1 << i;
+    }
+    src = XCreateBitmapFromData(dpy, win, a, st * 8, h);
+    msk = XCreateBitmapFromData(dpy, win, b, st * 8, h);
+    fg.red = d[1] << 8; fg.green = d[2] << 8; fg.blue = d[3] << 8;
+    bg.red = d[5] << 8; bg.green = d[6] << 8; bg.blue = d[7] << 8;
+    cur = XCreatePixmapCursor(dpy, src, msk, &fg, &bg, hx < w ? hx : 0, hy < h ? hy : 0);
+    XDefineCursor(dpy, win, cur);
+    XFreePixmap(dpy, src); XFreePixmap(dpy, msk); free(a); free(b);
+}
+static void flush_screen(void)
+{
+    int x, y, w, h; unsigned char *p;
+    if (dx1 <= dx0) return;
+    x = dx0; y = dy0; w = dx1 - dx0; h = dy1 - dy0; clip(&x, &y, &w, &h);
+    dx0 = dx1 = 0;
+    if (w <= 0 || h <= 0) return;
+    {
+        int i, j;
+        for (j = y; j < y + h; j++) for (i = x; i < x + w; i++) {
+            p = fbuf + (j * W + i) * 3;
+            XPutPixel(img, i, j, (unsigned long)p[0] << 16 | p[1] << 8 | p[2]);
+        }
+    }
+    XPutImage(dpy, win, gc, img, x, y, x, y, w, h);
+}
+
+/* ---------- protocol ---------- */
+static void tsend(const char *s)
+{
+    if (write(tsock, s, strlen(s)) < 0) die("tcp write");
+}
+static void usend(const unsigned char *payload, int n, int newround)
+{
+    unsigned char b[2048];
+    if (!have_srv) return;
+    seq++; if (newround) rnd++;
+    p16(b, seq); p16(b + 2, 0); p16(b + 4, rnd); p16(b + 6, 0x07d0); p16(b + 8, 0x0100);
+    p16(b + 10, 0x00ff); p16(b + 12, ack); p16(b + 14, 0x0900);   /* 0x0908 = LZ wanted */
+    if (!payload) { b[16] = b[17] = 0; n = 2; } else memcpy(b + 16, payload, n);
+    sendto(usock, (char *)b, 16 + n, 0, (struct sockaddr *)&srv, sizeof srv);
+}
+static int word(unsigned char *p, int type) { p32(p, (unsigned long)type << 24 | ms()); return 4; }
+static void send_kbd(void)
+{
+    unsigned char b[16]; int i;
+    word(b, 0xc1); p16(b + 4, 0x21); p16(b + 6, shiftmask);
+    for (i = 0; i < 6; i++) b[8 + i] = i < nkeys ? keys[i] : 0;
+    b[14] = b[15] = 0; usend(b, 16, 1);
+}
+static void send_mouse(void)
+{
+    unsigned char b[12];
+    word(b, 0xc2); p16(b + 4, 0x40 | buttons); p16(b + 6, mx); p16(b + 8, my); p16(b + 10, 0);
+    usend(b, 12, 1);
+}
+static void startup(void)
+{
+    unsigned char b[512]; int n = 0; unsigned int i;
+    usend(0, 0, 0);
+    n = word(b, 0xc6); memcpy(b + n, C6, sizeof C6); usend(b, n + sizeof C6, 0);
+    n = word(b, 0xc7);
+    p16(b + n, 0); p16(b + n + 2, 0); p16(b + n + 4, 0x1400); p16(b + n + 6, 0x0640); n += 8;
+    for (i = 0; i < 2; i++) { p16(b + n, 0); p16(b + n + 2, 0); p16(b + n + 4, W); p16(b + n + 6, H); n += 8; }
+    usend(b, n, 0);
+    send_kbd(); send_mouse();
+    n = 0;
+    for (i = 0; i < sizeof CAPS / sizeof CAPS[0]; i++) {
+        n += word(b + n, 0xc5); p32(b + n, CAPS[i][0] << 24 | CAPS[i][1]); n += 4;
+    }
+    usend(b, n, 1);
+}
+/* length of command data after the 12-byte header; -1 incomplete; -2 unknown */
+static int cmdlen(int op, int w, int h, const unsigned char *d, int avail)
+{
+    switch (op) {
+    case 0xb9: case 0xd1: case 0xd8: return 0;
+    case 0xa1: case 0xa2: case 0xa4: case 0xaa: case 0xab: return 4;
+    case 0xa8: case 0xac: return 8;
+    case 0xaf: return 12;
+    case 0xa3: return 4 + bmlen(w, h);
+    case 0xa5: return 8 + bmlen(w, h);
+    case 0xa9: return 8 + 2 * bmlen(w, h);
+    case 0xa6: return rup(3 * w, 4) * h;
+    case 0xad: return avail < 2 ? -1 : rup((g16(d) & 0xfff) + 2, 4);
+    }
+    return -2;
+}
+static void packet(const unsigned char *p, int n)
+{
+    int i = 0, pad = 0, skip;
+    if (n < 16) return;
+    if (npk && ((g16(p) - ack - 1) & 0xffff) >= 0x8000) return;   /* late (reordered) packet */
+    if (npk && g16(p) != ((ack + 1) & 0xffff)) {
+        /* lost packets: drop the partial command, resume at the first whole command of this
+           packet (header [2] = bytes continuing the previous command), ask for a repaint (c4) */
+        fprintf(stderr, "lost packets %u..%u\n", (ack + 1) & 0xffff, (g16(p) - 1) & 0xffff);
+        nlost++; npend = 0; resync = 1;
+    }
+    ack = g16(p); npk++;
+    skip = resync ? g16(p + 2) : 0;
+    if (16 + skip > n) return;
+    if (npend + n - 16 - skip > (int)sizeof pend) npend = 0;
+    memcpy(pend + npend, p + 16 + skip, n - 16 - skip); npend += n - 16 - skip;
+    while (i + 12 <= npend) {
+        const unsigned char *c = pend + i, *d = c + 12;
+        int op = c[0], x = g16(c + 4), y = g16(c + 6), w = g16(c + 8), h = g16(c + 10);
+        int len = cmdlen(op, w, h, d, npend - i - 12);
+        if (len == -2) { fprintf(stderr, "unknown op %02x (packet %d)\n", op, npk); i = npend; break; }
+        if (len == -1 || i + 12 + len > npend) break;
+        if (resync && op != 0xaf) {
+            unsigned int is = g16(c + 2);
+            if (((is - liseq - 1) & 0xffff) != 0 && ((is - liseq) & 0xffff) < 0x8000) {
+                unsigned char b[16];
+                word(b, 0xc4); p32(b + 4, 1); p32(b + 8, (liseq + 1) & 0xffff); p32(b + 12, (is - 1) & 0xffff);
+                usend(b, 16, 1);
+                fprintf(stderr, "repaint requested: iseq %u..%u\n", (liseq + 1) & 0xffff, (is - 1) & 0xffff);
+            }
+            resync = 0;
+        }
+        if (op != 0xaf) liseq = g16(c + 2);
+        switch (op) {
+        case 0xa2: fill(x, y, w, h, d + 1); break;
+        case 0xa3: bitmap(x, y, w, h, d + 4, d + 1, 0); break;
+        case 0xa5: bitmap(x, y, w, h, d + 8, d + 5, d + 1); break;
+        case 0xa4: copyarea(g16(d), g16(d + 2), x, y, w, h); break;
+        case 0xa6: pixels(x, y, w, h, d); break;
+        case 0xa9: cursor(x, y, w, h, d); break;
+        case 0xaf: pad = 1; break;
+        }
+        i += 12 + len;
+    }
+    memmove(pend, pend + i, npend - i); npend -= i;
+    if (pad || npk % 8 == 0) usend(0, 0, 0);
+}
+
+/* X keysym -> USB HID usage */
+static int hidcode(KeySym k)
+{
+    if (k >= XK_a && k <= XK_z) return 4 + (k - XK_a);
+    if (k >= XK_A && k <= XK_Z) return 4 + (k - XK_A);
+    if (k >= XK_1 && k <= XK_9) return 0x1e + (k - XK_1);
+    if (k >= XK_F1 && k <= XK_F12) return 0x3a + (k - XK_F1);
+    switch (k) {
+    case XK_0: return 0x27; case XK_Return: return 0x28; case XK_Escape: return 0x29;
+    case XK_BackSpace: return 0x2a; case XK_Tab: return 0x2b; case XK_space: return 0x2c;
+    case XK_minus: return 0x2d; case XK_equal: return 0x2e; case XK_bracketleft: return 0x2f;
+    case XK_bracketright: return 0x30; case XK_backslash: return 0x31; case XK_semicolon: return 0x33;
+    case XK_apostrophe: return 0x34; case XK_grave: return 0x35; case XK_comma: return 0x36;
+    case XK_period: return 0x37; case XK_slash: return 0x38; case XK_Caps_Lock: return 0x39;
+    case XK_Print: return 0x46; case XK_Scroll_Lock: return 0x47; case XK_Pause: return 0x48;
+    case XK_Insert: return 0x49; case XK_Home: return 0x4a; case XK_Prior: return 0x4b;
+    case XK_Delete: return 0x4c; case XK_End: return 0x4d; case XK_Next: return 0x4e;
+    case XK_Right: return 0x4f; case XK_Left: return 0x50; case XK_Down: return 0x51;
+    case XK_Up: return 0x52; case XK_Num_Lock: return 0x53; case XK_Menu: return 0x65;
+    }
+    return 0;
+}
+static int modbit(KeySym k)
+{
+    switch (k) {
+    case XK_Control_L: case XK_Control_R: return 0x01; case XK_Shift_L: return 0x02;
+    case XK_Alt_L: return 0x04; case XK_Meta_L: case XK_Super_L: return 0x08;
+    case XK_Shift_R: return 0x20; case XK_ISO_Level3_Shift: case XK_Alt_R: return 0x40;
+    case XK_Meta_R: case XK_Super_R: return 0x80;
+    }
+    return 0;
+}
+static void key(XKeyEvent *e, int down)
+{
+    KeySym k = XLookupKeysym(e, 0); int m = modbit(k), c, i;
+    if (m) { if (down) shiftmask |= m; else shiftmask &= ~m; send_kbd(); return; }
+    if (!(c = hidcode(k))) return;
+    for (i = 0; i < nkeys && keys[i] != c; i++) ;
+    if (down && i == nkeys && nkeys < 6) keys[nkeys++] = c;
+    if (!down && i < nkeys) { memmove(keys + i, keys + i + 1, nkeys - i - 1); nkeys--; }
+    send_kbd();
+}
+
+int main(int argc, char **argv)
+{
+    struct sockaddr_in a; socklen_t al; struct hostent *he; int c, xfd;
+    char line[1024], tbuf[8192]; int tn = 0;
+    double last_cb = 0, last_ka = 0;
+    XSetWindowAttributes wa; Visual *vis; int depth;
+
+    while ((c = getopt(argc, argv, "g:n:")) != -1) {
+        if (c == 'g') sscanf(optarg, "%dx%d", &W, &H);
+        else if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
+        else { fprintf(stderr, "usage: srclient [-g WxH] [-n SN] SERVER\n"); return 2; }
+    }
+    if (optind >= argc) { fprintf(stderr, "usage: srclient [-g WxH] [-n SN] SERVER\n"); return 2; }
+    gettimeofday(&t0, 0);
+
+    /* X window */
+    if (!(dpy = XOpenDisplay(0))) { fprintf(stderr, "cannot open display\n"); return 1; }
+    vis = DefaultVisual(dpy, DefaultScreen(dpy)); depth = DefaultDepth(dpy, DefaultScreen(dpy));
+    if (depth < 24) { fprintf(stderr, "need a 24-bit display\n"); return 1; }
+    wa.background_pixel = BlackPixel(dpy, DefaultScreen(dpy));
+    wa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask |
+                    ButtonReleaseMask | PointerMotionMask | FocusChangeMask;
+    win = XCreateWindow(dpy, DefaultRootWindow(dpy), 0, 0, W, H, 0, depth, InputOutput, vis,
+                        CWBackPixel | CWEventMask, &wa);
+    XStoreName(dpy, win, "Sun Ray");
+    gc = XCreateGC(dpy, win, 0, 0);
+    fbuf = calloc(W * H, 3);
+    img = XCreateImage(dpy, vis, depth, ZPixmap, 0, calloc(W * H, 4), W, H, 32, 0);
+    XMapWindow(dpy, win); XFlush(dpy);
+    xfd = ConnectionNumber(dpy);
+
+    /* UDP socket, TCP auth */
+    if ((usock = socket(AF_INET, SOCK_DGRAM, 0)) < 0) die("socket");
+    memset(&a, 0, sizeof a); a.sin_family = AF_INET;
+    if (bind(usock, (struct sockaddr *)&a, sizeof a) < 0) die("bind");
+    /* big receive buffer (Solaris: up to udp_max_buf, 2 MB by default) */
+    for (c = 8 << 20; c >= 256 << 10; c /= 2)
+        if (setsockopt(usock, SOL_SOCKET, SO_RCVBUF, (char *)&c, sizeof c) == 0) break;
+    al = sizeof a; getsockname(usock, (struct sockaddr *)&a, &al); pn = ntohs(a.sin_port);
+    if (!(he = gethostbyname(argv[optind]))) { fprintf(stderr, "unknown host\n"); return 1; }
+    memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(7009);
+    memcpy(&a.sin_addr, he->h_addr, 4);
+    if ((tsock = socket(AF_INET, SOCK_STREAM, 0)) < 0) die("socket");
+    if (connect(tsock, (struct sockaddr *)&a, sizeof a) < 0) die("connect 7009");
+    sprintf(line, "infoReq MTU=1500 _=1 barrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
+            "id=%s initState=1 pn=%d startRes=%dx%d:%dx%d state=disconnected tokenSeq=1 type=pseudo "
+            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", SN, pn, W, H, W, H, FW, HW, SN);
+    tsend(line);
+
+    for (;;) {
+        fd_set rf; struct timeval tv; int r; double t;
+        FD_ZERO(&rf); FD_SET(tsock, &rf); FD_SET(usock, &rf); FD_SET(xfd, &rf);
+        tv.tv_sec = 0; tv.tv_usec = XPending(dpy) ? 0 : 50000;
+        r = select((tsock > usock ? (tsock > xfd ? tsock : xfd) : (usock > xfd ? usock : xfd)) + 1,
+                   &rf, 0, 0, &tv);
+        if (r < 0 && errno != EINTR) die("select");
+        if (r > 0 && FD_ISSET(tsock, &rf)) {
+            int n = read(tsock, tbuf + tn, sizeof tbuf - 1 - tn); char *nl;
+            if (n <= 0) { fprintf(stderr, "server closed the connection\n"); return 1; }
+            tn += n; tbuf[tn] = 0;
+            while ((nl = memchr(tbuf, '\n', tn))) {
+                char *s = tbuf; int l = nl - tbuf;
+                *nl = 0; while (l > 0 && !*s) { s++; l--; }
+                if (*s) fprintf(stderr, "S> %s\n", s);
+                if (!strncmp(s, "connInf", 7)) {
+                    sprintf(line, "connRsp _=1 access=allowed pn=%d state=connected tokenSeq=1 "
+                            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", pn, FW, HW, SN);
+                    tsend(line);
+                }
+                tn -= nl + 1 - tbuf; memmove(tbuf, nl + 1, tn);
+            }
+        }
+        if (r > 0 && FD_ISSET(usock, &rf)) {
+            unsigned char b[65536]; int n;
+            al = sizeof a;
+            while ((n = recvfrom(usock, (char *)b, sizeof b, 0, (struct sockaddr *)&a, &al)) > 0) {
+                if (!have_srv) { srv = a; have_srv = 1; startup(); }
+                packet(b, n);
+                {   fd_set f2; struct timeval z = {0, 0}; FD_ZERO(&f2); FD_SET(usock, &f2);
+                    if (select(usock + 1, &f2, 0, 0, &z) <= 0) break; }
+                al = sizeof a;
+            }
+            flush_screen();
+        }
+        while (XPending(dpy)) {
+            XEvent e; XNextEvent(dpy, &e);
+            switch (e.type) {
+            case Expose: dirty(e.xexpose.x, e.xexpose.y, e.xexpose.width, e.xexpose.height);
+                flush_screen(); break;
+            case KeyPress: key(&e.xkey, 1); break;
+            case KeyRelease:
+                if (XEventsQueued(dpy, QueuedAfterReading)) {   /* drop X autorepeat */
+                    XEvent nx; XPeekEvent(dpy, &nx);
+                    if (nx.type == KeyPress && nx.xkey.time == e.xkey.time &&
+                        nx.xkey.keycode == e.xkey.keycode) { XNextEvent(dpy, &nx); break; }
+                }
+                key(&e.xkey, 0); break;
+            case MotionNotify: mx = e.xmotion.x; my = e.xmotion.y; send_mouse(); break;
+            case ButtonPress: case ButtonRelease: {
+                int bit = e.xbutton.button == 1 ? 1 : e.xbutton.button == 2 ? 2 :
+                          e.xbutton.button == 3 ? 4 : 0;
+                mx = e.xbutton.x; my = e.xbutton.y;
+                if (bit) { if (e.type == ButtonPress) buttons |= bit; else buttons &= ~bit; }
+                send_mouse(); break; }
+            case FocusOut: if (nkeys || shiftmask) { nkeys = 0; shiftmask = 0; send_kbd(); } break;
+            }
+        }
+        t = now();
+        if (have_srv && t - last_cb > 0.5) {
+            unsigned char b[32]; int n = word(b, 0xcb); memcpy(b + n, CB, sizeof CB);
+            usend(b, n + sizeof CB, 1); last_cb = t;
+        }
+        if (t - last_ka > 20) {
+            sprintf(line, "keepAliveReq _=1 state=connected pn=%d fw=%s hw=%s namespace=IEEE802 sn=%s\n",
+                    pn, FW, HW, SN);
+            if (last_ka > 0) tsend(line);
+            last_ka = t;
+        }
+        XFlush(dpy);
+    }
+}
