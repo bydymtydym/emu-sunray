@@ -4,7 +4,7 @@
  *   Linux:      cc -O2 -o srclient srclient.c -lX11
  *   Solaris 10: cc -O -o srclient srclient.c -I/usr/openwin/include -L/usr/openwin/lib \
  *               -R/usr/openwin/lib -lX11 -lsocket -lnsl
- * Usage: srclient [-g WxH] [-n SN] [-c CARDTYPE.ID] [-a AUDIOFILE] SERVER
+ * Usage: srclient [-g WxH] [-n SN] [-c CARDTYPE.ID] [-a AUDIOFILE] [-k LAYOUT] SERVER
  *   -c: emulated smart card token; -a: write sound (b1, 48 kHz, signed 16 bit, host byte order;
  *   /dev/audio on Solaris is set up with AUDIO_SETINFO)
  */
@@ -35,6 +35,7 @@ static int W = 1024, H = 768;
 static char SN[32] = "080020fe0002";
 static char CARD[128] = "pseudo";     /* token type; -c TYPE.ID — emulated smart card */
 static char CARDID[128];
+static int kbdlayout = 33;           /* -k: keyboard layout, HID country code (33 US, 23 Russia) */
 static Display *dpy;
 static Window win;
 static GC gc;
@@ -216,7 +217,7 @@ static int word(unsigned char *p, int type) { p32(p, (unsigned long)type << 24 |
 static void send_kbd(void)
 {
     unsigned char b[16]; int i;
-    word(b, 0xc1); p16(b + 4, 0x21); p16(b + 6, shiftmask);
+    word(b, 0xc1); p16(b + 4, kbdlayout); p16(b + 6, shiftmask);
     for (i = 0; i < 6; i++) b[8 + i] = i < nkeys ? keys[i] : 0;
     b[14] = b[15] = 0; cc = act; usend(b, 16, 1);
 }
@@ -235,7 +236,7 @@ static void startup(void)
     p16(b + n, 0); p16(b + n + 2, 0); p16(b + n + 4, 0x1400); p16(b + n + 6, 0x0640); n += 8;
     for (i = 0; i < 2; i++) { p16(b + n, 0); p16(b + n + 2, 0); p16(b + n + 4, W); p16(b + n + 6, H); n += 8; }
     usend(b, n, 0);
-    n = word(b, 0xc1); p16(b + n, 0x21); p16(b + n + 2, shiftmask); memset(b + n + 4, 0, 8); n += 12;
+    n = word(b, 0xc1); p16(b + n, kbdlayout); p16(b + n + 2, shiftmask); memset(b + n + 4, 0, 8); n += 12;
     n += word(b + n, 0xc2); p16(b + n, 0x40 | buttons); p16(b + n + 2, mx); p16(b + n + 4, my);
     p16(b + n + 6, 0); n += 8;
     usend(b, n, 0);
@@ -410,19 +411,20 @@ int main(int argc, char **argv)
     double last_cb = 0, last_ka = 0;
     XSetWindowAttributes wa; Visual *vis; int depth;
 
-    while ((c = getopt(argc, argv, "g:n:c:a:")) != -1) {
+    while ((c = getopt(argc, argv, "g:n:c:a:k:")) != -1) {
         if (c == 'g') sscanf(optarg, "%dx%d", &W, &H);
         else if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
         else if (c == 'c' && strchr(optarg, '.')) {
             strncpy(CARD, optarg, sizeof CARD - 1); *strchr(CARD, '.') = 0;
             strncpy(CARDID, strchr(optarg, '.') + 1, sizeof CARDID - 1);
         }
+        else if (c == 'k') kbdlayout = atoi(optarg) & 0xff;
         else if (c == 'a') { if ((afd = open(optarg, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) die(optarg); }
         else optind = argc;
     }
     if (!*CARDID) strcpy(CARDID, SN);
     if (optind >= argc) {
-        fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c CARDTYPE.ID] [-a AUDIOFILE] SERVER\n");
+        fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c CARDTYPE.ID] [-a AUDIOFILE] [-k LAYOUT] SERVER\n");
         return 2;
     }
     gettimeofday(&t0, 0);
