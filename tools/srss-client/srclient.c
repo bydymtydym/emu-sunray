@@ -4,7 +4,7 @@
  *   Linux:      cc -O2 -o srclient srclient.c -lX11
  *   Solaris 10: cc -O -o srclient srclient.c -I/usr/openwin/include -L/usr/openwin/lib \
  *               -R/usr/openwin/lib -lX11 -lsocket -lnsl
- * Usage: srclient [-g WxH] [-n SN] SERVER
+ * Usage: srclient [-g WxH] [-n SN] [-c CARDTYPE.ID] SERVER   (-c: emulated smart card token)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +26,8 @@
 
 static int W = 1024, H = 768;
 static char SN[32] = "080020fe0002";
+static char CARD[128] = "pseudo";     /* token type; -c TYPE.ID — emulated smart card */
+static char CARDID[128];
 static Display *dpy;
 static Window win;
 static GC gc;
@@ -43,7 +45,7 @@ static int npend;
 static int shiftmask, nkeys;
 static unsigned char keys[6];
 static int buttons, mx, my;
-static int npk, nlost, resync;
+static int npk, nlost, resync, fast32;
 static unsigned int liseq;
 
 static const unsigned char C6[] = {
@@ -161,10 +163,17 @@ static void flush_screen(void)
     if (w <= 0 || h <= 0) return;
     {
         int i, j;
-        for (j = y; j < y + h; j++) for (i = x; i < x + w; i++) {
-            p = fbuf + (j * W + i) * 3;
-            XPutPixel(img, i, j, (unsigned long)p[0] << 16 | p[1] << 8 | p[2]);
-        }
+        if (fast32) {   /* 32 bpp, 0x00RRGGBB, LSB first: bytes B G R x */
+            for (j = y; j < y + h; j++) {
+                unsigned char *q = (unsigned char *)img->data + j * img->bytes_per_line + x * 4;
+                p = fbuf + (j * W + x) * 3;
+                for (i = 0; i < w; i++, p += 3, q += 4) { q[0] = p[2]; q[1] = p[1]; q[2] = p[0]; }
+            }
+        } else
+            for (j = y; j < y + h; j++) for (i = x; i < x + w; i++) {
+                p = fbuf + (j * W + i) * 3;
+                XPutPixel(img, i, j, (unsigned long)p[0] << 16 | p[1] << 8 | p[2]);
+            }
     }
     XPutImage(dpy, win, gc, img, x, y, x, y, w, h);
 }
@@ -328,11 +337,16 @@ int main(int argc, char **argv)
     double last_cb = 0, last_ka = 0;
     XSetWindowAttributes wa; Visual *vis; int depth;
 
-    while ((c = getopt(argc, argv, "g:n:")) != -1) {
+    while ((c = getopt(argc, argv, "g:n:c:")) != -1) {
         if (c == 'g') sscanf(optarg, "%dx%d", &W, &H);
         else if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
-        else { fprintf(stderr, "usage: srclient [-g WxH] [-n SN] SERVER\n"); return 2; }
+        else if (c == 'c' && strchr(optarg, '.')) {
+            strncpy(CARD, optarg, sizeof CARD - 1); *strchr(CARD, '.') = 0;
+            strncpy(CARDID, strchr(optarg, '.') + 1, sizeof CARDID - 1);
+        }
+        else { fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c CARDTYPE.ID] SERVER\n"); return 2; }
     }
+    if (!*CARDID) strcpy(CARDID, SN);
     if (optind >= argc) { fprintf(stderr, "usage: srclient [-g WxH] [-n SN] SERVER\n"); return 2; }
     gettimeofday(&t0, 0);
 
@@ -349,6 +363,8 @@ int main(int argc, char **argv)
     gc = XCreateGC(dpy, win, 0, 0);
     fbuf = calloc(W * H, 3);
     img = XCreateImage(dpy, vis, depth, ZPixmap, 0, calloc(W * H, 4), W, H, 32, 0);
+    fast32 = img->bits_per_pixel == 32 && img->byte_order == LSBFirst && img->red_mask == 0xff0000 &&
+             img->green_mask == 0xff00 && img->blue_mask == 0xff;
     XMapWindow(dpy, win); XFlush(dpy);
     xfd = ConnectionNumber(dpy);
 
@@ -366,8 +382,8 @@ int main(int argc, char **argv)
     if ((tsock = socket(AF_INET, SOCK_STREAM, 0)) < 0) die("socket");
     if (connect(tsock, (struct sockaddr *)&a, sizeof a) < 0) die("connect 7009");
     sprintf(line, "infoReq MTU=1500 _=1 barrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
-            "id=%s initState=1 pn=%d startRes=%dx%d:%dx%d state=disconnected tokenSeq=1 type=pseudo "
-            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", SN, pn, W, H, W, H, FW, HW, SN);
+            "id=%s initState=1 pn=%d startRes=%dx%d:%dx%d state=disconnected tokenSeq=1 type=%s "
+            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", CARDID, pn, W, H, W, H, CARD, FW, HW, SN);
     tsend(line);
 
     for (;;) {

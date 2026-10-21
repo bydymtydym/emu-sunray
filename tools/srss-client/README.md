@@ -6,6 +6,7 @@
   - Debian: `cc -O2 -o srclient srclient.c -lX11`
   - Solaris 10 (Sun Studio): `/opt/SUNWspro/bin/cc -O -o srclient srclient.c
     -I/usr/openwin/include -L/usr/openwin/lib -R/usr/openwin/lib -lX11 -lsocket -lnsl`
-  - запуск: `srclient [-g WxH] [-n SN] СЕРВЕР` (SN — 12 hex, «MAC» терминала; у каждого клиента свой)
+  - запуск: `srclient [-g WxH] [-n SN] [-c ТИП.ID] СЕРВЕР` (SN — 12 hex, «MAC» терминала, у каждого
+    клиента свой; `-c MicroPayflex.000031db0000010a` — вставленная смарт-карта)
 - `sr_client.py`, `srproto.py` — прототип на Python (кадр в PPM, ввод по сценарию `SR_SCRIPT`).
 - `probe_auth.py` — только аутентификация; `pcapdump.py`, `replay.py` — разбор записей tcpdump.

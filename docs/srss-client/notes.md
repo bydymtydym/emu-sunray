@@ -29,6 +29,11 @@ SR_SCRIPT="6:click:500,430;7:type:root\n;9:type:root\n;16:click:510,652;24:click
 (очередь Damage Xsun) — он перерисовывает пропущенное (проверено). Опоздавшие пакеты отбрасываются.
 Приёмный буфер UDP — до 8 МБ (Solaris: не больше udp_max_buf, 2 МБ).
 
+Ввод проверен (поле имени: «Abc-123 xyz» — регистр, цифры, знаки). Карта: `-c ТИП.ID` -> infoReq
+`type=ТИП id=ID` -> `connInf ... token=MicroPayflex.00001234deadbeef` (сервер принимает; с
+зарегистрированной картой имя подставит сервер, как с настоящей). Вывод: при 32 bpp
+0x00RRGGBB — прямая запись в XImage (иначе XPutPixel).
+
 Проверка без экрана (хост): `Xvfb :77 -screen 0 1100x800x24 &; DISPLAY=:77 srclient 192.168.0.1`,
 ввод — `xdotool`, снимок — `xwd -root | ffmpeg -f xwd_pipe -i - out.png`.
 
