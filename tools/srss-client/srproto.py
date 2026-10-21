@@ -59,15 +59,18 @@ class Frame:
 def rgb(c):  # 4 bytes: [flags] R G B
     return bytes(c[1:4])
 
-def cmd_len(op, w, h, d):
+def cmd_len(op, y, w, h, d):
     """length of command data after the 12-byte header, or None if unknown"""
-    if op in (0xb9, 0xd1, 0xd8): return 0
-    if op in (0xa1, 0xa2, 0xa4, 0xaa, 0xab): return 4
+    if op in (0xb9, 0xd1): return 0
+    if op == 0xd8: return 8 * y
+    if op == 0xa1: return 4 * w * h
+    if op in (0xa2, 0xa4, 0xaa, 0xab): return 4
     if op in (0xa8, 0xac): return 8
     if op == 0xaf: return 12
     if op == 0xa3: return 4 + bmlen(w, h)
     if op == 0xa5: return 8 + bmlen(w, h)
-    if op == 0xa9: return 8 + 2 * bmlen(w, h)
+    if op == 0xa9: return 8 + rup(rup(w, 8) // 8 * h * 2, 4)   # both bitmaps, padded together
+    if op == 0xb1: return rup((w & 0xfff) * ((h >> 12) + 1) * 2, 4)   # sound
     if op == 0xa6: return rup(3 * w, 4) * h   # rows padded to 4 bytes
     if op == 0xad:
         if len(d) < 2: return -1
@@ -80,7 +83,7 @@ def parse(buf, frame, log=None):
     while i + 12 <= len(buf):
         op, fl, iseq, x, y, w, h = struct.unpack(">BBHHHHH", buf[i:i + 12])
         d = buf[i + 12:]
-        n = cmd_len(op, w, h, d)
+        n = cmd_len(op, y, w, h, d)
         if n is None:
             frame.unknown[op] = frame.unknown.get(op, 0) + 1
             return i, pad, op

@@ -163,7 +163,7 @@ static void cursor(int hx, int hy, int w, int h, const unsigned char *d)
     /* Sun bitmaps: MSB first; X bitmaps: LSB first */
     for (j = 0; j < st * h; j++) for (i = 0; i < 8; i++) {
         if (d[8 + j] >> (7 - i) & 1) a[j] |= 1 << i;
-        if (d[8 + bmlen(w, h) + j] >> (7 - i) & 1) b[j] |= 1 << i;
+        if (d[8 + st * h + j] >> (7 - i) & 1) b[j] |= 1 << i;
     }
     src = XCreateBitmapFromData(dpy, win, a, st * 8, h);
     msk = XCreateBitmapFromData(dpy, win, b, st * 8, h);
@@ -246,16 +246,18 @@ static void startup(void)
     usend(b, n, 1);
 }
 /* length of command data after the 12-byte header; -1 incomplete; -2 unknown */
-static int cmdlen(int op, int w, int h, const unsigned char *d, int avail)
+static int cmdlen(int op, int y, int w, int h, const unsigned char *d, int avail)
 {
     switch (op) {
-    case 0xb9: case 0xd1: case 0xd8: return 0;
-    case 0xa1: case 0xa2: case 0xa4: case 0xaa: case 0xab: return 4;
+    case 0xb9: case 0xd1: return 0;
+    case 0xd8: return 8 * y;
+    case 0xa1: return 4 * w * h;
+    case 0xa2: case 0xa4: case 0xaa: case 0xab: return 4;
     case 0xa8: case 0xac: return 8;
     case 0xaf: return 12;
     case 0xa3: return 4 + bmlen(w, h);
     case 0xa5: return 8 + bmlen(w, h);
-    case 0xa9: return 8 + 2 * bmlen(w, h);
+    case 0xa9: return 8 + rup(rup(w, 8) / 8 * h * 2, 4);   /* both bitmaps, padded together */
     case 0xa6: return rup(3 * w, 4) * h;
     case 0xad: return avail < 2 ? -1 : rup((g16(d) & 0xfff) + 2, 4);
     case 0xb1: return rup((w & 0xfff) * ((h >> 12) + 1) * 2, 4);   /* sound */
@@ -302,6 +304,7 @@ static void audio(const unsigned char *c, const unsigned char *d)
 static void packet(const unsigned char *p, int n)
 {
     struct conn *k = cc;
+    static int lop, lw, lh;
     int i = 0, pad = 0, skip;
     if (n < 16) return;
     if (k->npk && ((g16(p) - k->ack - 1) & 0xffff) >= 0x8000) return;   /* late (reordered) packet */
@@ -319,8 +322,13 @@ static void packet(const unsigned char *p, int n)
     while (i + 12 <= k->npend) {
         const unsigned char *c = k->pend + i, *d = c + 12;
         int op = c[0], x = g16(c + 4), y = g16(c + 6), w = g16(c + 8), h = g16(c + 10);
-        int len = cmdlen(op, w, h, d, k->npend - i - 12);
-        if (len == -2) { fprintf(stderr, "unknown op %02x (packet %d)\n", op, k->npk); i = k->npend; break; }
+        int len = cmdlen(op, y, w, h, d, k->npend - i - 12);
+        if (len == -2) {
+            int j;
+            fprintf(stderr, "unknown op %02x (packet %d, after %02x %dx%d):", op, k->npk, lop, lw, lh);
+            for (j = 0; j < 24 && i + j < k->npend; j++) fprintf(stderr, " %02x", c[j]);
+            fprintf(stderr, "\n"); i = k->npend; break;
+        }
         if (len == -1 || i + 12 + len > k->npend) break;
         if (k->resync && op != 0xaf) {
             unsigned int is = g16(c + 2);
@@ -333,6 +341,7 @@ static void packet(const unsigned char *p, int n)
             k->resync = 0;
         }
         if (op != 0xaf) k->liseq = g16(c + 2);
+        lop = op; lw = w; lh = h;
         if (op >= 0xa2 && op <= 0xa9) act = k;
         switch (op) {
         case 0xa2: fill(x, y, w, h, d + 1); break;
