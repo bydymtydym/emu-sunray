@@ -10,5 +10,8 @@
     клиента свой; `-c MicroPayflex.000031db0000010a` — вставленная смарт-карта; `-a ФАЙЛ` — звук:
     48 кГц, 16 бит, порядок байт машины; Linux: `-a /dev/stdout | aplay -f S16_LE -r 48000 -c 1`,
     Solaris: `-a /dev/audio`)
+- `srclient-launch.sh` — запуск на хосте против тестового сервера (ярлык «Sun Ray» на рабочем столе):
+  собирает клиент при изменении исходника, звук — в paplay, журнал — `$XDG_RUNTIME_DIR/srclient.log`;
+  нужен адрес в терминальной сети: `sudo ip addr add 192.168.14.250/20 dev term_test`
 - `sr_client.py`, `srproto.py` — прототип на Python (кадр в PPM, ввод по сценарию `SR_SCRIPT`).
 - `probe_auth.py` — только аутентификация; `pcapdump.py`, `replay.py` — разбор записей tcpdump.

@@ -20,6 +20,7 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <fcntl.h>
+#include <signal.h>
 #ifdef __sun
 #include <sys/ioctl.h>
 #include <sys/audioio.h>
@@ -428,6 +429,7 @@ int main(int argc, char **argv)
         return 2;
     }
     gettimeofday(&t0, 0);
+    signal(SIGPIPE, SIG_IGN);              /* -a pipe closed: keep running without sound */
 
     /* X window */
     if (!(dpy = XOpenDisplay(0))) { fprintf(stderr, "cannot open display\n"); return 1; }
