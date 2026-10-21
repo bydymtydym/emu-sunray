@@ -2,11 +2,13 @@
 
 Подробности протокола и ход работы — `docs/srss-client/notes.md`.
 
-- `srclient.c` — клиент на C/Xlib (окно X, клавиатура, мышь, курсор, повтор потерянного):
+- `srclient.c` — клиент на C/Xlib (окно X, клавиатура, мышь, курсор, повтор потерянного, звук):
   - Debian: `cc -O2 -o srclient srclient.c -lX11`
   - Solaris 10 (Sun Studio): `/opt/SUNWspro/bin/cc -O -o srclient srclient.c
     -I/usr/openwin/include -L/usr/openwin/lib -R/usr/openwin/lib -lX11 -lsocket -lnsl`
   - запуск: `srclient [-g WxH] [-n SN] [-c ТИП.ID] СЕРВЕР` (SN — 12 hex, «MAC» терминала, у каждого
-    клиента свой; `-c MicroPayflex.000031db0000010a` — вставленная смарт-карта)
+    клиента свой; `-c MicroPayflex.000031db0000010a` — вставленная смарт-карта; `-a ФАЙЛ` — звук:
+    48 кГц, 16 бит, порядок байт машины; Linux: `-a /dev/stdout | aplay -f S16_LE -r 48000 -c 1`,
+    Solaris: `-a /dev/audio`)
 - `sr_client.py`, `srproto.py` — прототип на Python (кадр в PPM, ввод по сценарию `SR_SCRIPT`).
 - `probe_auth.py` — только аутентификация; `pcapdump.py`, `replay.py` — разбор записей tcpdump.

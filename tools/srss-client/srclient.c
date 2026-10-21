@@ -4,7 +4,9 @@
  *   Linux:      cc -O2 -o srclient srclient.c -lX11
  *   Solaris 10: cc -O -o srclient srclient.c -I/usr/openwin/include -L/usr/openwin/lib \
  *               -R/usr/openwin/lib -lX11 -lsocket -lnsl
- * Usage: srclient [-g WxH] [-n SN] [-c CARDTYPE.ID] SERVER   (-c: emulated smart card token)
+ * Usage: srclient [-g WxH] [-n SN] [-c CARDTYPE.ID] [-a AUDIOFILE] SERVER
+ *   -c: emulated smart card token; -a: write sound (b1, 48 kHz, signed 16 bit, host byte order;
+ *   /dev/audio on Solaris is set up with AUDIO_SETINFO)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +19,11 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <fcntl.h>
+#ifdef __sun
+#include <sys/ioctl.h>
+#include <sys/audioio.h>
+#endif
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
@@ -35,18 +42,30 @@ static XImage *img;
 static unsigned char *fbuf;          /* RGB, W*H*3 — model of the DTU screen */
 static int dx0, dy0, dx1, dy1;       /* dirty rectangle */
 static int tsock = -1, usock = -1;
-static struct sockaddr_in srv;
-static int have_srv;
-static unsigned short seq, rnd = 2, ack;
+/* one "newt" connection per server port: each Xsun session (a new one after card insert or
+   logout) and utaudiod talk to the same DTU port, each with its own sequence numbers */
+struct conn {
+    struct sockaddr_in a;
+    unsigned short seq, rnd, ack;
+    int npk, npend, resync;
+    unsigned int liseq;
+    double last;
+    unsigned char pend[65536];
+};
+#define NCONN 4
+static struct conn conns[NCONN], *cc, *act;   /* cc: being served, act: gets input (last drawing) */
 static int pn;
 static struct timeval t0;
-static unsigned char pend[65536];
-static int npend;
 static int shiftmask, nkeys;
 static unsigned char keys[6];
 static int buttons, mx, my;
-static int npk, nlost, resync, fast32;
-static unsigned int liseq;
+static int nlost, fast32;
+static int afd = -1, anch;                    /* sound output */
+static unsigned long aseqn = 0xffffffff;
+static int alen;
+static double alast;
+static short ablk[2 * 16384];
+static unsigned char ahave[16384];
 
 static const unsigned char C6[] = {
     0x00,0x78,0x39,'c','o','m','.','s','u','n','.','c','o','r','o','n','a',':','P','1',':',
@@ -186,12 +205,12 @@ static void tsend(const char *s)
 static void usend(const unsigned char *payload, int n, int newround)
 {
     unsigned char b[2048];
-    if (!have_srv) return;
-    seq++; if (newround) rnd++;
-    p16(b, seq); p16(b + 2, 0); p16(b + 4, rnd); p16(b + 6, 0x07d0); p16(b + 8, 0x0100);
-    p16(b + 10, 0x00ff); p16(b + 12, ack); p16(b + 14, 0x0900);   /* 0x0908 = LZ wanted */
+    if (!cc) return;
+    cc->seq++; if (newround) cc->rnd++;
+    p16(b, cc->seq); p16(b + 2, 0); p16(b + 4, cc->rnd); p16(b + 6, 0x07d0); p16(b + 8, 0x0100);
+    p16(b + 10, 0x00ff); p16(b + 12, cc->ack); p16(b + 14, 0x0900);   /* 0x0908 = LZ wanted */
     if (!payload) { b[16] = b[17] = 0; n = 2; } else memcpy(b + 16, payload, n);
-    sendto(usock, (char *)b, 16 + n, 0, (struct sockaddr *)&srv, sizeof srv);
+    sendto(usock, (char *)b, 16 + n, 0, (struct sockaddr *)&cc->a, sizeof cc->a);
 }
 static int word(unsigned char *p, int type) { p32(p, (unsigned long)type << 24 | ms()); return 4; }
 static void send_kbd(void)
@@ -199,13 +218,13 @@ static void send_kbd(void)
     unsigned char b[16]; int i;
     word(b, 0xc1); p16(b + 4, 0x21); p16(b + 6, shiftmask);
     for (i = 0; i < 6; i++) b[8 + i] = i < nkeys ? keys[i] : 0;
-    b[14] = b[15] = 0; usend(b, 16, 1);
+    b[14] = b[15] = 0; cc = act; usend(b, 16, 1);
 }
 static void send_mouse(void)
 {
     unsigned char b[12];
     word(b, 0xc2); p16(b + 4, 0x40 | buttons); p16(b + 6, mx); p16(b + 8, my); p16(b + 10, 0);
-    usend(b, 12, 1);
+    cc = act; usend(b, 12, 1);
 }
 static void startup(void)
 {
@@ -216,7 +235,10 @@ static void startup(void)
     p16(b + n, 0); p16(b + n + 2, 0); p16(b + n + 4, 0x1400); p16(b + n + 6, 0x0640); n += 8;
     for (i = 0; i < 2; i++) { p16(b + n, 0); p16(b + n + 2, 0); p16(b + n + 4, W); p16(b + n + 6, H); n += 8; }
     usend(b, n, 0);
-    send_kbd(); send_mouse();
+    n = word(b, 0xc1); p16(b + n, 0x21); p16(b + n + 2, shiftmask); memset(b + n + 4, 0, 8); n += 12;
+    n += word(b + n, 0xc2); p16(b + n, 0x40 | buttons); p16(b + n + 2, mx); p16(b + n + 4, my);
+    p16(b + n + 6, 0); n += 8;
+    usend(b, n, 0);
     n = 0;
     for (i = 0; i < sizeof CAPS / sizeof CAPS[0]; i++) {
         n += word(b + n, 0xc5); p32(b + n, CAPS[i][0] << 24 | CAPS[i][1]); n += 4;
@@ -236,42 +258,82 @@ static int cmdlen(int op, int w, int h, const unsigned char *d, int avail)
     case 0xa9: return 8 + 2 * bmlen(w, h);
     case 0xa6: return rup(3 * w, 4) * h;
     case 0xad: return avail < 2 ? -1 : rup((g16(d) & 0xfff) + 2, 4);
+    case 0xb1: return rup((w & 0xfff) * ((h >> 12) + 1) * 2, 4);   /* sound */
     }
     return -2;
 }
+/* sound: b1 (iseq as usual) x = aseq<<12 | phase (aseq: block number), y = samples per block - 1, w = nch<<12 | count,
+   h = (nch-1)<<12 | interleave-1; data = count*nch 16-bit big-endian samples taken every
+   interleave-th position of the block starting at phase (a lost packet thins the block out) */
+static void audio_out(void)
+{
+    int i, j, n = alen * anch;
+    if (afd < 0 || alen <= 0) return;
+    for (i = 0; i < alen; i++) if (!ahave[i])      /* hole: repeat the previous sample */
+        for (j = 0; j < anch; j++) ablk[i * anch + j] = i ? ablk[(i - 1) * anch + j] : 0;
+    if (write(afd, (char *)ablk, n * 2) < 0) { perror("audio write"); close(afd); afd = -1; }
+}
+static void audio(const unsigned char *c, const unsigned char *d)
+{
+    unsigned long sn = g16(c + 4) >> 12;
+    int ph = g16(c + 4) & 0x3f, len = g16(c + 6) + 1, nch = (g16(c + 10) >> 12) + 1;
+    int cnt = g16(c + 8) & 0xfff, il = (g16(c + 10) & 0x3f) + 1, k, j, pos;
+    if (afd < 0) return;
+    if (len > 16384 || nch > 2) return;
+    if (sn != aseqn) {
+        audio_out();
+        aseqn = sn; alen = len; memset(ahave, 0, sizeof ahave); alast = now();
+        if (nch != anch) {
+            anch = nch;
+#ifdef __sun
+            {   audio_info_t ai; AUDIO_INITINFO(&ai);
+                ai.play.sample_rate = 48000; ai.play.channels = nch; ai.play.precision = 16;
+                ai.play.encoding = AUDIO_ENCODING_LINEAR; ioctl(afd, AUDIO_SETINFO, &ai); }
+#endif
+        }
+    }
+    for (k = 0; k < cnt; k++) {
+        pos = ph + k * il;
+        if (pos >= alen) break;
+        for (j = 0; j < nch; j++) ablk[pos * nch + j] = (short)g16(d + (k * nch + j) * 2);
+        ahave[pos] = 1;
+    }
+}
 static void packet(const unsigned char *p, int n)
 {
+    struct conn *k = cc;
     int i = 0, pad = 0, skip;
     if (n < 16) return;
-    if (npk && ((g16(p) - ack - 1) & 0xffff) >= 0x8000) return;   /* late (reordered) packet */
-    if (npk && g16(p) != ((ack + 1) & 0xffff)) {
+    if (k->npk && ((g16(p) - k->ack - 1) & 0xffff) >= 0x8000) return;   /* late (reordered) packet */
+    if (k->npk && g16(p) != ((k->ack + 1) & 0xffff)) {
         /* lost packets: drop the partial command, resume at the first whole command of this
            packet (header [2] = bytes continuing the previous command), ask for a repaint (c4) */
-        fprintf(stderr, "lost packets %u..%u\n", (ack + 1) & 0xffff, (g16(p) - 1) & 0xffff);
-        nlost++; npend = 0; resync = 1;
+        fprintf(stderr, "lost packets %u..%u\n", (k->ack + 1) & 0xffff, (g16(p) - 1) & 0xffff);
+        nlost++; k->npend = 0; k->resync = 1;
     }
-    ack = g16(p); npk++;
-    skip = resync ? g16(p + 2) : 0;
+    k->ack = g16(p); k->npk++;
+    skip = k->resync ? g16(p + 2) : 0;
     if (16 + skip > n) return;
-    if (npend + n - 16 - skip > (int)sizeof pend) npend = 0;
-    memcpy(pend + npend, p + 16 + skip, n - 16 - skip); npend += n - 16 - skip;
-    while (i + 12 <= npend) {
-        const unsigned char *c = pend + i, *d = c + 12;
+    if (k->npend + n - 16 - skip > (int)sizeof k->pend) k->npend = 0;
+    memcpy(k->pend + k->npend, p + 16 + skip, n - 16 - skip); k->npend += n - 16 - skip;
+    while (i + 12 <= k->npend) {
+        const unsigned char *c = k->pend + i, *d = c + 12;
         int op = c[0], x = g16(c + 4), y = g16(c + 6), w = g16(c + 8), h = g16(c + 10);
-        int len = cmdlen(op, w, h, d, npend - i - 12);
-        if (len == -2) { fprintf(stderr, "unknown op %02x (packet %d)\n", op, npk); i = npend; break; }
-        if (len == -1 || i + 12 + len > npend) break;
-        if (resync && op != 0xaf) {
+        int len = cmdlen(op, w, h, d, k->npend - i - 12);
+        if (len == -2) { fprintf(stderr, "unknown op %02x (packet %d)\n", op, k->npk); i = k->npend; break; }
+        if (len == -1 || i + 12 + len > k->npend) break;
+        if (k->resync && op != 0xaf) {
             unsigned int is = g16(c + 2);
-            if (((is - liseq - 1) & 0xffff) != 0 && ((is - liseq) & 0xffff) < 0x8000) {
+            if (((is - k->liseq - 1) & 0xffff) != 0 && ((is - k->liseq) & 0xffff) < 0x8000) {
                 unsigned char b[16];
-                word(b, 0xc4); p32(b + 4, 1); p32(b + 8, (liseq + 1) & 0xffff); p32(b + 12, (is - 1) & 0xffff);
+                word(b, 0xc4); p32(b + 4, 1); p32(b + 8, (k->liseq + 1) & 0xffff); p32(b + 12, (is - 1) & 0xffff);
                 usend(b, 16, 1);
-                fprintf(stderr, "repaint requested: iseq %u..%u\n", (liseq + 1) & 0xffff, (is - 1) & 0xffff);
+                fprintf(stderr, "repaint requested: iseq %u..%u\n", (k->liseq + 1) & 0xffff, (is - 1) & 0xffff);
             }
-            resync = 0;
+            k->resync = 0;
         }
-        if (op != 0xaf) liseq = g16(c + 2);
+        if (op != 0xaf) k->liseq = g16(c + 2);
+        if (op >= 0xa2 && op <= 0xa9) act = k;
         switch (op) {
         case 0xa2: fill(x, y, w, h, d + 1); break;
         case 0xa3: bitmap(x, y, w, h, d + 4, d + 1, 0); break;
@@ -280,11 +342,13 @@ static void packet(const unsigned char *p, int n)
         case 0xa6: pixels(x, y, w, h, d); break;
         case 0xa9: cursor(x, y, w, h, d); break;
         case 0xaf: pad = 1; break;
+        case 0xb1: audio(c, d); break;
         }
         i += 12 + len;
     }
-    memmove(pend, pend + i, npend - i); npend -= i;
-    if (pad || npk % 8 == 0) usend(0, 0, 0);
+    memmove(k->pend, k->pend + i, k->npend - i); k->npend -= i;
+    cc = k;
+    if (pad || k->npk % 8 == 0) usend(0, 0, 0);
 }
 
 /* X keysym -> USB HID usage */
@@ -337,17 +401,21 @@ int main(int argc, char **argv)
     double last_cb = 0, last_ka = 0;
     XSetWindowAttributes wa; Visual *vis; int depth;
 
-    while ((c = getopt(argc, argv, "g:n:c:")) != -1) {
+    while ((c = getopt(argc, argv, "g:n:c:a:")) != -1) {
         if (c == 'g') sscanf(optarg, "%dx%d", &W, &H);
         else if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
         else if (c == 'c' && strchr(optarg, '.')) {
             strncpy(CARD, optarg, sizeof CARD - 1); *strchr(CARD, '.') = 0;
             strncpy(CARDID, strchr(optarg, '.') + 1, sizeof CARDID - 1);
         }
-        else { fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c CARDTYPE.ID] SERVER\n"); return 2; }
+        else if (c == 'a') { if ((afd = open(optarg, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) die(optarg); }
+        else optind = argc;
     }
     if (!*CARDID) strcpy(CARDID, SN);
-    if (optind >= argc) { fprintf(stderr, "usage: srclient [-g WxH] [-n SN] SERVER\n"); return 2; }
+    if (optind >= argc) {
+        fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c CARDTYPE.ID] [-a AUDIOFILE] SERVER\n");
+        return 2;
+    }
     gettimeofday(&t0, 0);
 
     /* X window */
@@ -413,7 +481,20 @@ int main(int argc, char **argv)
             unsigned char b[65536]; int n;
             al = sizeof a;
             while ((n = recvfrom(usock, (char *)b, sizeof b, 0, (struct sockaddr *)&a, &al)) > 0) {
-                if (!have_srv) { srv = a; have_srv = 1; startup(); }
+                struct conn *k, *old = conns;
+                for (k = conns; k < conns + NCONN; k++) {
+                    if (k->last > 0 && k->a.sin_addr.s_addr == a.sin_addr.s_addr &&
+                        k->a.sin_port == a.sin_port) break;
+                    if (k->last < old->last) old = k;
+                }
+                if (k == conns + NCONN) {          /* new server connection (or reuse the oldest) */
+                    k = old; if (act == k) act = 0;
+                    memset(k, 0, sizeof *k); k->a = a; k->rnd = 2;
+                    fprintf(stderr, "connection from port %d\n", ntohs(a.sin_port));
+                    cc = k; if (!act) act = k;
+                    startup();
+                }
+                k->last = now(); cc = k;
                 packet(b, n);
                 {   fd_set f2; struct timeval z = {0, 0}; FD_ZERO(&f2); FD_SET(usock, &f2);
                     if (select(usock + 1, &f2, 0, 0, &z) <= 0) break; }
@@ -445,9 +526,10 @@ int main(int argc, char **argv)
             }
         }
         t = now();
-        if (have_srv && t - last_cb > 0.5) {
+        if (alen && t - alast > 0.1) { audio_out(); alen = 0; aseqn = 0xffffffff; }   /* end of sound */
+        if (act && t - last_cb > 0.5) {
             unsigned char b[32]; int n = word(b, 0xcb); memcpy(b + n, CB, sizeof CB);
-            usend(b, n + sizeof CB, 1); last_cb = t;
+            cc = act; usend(b, n + sizeof CB, 1); last_cb = t;
         }
         if (t - last_ka > 20) {
             sprintf(line, "keepAliveReq _=1 state=connected pn=%d fw=%s hw=%s namespace=IEEE802 sn=%s\n",
