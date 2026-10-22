@@ -63,7 +63,7 @@ static const char *CTYPES[] = { "MicroPayflex" };
 /* ---------- menus ---------- */
 enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_RES, M_DEL, M_SRV, M_DRIVES, M_NEWTYPE };
 enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_CARD, A_CARD_OUT,
-       A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_FS_RES, A_SRV, A_SRV_OTHER,
+       A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_RES_SESS, A_FS_RES, A_SRV, A_SRV_OTHER,
        A_RDR, A_RDR_COPY, A_GET };
 #define F_SEP 1
 #define F_DIS 2
@@ -640,6 +640,7 @@ static int menu_build(int m, int arg, struct mi *it)
         n = SEP(n);
         n = add(it, n, A_RES_SCREEN, 0, 0, 0, TR("The screen: %dx%d", "Экран: %dx%d"), DisplayWidth(dpy, DefaultScreen(dpy)), DisplayHeight(dpy, DefaultScreen(dpy)));
         n = add(it, n, A_RES_WIN, 0, fullscr ? F_DIS : 0, 0, "%s", TR("The window size", "Размер окна"));
+        if (sess_w) n = add(it, n, A_RES_SESS, 0, 0, 0, TR("As the session: %dx%d", "Как у сеанса: %dx%d"), sess_w, sess_h);
         n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("A session keeps its size: the new one — after logout", "Сеанс сохраняет размер: новый — после выхода"));
         break;
     }
@@ -738,7 +739,8 @@ static void ui_status_redraw(void)
     text(tdraw, &c_text, 8 + 12 + 6, ty, l);
     sb_hit(2, 2 + w, H_SRV);
     x = 2 + w + 6;
-    snprintf(l, sizeof l, "%d×%d", W, H);
+    if (sess_w) snprintf(l, sizeof l, TR("%d×%d · session %d×%d", "%d×%d · сеанс %d×%d"), W, H, sess_w, sess_h);
+    else snprintf(l, sizeof l, "%d×%d", W, H);
     w = textw(l) + 12;
     sb_item_bg(x, x + w, H_RES);
     text(tdraw, &c_text, x + 6, ty, l);
@@ -797,6 +799,10 @@ static int tip_lines(int kind, char l[][200], int *bold)
         snprintf(l[n++], 200, TR("Terminal %s: %s", "Терминал %s: %s"), mac(), act || mock ? TR("connected", "подключён") : TR("connecting…", "подключение…"));
     } else if (kind == H_RES) {
         snprintf(l[n++], 200, TR("Resolution %dx%d", "Разрешение %dx%d"), W, H);
+        if (sess_w) {
+            snprintf(l[n++], 200, TR("The session: %dx%d (started with another resolution)", "Сеанс: %dx%d (запущен с другим разрешением)"), sess_w, sess_h);
+            snprintf(l[n++], 200, "%s", TR("The rest of the screen is black", "Остаток экрана — чёрный"));
+        }
         snprintf(l[n++], 200, "%s", TR("A session keeps the resolution it started with;", "Сеанс сохраняет разрешение, с которым запущен;"));
         snprintf(l[n++], 200, "%s", TR("a new one applies after logout. Click: choose", "новое — после выхода. Щелчок — выбрать"));
     } else if (kind == H_USB) {
@@ -1142,6 +1148,7 @@ static void do_action(int a, int arg)
     case A_RES: if (arg < NRES) res_choose(RES[arg][0], RES[arg][1]); break;
     case A_RES_SCREEN: res_choose(DisplayWidth(dpy, DefaultScreen(dpy)), DisplayHeight(dpy, DefaultScreen(dpy))); break;
     case A_RES_WIN: if (!fullscr) res_choose(tw & ~7, (th - (ui ? MH + SH : 0)) & ~1); break;
+    case A_RES_SESS: if (sess_w) res_choose(sess_w, sess_h); break;
     }
     ui_status_redraw();
 }
@@ -1370,6 +1377,14 @@ static void ui_io(fd_set *rf)
     if (usb_in >= 0 && FD_ISSET(usb_in, rf)) usb_read();
     if (msock >= 0 && FD_ISSET(msock, rf)) sv_read();
 }
+/* the session repainted less than the screen: it started with another resolution (srclient.c) */
+static void ui_session_size(void)
+{
+    if (sess_w) ui_msg(TR("The session is %dx%d: it started with another resolution (Resolution: as the session)",
+                          "Сеанс %d×%d — запущен с другим разрешением (Разрешение → как у сеанса)"), sess_w, sess_h);
+    menus_refresh(); ui_status_redraw();
+}
+
 static void ui_tick(double t)
 {
     static double last_sb;

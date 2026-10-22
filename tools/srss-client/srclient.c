@@ -81,6 +81,8 @@ static GC gc;
 static XImage *img;
 static unsigned char *fbuf;          /* W*H*3 — model of the DTU screen, bytes as sent: B G R */
 static int dx0, dy0, dx1, dy1;       /* dirty rectangle */
+static int sess_w, sess_h;           /* a session smaller than the screen (started with another resolution) */
+static double sess_t;                /* measuring it: the extent of the repaint after connInf, until then */
 static int tsock = -1, usock = -1;
 /* one "newt" connection per server port: each Xsun session (a new one after card insert or
    logout) and utaudiod talk to the same DTU port, each with its own sequence numbers */
@@ -510,6 +512,10 @@ static void packet(const unsigned char *p, int n)
         if (op != 0xaf) k->liseq = g16(c + 2);
         lop = op; lw = w; lh = h;
         if (op >= 0xa2 && op <= 0xa9 && op != 0xa7) act = k;   /* a7: video from a player */
+        if (sess_t > 0 && op >= 0xa2 && op <= 0xa7) {
+            if (x + w > sess_w) sess_w = x + w > W ? W : x + w;
+            if (y + h > sess_h) sess_h = y + h > H ? H : y + h;
+        }
         switch (op) {
         case 0xa2: fill(x, y, w, h, d + 1); break;
         case 0xa3: bitmap(x, y, w, h, d + 4, d + 1, 0); break;
@@ -782,7 +788,7 @@ static void set_resolution(int w, int h)
 {
     if (w == W && h == H) return;
     fprintf(stderr, "resolution %dx%d -> %dx%d: reconnect\n", W, H, w, h);
-    W = w; H = h; screen_alloc();
+    W = w; H = h; screen_alloc(); sess_w = sess_h = 0;
     memset(conns, 0, sizeof conns); cc = act = 0;
     ui_layout();
     if (mock) { mock_screen(); return; }
@@ -814,6 +820,7 @@ static int ui_event(XEvent *e) { (void)e; return 0; }
 static void ui_fds(fd_set *rf, int *mx) { (void)rf; (void)mx; }
 static void ui_io(fd_set *rf) { (void)rf; }
 static void ui_tick(double t) { (void)t; }
+static void ui_session_size(void) { }
 #endif
 
 /* ---------- debug channel (-D PATH): a Unix socket, one command per line, answer "ok ..." / "err ..."
@@ -822,7 +829,8 @@ static void ui_tick(double t) { (void)t; }
      key SPEC...        — keys one after another; SPEC: [ctrl+][shift+][alt+][meta+]KEYSYM (Return,
                           F1, a, Delete ...), e.g. key ctrl+alt+Delete
      move X Y | click X Y [BUTTON] | dclick X Y | down BUTTON | up BUTTON   — DTU screen coordinates
-     shot FILE          — the DTU screen (frame buffer) as PPM; state — resolution, card, connections
+     shot FILE          — the DTU screen (frame buffer) as PPM; state — resolution, session size, card,
+                          connections
      card in TYPE.ID | card out;  res WxH;  full 0|1;  usb pass|release SYS;  quit */
 static int dsock = -1, dcl = -1, dn;
 static char dbuf[4096];
@@ -908,9 +916,9 @@ static void dcmd(char *l)
         dq_add(0.05, 1, c[0] == 'd' ? buttons | bit : buttons & ~bit, 0); dreply("ok");
     } else if (!strcmp(c, "shot") && a1[0]) dshot(a1);
     else if (!strcmp(c, "state"))
-        dreply("ok res=%dx%d server=%s sn=%s card=%s%s%s%s conn=%d queue=%d", W, H, srvname, SN,
-               card_in ? "in:" : "out", card_in ? CARD : "", card_in ? "." : "", card_in ? CARDID : "",
-               act != 0, ndq + pqn - pqi);
+        dreply("ok res=%dx%d session=%dx%d server=%s sn=%s card=%s%s%s%s conn=%d queue=%d", W, H,
+               sess_w ? sess_w : W, sess_w ? sess_h : H, srvname, SN, card_in ? "in:" : "out",
+               card_in ? CARD : "", card_in ? "." : "", card_in ? CARDID : "", act != 0, ndq + pqn - pqi);
     else if (!strcmp(c, "card") && !strcmp(a1, "out")) { card(0); dreply("ok"); }
     else if (!strcmp(c, "card") && !strncmp(a1, "in", 2)) {
         char tok[200] = "", *dot; sscanf(rest, "%*s %199s", tok);
@@ -1073,6 +1081,10 @@ int main(int argc, char **argv)
                 if (*s) fprintf(stderr, "S> %s\n", s);
                 if (!strncmp(s, "connInf", 7)) {
                     char *q = strstr(s, " tokenSeq=");
+                    /* another session: clear the screen (a session started with a smaller resolution
+                       repaints only its part), measure it by the repaint */
+                    memset(fbuf, 0, (size_t)W * H * 3); dirty(0, 0, W, H); flush_screen();
+                    sess_w = sess_h = 0; sess_t = now() + 2.5;
                     sprintf(line, "connRsp _=1 access=allowed pn=%d state=connected tokenSeq=%d "
                             "fw=%s hw=%s namespace=IEEE802 sn=%s\n", pn, q ? atoi(q + 10) : tokseq,
                             FW, HW, SN);
@@ -1195,6 +1207,12 @@ int main(int argc, char **argv)
             }
         }
         if (reconnect_t > 0 && now() >= reconnect_t && !mock) connect_7009();
+        if (sess_t > 0 && now() >= sess_t) {
+            sess_t = 0;
+            if (sess_w >= W && sess_h >= H) sess_w = sess_h = 0;
+            if (sess_w) fprintf(stderr, "the session is %dx%d (started with another resolution)\n", sess_w, sess_h);
+            ui_session_size();
+        }
         t = now();
         /* a held key: repeat the keyboard state every 0.5 s, as a DTU does (dtu-s6.pcap) — without
            it Xsun does not autorepeat */
