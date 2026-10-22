@@ -1,14 +1,17 @@
 /*
  * srui.c — the application window of srclient (included by srclient.c; not with -DNO_UI):
- * a menu bar, a status bar, popup menus and small dialogs, drawn with Xft. Not shown with -K
- * (kiosk: full screen, a terminal of its own) and in full screen (Ctrl+Alt+Shift+M: the menu).
- *   Menus: Terminal (reconnect, exit), Clipboard (paste, layout sync), USB (the drives of this
- *   host: pass to the session / give back, pass new ones automatically), Cards (insert one of the
- *   cards created before, remove, create, delete), View (full screen, resolution).
- *   Status bar: the server and terminal, the resolution, a message; icons of the passed drives
- *   and of the card (a click, left or right, gives their menu).
- *   USB: srusb -c as a child (stdin: commands, stdout: events). Cards: ~/.config/srclient/cards.tsv
- *   (TYPE.ID <tab> NAME). Text follows the locale (ru, else English).
+ * a menu bar, a status bar, popup menus, tooltips and small dialogs, drawn with Xft. Not shown
+ * with -K (kiosk: full screen, a terminal of its own) and in full screen (Ctrl+Alt+Shift+M: the
+ * menu). Design notes and decisions: docs/srss-client/ui.md.
+ *   Menus: DTU (servers, another server, reconnect, exit), Keyboard (type the clipboard, layout
+ *   sync), USB drives (the drives of this host: pass to the session / give back), Cards (virtual
+ *   cards, card readers of this host, create, delete), View (full screen, resolution).
+ *   Status bar: the server (click: servers, hover: its announcement), the resolution, a message,
+ *   the drives icon (click: the drives, hover: their details), the card (click: cards, hover).
+ *   USB: srusb -c as a child (stdin: commands, stdout: events). Servers: the SRSS announcements
+ *   on 224.101.101.101:7009. Cards: ~/.config/srclient/cards.tsv (TYPE.ID <tab> NAME).
+ *   -M: mock — the same window with made-up servers, drives, readers, cards; no network.
+ *   Text follows the locale (ru, else English).
  */
 #include <X11/Xft/Xft.h>
 #include <sys/wait.h>
@@ -19,59 +22,79 @@
 static int ui;                              /* menu and status bar shown (not -K, not full screen) */
 static int ru;                              /* Russian text */
 #define TR(en, rus) (ru ? (rus) : (en))
-static XftFont *uf; static int fa, fh;      /* font: ascent, height */
+static XftFont *uf, *ufs; static int fa, fh, fsa, fsh;   /* font, small font: ascent, height */
 static int MH, SH, IH;                      /* menu bar, status bar, menu item heights */
 static int tw, th;                          /* size of the application window */
 static XftDraw *tdraw;
-static XftColor c_text, c_dim, c_hl, c_msg;
+static XftColor c_text, c_dim, c_hl, c_msg, c_white;
 static GC ugc;
-static unsigned long px_bar, px_line, px_hlbg, px_menu, px_blue, px_green, px_grey, px_gold, px_white;
+static unsigned long px_bar, px_line, px_hlbg, px_menu, px_blue, px_green, px_grey, px_gold,
+    px_white, px_dark, px_tip, px_red;
 static Atom a_state, a_fs, a_del, a_proto;
 static double msg_t; static char msg[400];  /* the status bar message, shown for 10 s */
 static int fs_res = 1;                      /* full screen: the resolution of the screen */
 static int prev_w, prev_h;                  /* before full screen */
 
 /* ---------- drives of this host (srusb -c) ---------- */
-struct ud { char sys[64], kind[8], vp[16], serial[128], name[160]; int passed; unsigned long long size; };
+struct ud { char sys[64], kind[8], vp[16], serial[128], name[160], model[160]; int passed; unsigned long long size; };
 static struct ud uds[32]; static int nud, usb_in = -1, usb_out = -1, usb_auto = 1;
 static char usb_buf[4096]; static int usb_n;
 static pid_t usb_pid; static const char *argv0; static int usb_tried;
+
+/* ---------- servers (SRSS announcements) ---------- */
+struct sv { char addr[32], host[64], ifs[3][80]; int nif, sessions, idles, cpus, clock; double load, seen;
+            long up; };
+static struct sv svs[16]; static int nsv, msock = -1;
 
 /* ---------- cards ---------- */
 struct cd { char tok[160], name[100]; };
 static struct cd cds[64]; static int ncd;
 static char cards_file[512];
+/* card readers of this host (PC/SC); card_rdr: the card in the session comes from reader N */
+struct rd { char name[128], atr[80], type[40], id[40]; int present; };
+static struct rd rds[8]; static int nrd, card_rdr = -1;
+/* emulated card types: only cards without a crypto processor (the server reads just the number);
+   each needs its ATR and answers in srclient.c (dcmd: controlSmartCard) */
+static const char *CTYPES[] = { "MicroPayflex" };
+#define NCTYPES (int)(sizeof CTYPES / sizeof CTYPES[0])
 
 /* ---------- menus ---------- */
-enum { M_MAIN, M_TERM, M_CLIP, M_USB, M_CARDS, M_VIEW, M_RES, M_DEL, M_DEV };
+enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_RES, M_DEL, M_SRV, M_DRIVES, M_NEWTYPE };
 enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_CARD, A_CARD_OUT,
-       A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_FS_RES, A_USB_REL };
+       A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_FS_RES, A_SRV, A_SRV_OTHER,
+       A_RDR, A_RDR_COPY };
 #define F_SEP 1
 #define F_DIS 2
 #define F_CHK 4                             /* check box */
 #define F_ON  8                             /* checked / selected */
 #define F_RAD 16                            /* radio */
 #define F_SUB 32                            /* arg: the submenu */
-struct mi { char text[220], key[40]; int act, arg, fl; };
+#define F_HDR 64                            /* a section title */
+struct mi { char text[220], key[60]; int act, arg, fl; };
 struct pop { Window w; XftDraw *d; int menu, arg, n, sel, x, y, wd, ht; struct mi it[48]; };
 static struct pop pops[4]; static int npop, mb_cur = -1;
-static const int mbar[] = { M_TERM, M_CLIP, M_USB, M_CARDS, M_VIEW };
+static const int mbar[] = { M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW };
 static int mbx[6];                          /* x of the menu bar titles */
 static const int RES[][2] = { {800, 600}, {1024, 768}, {1280, 720}, {1280, 800}, {1280, 1024},
     {1366, 768}, {1440, 900}, {1600, 900}, {1600, 1200}, {1680, 1050}, {1920, 1080}, {1920, 1200} };
 #define NRES (int)(sizeof RES / sizeof RES[0])
 
-/* status bar hit areas */
-enum { H_USB, H_DEV, H_CARD };
-struct hit { int x0, x1, kind, arg; };
-static struct hit hits[40]; static int nhit;
+/* status bar hit areas (click: menu, hover: tooltip) */
+enum { H_SRV, H_RES, H_USB, H_CARD };
+struct hit { int x0, x1, kind; };
+static struct hit hits[8]; static int nhit, hover = -1;
+static double hover_t;
+static Window tip; static XftDraw *tipd; static int tip_kind = -1;
 
 /* ---------- dialog ---------- */
-enum { D_NEWCARD, D_DELCARD, D_INFO };
+enum { D_NEWCARD, D_DELCARD, D_INFO, D_SERVER, D_COPYCARD };
 static struct { Window w; XftDraw *d; XIC ic; int open, kind, arg, wd, ht, bx[2]; char text[200], line[3][300]; } dlg;
 static XIM xim;
 
 static void ui_msg(const char *f, ...) __attribute__((format(printf, 1, 2)));
+static void ui_status_redraw(void);
+static void menus_refresh(void);
+static void ui_title(void);
 
 static unsigned long pix(unsigned rgb)
 {
@@ -86,20 +109,31 @@ static void xcol(XftColor *c, unsigned rgb)
     r.blue = (rgb & 255) * 257; r.alpha = 0xffff;
     XftColorAllocValue(dpy, vis, DefaultColormap(dpy, DefaultScreen(dpy)), &r, c);
 }
-static int textw(const char *s)
+static int textw_f(XftFont *f, const char *s)
 {
-    XGlyphInfo g; XftTextExtentsUtf8(dpy, uf, (const FcChar8 *)s, strlen(s), &g); return g.xOff;
+    XGlyphInfo g; XftTextExtentsUtf8(dpy, f, (const FcChar8 *)s, strlen(s), &g); return g.xOff;
 }
+static int textw(const char *s) { return textw_f(uf, s); }
 static void text(XftDraw *d, XftColor *c, int x, int y, const char *s)   /* y: top of the line */
 {
     XftDrawStringUtf8(d, c, uf, x, y + fa, (const FcChar8 *)s, strlen(s));
 }
+static void text_s(XftDraw *d, XftColor *c, int x, int y, const char *s)
+{
+    XftDrawStringUtf8(d, c, ufs, x, y + fsa, (const FcChar8 *)s, strlen(s));
+}
 static void fmt_size(unsigned long long b, char *o, int sz)
 {
-    if (!b) { o[0] = 0; return; }
+    if (!b) { snprintf(o, sz, "%s", TR("no medium", "нет носителя")); return; }
     if (b >= 1000000000ULL) snprintf(o, sz, "%.1f %s", b / 1e9, TR("GB", "ГБ"));
     else snprintf(o, sz, "%.0f %s", b / 1e6, TR("MB", "МБ"));
     if (ru) { char *p = strchr(o, '.'); if (p) *p = ','; }
+}
+static const char *mac(void)                /* SN as 08:00:20:fe:00:a0 */
+{
+    static char b[40]; int i, n = 0;
+    for (i = 0; SN[i] && n < 36; i++) { if (i && !(i & 1)) b[n++] = ':'; b[n++] = SN[i]; }
+    b[n] = 0; return b;
 }
 static const char *card_label(int i)
 {
@@ -108,19 +142,30 @@ static const char *card_label(int i)
     else snprintf(b, sizeof b, "%s", cds[i].tok);
     return b;
 }
-static int card_cur(void)                   /* the inserted card in the list, -1 */
+static int card_cur(void)                   /* the inserted virtual card in the list, -1 */
 {
     char t[300]; int i;
-    if (!card_in) return -1;
+    if (!card_in || card_rdr >= 0) return -1;
     snprintf(t, sizeof t, "%s.%s", CARD, CARDID);
     for (i = 0; i < ncd; i++) if (!strcmp(cds[i].tok, t)) return i;
     return -1;
+}
+static struct sv *sv_cur(void)
+{
+    int i, k;
+    for (i = 0; i < nsv; i++) {
+        if (!strcmp(svs[i].addr, srvname)) return &svs[i];
+        for (k = 0; k < svs[i].nif; k++) if (strstr(svs[i].ifs[k], srvname) && strchr(svs[i].ifs[k], ' ') &&
+                                                !strncmp(strchr(svs[i].ifs[k], ' ') + 1, srvname, strlen(srvname))) return &svs[i];
+    }
+    return 0;
 }
 
 /* ---------- cards file ---------- */
 static void cards_save(void)
 {
     FILE *f; int i; char d[512];
+    if (mock) return;
     snprintf(d, sizeof d, "%s", cards_file); *strrchr(d, '/') = 0;
     mkdir(d, 0755);
     if (!(f = fopen(cards_file, "w"))) { ui_msg("%s: %s", cards_file, strerror(errno)); return; }
@@ -132,6 +177,7 @@ static void cards_load(void)
 {
     FILE *f; char l[400], t[300];
     const char *h = getenv("HOME");
+    if (mock) return;
     snprintf(cards_file, sizeof cards_file, "%s/.config/srclient/cards.tsv", h ? h : ".");
     ncd = 0;
     if ((f = fopen(cards_file, "r"))) {
@@ -147,33 +193,41 @@ static void cards_load(void)
         }
         fclose(f);
     }
-    /* the card of -c/-C: in the list */
-    if (*CARD) {
+    if (*CARD && card_rdr < 0) {            /* the card of -c/-C: in the list */
         int i;
         snprintf(t, sizeof t, "%s.%s", CARD, CARDID);
         for (i = 0; i < ncd && strcmp(cds[i].tok, t); i++) ;
         if (i == ncd && ncd < 64) { snprintf(cds[ncd].tok, sizeof cds[ncd].tok, "%s", t); cds[ncd++].name[0] = 0; cards_save(); }
     }
 }
+static void card_set(const char *tok)
+{
+    char t[200], *dot;
+    snprintf(t, sizeof t, "%s", tok);
+    if (!(dot = strchr(t, '.'))) return;
+    *dot = 0; snprintf(CARD, sizeof CARD, "%s", t); snprintf(CARDID, sizeof CARDID, "%s", dot + 1);
+}
 static void card_insert(int i)
 {
-    char *dot;
     if (i < 0 || i >= ncd || i == card_cur()) return;
     if (card_in) card(0);
-    snprintf(CARD, sizeof CARD, "%s", cds[i].tok);
-    if (!(dot = strchr(CARD, '.'))) return;
-    *dot = 0; snprintf(CARDID, sizeof CARDID, "%s", dot + 1);
+    card_rdr = -1; card_set(cds[i].tok);
     card(1);
     ui_msg(TR("Card inserted: %s", "Карта вставлена: %s"), card_label(i));
 }
-static void card_new(const char *name)
+static void card_from_reader(int r)
 {
-    unsigned char r[8]; int fd, i; char tok[100];
+    char tok[200];
+    if (r < 0 || r >= nrd || !rds[r].present) return;
+    if (card_in) card(0);
+    card_rdr = r;
+    snprintf(tok, sizeof tok, "%s.%s", rds[r].type[0] ? rds[r].type : "Asyncunknown", rds[r].id[0] ? rds[r].id : "0");
+    card_set(tok); card(1);
+    ui_msg(TR("The card of %s: in the session", "Карта из ридера %s — в сеансе"), rds[r].name);
+}
+static void card_add(const char *tok, const char *name)
+{
     if (ncd >= 64) return;
-    if ((fd = open("/dev/urandom", O_RDONLY)) < 0 || read(fd, r, 8) != 8) { if (fd >= 0) close(fd); return; }
-    close(fd);
-    strcpy(tok, "MicroPayflex.");
-    for (i = 0; i < 8; i++) sprintf(tok + 13 + 2 * i, "%02x", r[i]);
     snprintf(cds[ncd].tok, sizeof cds[ncd].tok, "%s", tok);
     snprintf(cds[ncd].name, sizeof cds[ncd].name, "%s", name);
     ncd++; cards_save();
@@ -182,6 +236,15 @@ static void card_new(const char *name)
     XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), win, CurrentTime);
     XSetSelectionOwner(dpy, XA_PRIMARY, win, CurrentTime);
     fprintf(stderr, "card created: %s %s\n", tok, name);
+}
+static void card_new(int type, const char *name)
+{
+    unsigned char r[8]; int fd, i; char tok[100], *p;
+    if ((fd = open("/dev/urandom", O_RDONLY)) < 0 || read(fd, r, 8) != 8) { if (fd >= 0) close(fd); return; }
+    close(fd);
+    p = tok + sprintf(tok, "%s.", CTYPES[type < NCTYPES ? type : 0]);
+    for (i = 0; i < 8; i++) p += sprintf(p, "%02x", r[i]);
+    card_add(tok, name);
 }
 static void card_delete(int i)
 {
@@ -197,18 +260,36 @@ static void usb_cmd(const char *f, ...) __attribute__((format(printf, 1, 2)));
 static void usb_cmd(const char *f, ...)
 {
     char l[300]; va_list ap; int n;
-    if (usb_out < 0) return;
     va_start(ap, f); n = vsnprintf(l, sizeof l - 1, f, ap); va_end(ap);
+    if (mock) {                              /* the made-up drives: pass / give back at once */
+        char c[16], sys[64]; int i;
+        if (sscanf(l, "%15s %63s", c, sys) == 2)
+            for (i = 0; i < nud; i++) if (!strcmp(uds[i].sys, sys)) {
+                uds[i].passed = !strcmp(c, "pass");
+                ui_msg(uds[i].passed ? TR("%s: passed to the session", "%s: передан в сеанс")
+                                     : TR("%s: given back to this computer", "%s: возвращён этому компьютеру"), uds[i].name);
+            }
+        menus_refresh(); ui_status_redraw(); return;
+    }
+    if (usb_out < 0) return;
     l[n++] = '\n';
     if (write(usb_out, l, n) < 0) { close(usb_out); usb_out = -1; }
 }
-static void usb_start(const char *argv0)
+static void usb_stop(void)
+{
+    if (usb_out >= 0) close(usb_out);         /* srusb gives the drives back and exits */
+    if (usb_in >= 0) close(usb_in);
+    usb_in = usb_out = -1; nud = 0;
+    if (usb_pid > 0) waitpid(usb_pid, 0, 0);
+    usb_pid = 0;
+}
+static void usb_start(const char *a0)
 {
     char path[600]; int pi[2], po[2]; const char *e = getenv("SR_USB_BIN");
     if (getenv("SR_USB") && !strcmp(getenv("SR_USB"), "0")) return;
     if (e) snprintf(path, sizeof path, "%s", e);
     else {
-        snprintf(path, sizeof path, "%s", argv0);
+        snprintf(path, sizeof path, "%s", a0);
         if (strrchr(path, '/')) strcpy(strrchr(path, '/') + 1, "srusb"); else strcpy(path, "srusb");
     }
     if (strchr(path, '/') && access(path, X_OK)) { fprintf(stderr, "no %s: USB passthrough off\n", path); return; }
@@ -231,8 +312,6 @@ static struct ud *ud_find(const char *sys)
     for (i = 0; i < nud; i++) if (!strcmp(uds[i].sys, sys)) return &uds[i];
     return 0;
 }
-static void ui_status_redraw(void);
-static void menus_refresh(void);
 static void usb_line(char *l)
 {
     char sys[64], st[16], kind[8], vp[16], ser[128]; unsigned long long sz; int off = 0; struct ud *u;
@@ -250,15 +329,14 @@ static void usb_line(char *l)
         u->passed = !strcmp(st, "passed");
         if (u->passed && was != 1) ui_msg(TR("%s: passed to the session", "%s: передан в сеанс"), u->name);
         else if (!u->passed && was == 1) ui_msg(TR("%s: given back to this computer", "%s: возвращён этому компьютеру"), u->name);
-        else if (was == -1) ui_msg(TR("%s: on this computer (USB drives menu: pass to the session)", "%s: на этом компьютере (меню «Накопители» — передать в сеанс)"), u->name);
+        else if (was == -1) ui_msg(TR("%s: on this computer (the drives icon: pass to the session)", "%s: на этом компьютере (значок накопителей — передать в сеанс)"), u->name);
     } else if (sscanf(l, "del %63s", sys) == 1 && (u = ud_find(sys))) {
         ui_msg(TR("%s: unplugged", "%s: вынут"), u->name);
         *u = uds[--nud];
     } else if (!strncmp(l, "msg ", 4)) ui_msg("%s", l + 4);
     menus_refresh(); ui_status_redraw();
 }
-static int ui_fd(void) { return usb_in; }
-static void ui_read(void)
+static void usb_read(void)
 {
     int n = read(usb_in, usb_buf + usb_n, sizeof usb_buf - 1 - usb_n); char *nl;
     if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
@@ -276,6 +354,103 @@ static void ui_read(void)
     if (usb_n == (int)sizeof usb_buf - 1) usb_n = 0;
 }
 
+/* ---------- servers: SRSS announcements on 224.101.101.101:7009 (every 20 s) ---------- */
+static void sv_open(void)
+{
+    struct sockaddr_in a; struct ip_mreq m; int one = 1;
+    if ((msock = socket(AF_INET, SOCK_DGRAM, 0)) < 0) return;
+    setsockopt(msock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(7009);
+    if (bind(msock, (struct sockaddr *)&a, sizeof a) < 0) { close(msock); msock = -1; return; }
+    m.imr_multiaddr.s_addr = inet_addr("224.101.101.101"); m.imr_interface.s_addr = htonl(INADDR_ANY);
+    if (setsockopt(msock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m) < 0) fprintf(stderr, "multicast: %s\n", strerror(errno));
+}
+static const char *hexip(const char *h)
+{
+    static char b[4][32]; static int k; struct in_addr a;
+    a.s_addr = htonl(strtoul(h, 0, 16)); k = (k + 1) & 3;
+    snprintf(b[k], sizeof b[k], "%s", inet_ntoa(a)); return b[k];
+}
+static int masklen(const char *h) { unsigned long m = strtoul(h, 0, 16); int n = 0; while (m & 0x80000000UL) { n++; m <<= 1; } return n; }
+static void sv_read(void)
+{
+    char b[2048], v[64], *l; struct sockaddr_in a; socklen_t al = sizeof a; int n, i; struct sv *s;
+    if ((n = recvfrom(msock, b, sizeof b - 1, 0, (struct sockaddr *)&a, &al)) <= 0) return;
+    b[n] = 0;
+    if (strncmp(b, "host=", 5)) return;
+    for (i = 0; i < nsv && strcmp(svs[i].addr, inet_ntoa(a.sin_addr)); i++) ;
+    if (i == nsv) { if (nsv >= 16) return; nsv++; memset(&svs[i], 0, sizeof svs[i]); }
+    s = &svs[i]; snprintf(s->addr, sizeof s->addr, "%s", inet_ntoa(a.sin_addr)); s->seen = now(); s->nif = 0;
+    for (l = strtok(b, "\n"); l; l = strtok(0, "\n")) {
+        char *p;
+        if (!strncmp(l, "host=", 5)) {
+            sscanf(l, "host=%63s", s->host);
+            if ((p = strstr(l, " cpus="))) s->cpus = atoi(p + 6);
+            if ((p = strstr(l, " clock="))) s->clock = atoi(p + 7);
+            if ((p = strstr(l, " load="))) s->load = atof(p + 6);
+            if ((p = strstr(l, " starttime=")) && strstr(l, " time="))
+                s->up = atol(strstr(l, " time=") + 6) - atol(p + 11);
+        } else if (!strncmp(l, "interface=", 10) && s->nif < 3) {
+            char nm[32] = "", ip[16] = "", mk[16] = "";
+            sscanf(l, "interface=%31s", nm);
+            if ((p = strstr(l, " ip="))) sscanf(p + 4, "%15s", ip);
+            if ((p = strstr(l, " mask="))) sscanf(p + 6, "%15s", mk);
+            snprintf(s->ifs[s->nif++], sizeof s->ifs[0], "%s %s/%d", nm, hexip(ip), masklen(mk));
+        } else if (!strncmp(l, "sessions=", 9)) sscanf(l, "sessions=%d idles=%d", &s->sessions, &s->idles);
+    }
+    (void)v;
+    menus_refresh();
+    if (tip_kind == H_SRV) tip_kind = -2;     /* the tooltip: redraw with the new values */
+}
+static void server_switch(const char *addr)
+{
+    struct hostent *he;
+    if (!strcmp(addr, srvname)) return;
+    if (!mock) {
+        if (!(he = gethostbyname(addr))) { ui_msg(TR("Unknown server: %s", "Неизвестный сервер: %s"), addr); return; }
+        memcpy(&srv.sin_addr, he->h_addr, 4);
+    }
+    snprintf(srvname, sizeof srvname, "%s", mock ? addr : inet_ntoa(srv.sin_addr));
+    fprintf(stderr, "server -> %s\n", srvname);
+    if (!mock) {
+        memset(conns, 0, sizeof conns); cc = act = 0;
+        connect_7009();
+        usb_stop(); usb_start(argv0);         /* USB to the new server */
+    }
+    ui_title(); ui_msg(TR("Connected to %s", "Подключение к %s"), srvname);
+}
+
+/* ---------- mock (-M): made-up things to look at the window ---------- */
+static void ui_mock(void)
+{
+    struct sv *s; double t = now();
+    s = &svs[nsv++]; strcpy(s->addr, "192.168.0.1"); strcpy(s->host, "ts-a"); s->cpus = 2; s->clock = 2000;
+    s->load = 0.12; s->up = 3 * 3600 + 25 * 60; s->sessions = 3; s->idles = 1; s->seen = t - 6; s->nif = 2;
+    strcpy(s->ifs[0], "net0 10.0.0.34/24"); strcpy(s->ifs[1], "net1 192.168.0.1/20");
+    s = &svs[nsv++]; strcpy(s->addr, "192.168.0.2"); strcpy(s->host, "ts-b"); s->cpus = 4; s->clock = 2400;
+    s->load = 0.71; s->up = 26 * 3600; s->sessions = 12; s->idles = 4; s->seen = t - 13; s->nif = 2;
+    strcpy(s->ifs[0], "net0 10.0.0.36/24"); strcpy(s->ifs[1], "net1 192.168.0.2/20");
+    strcpy(uds[0].sys, "7-1.2"); strcpy(uds[0].kind, "disk"); strcpy(uds[0].vp, "dcba:4321");
+    strcpy(uds[0].serial, "2512281036534615421820"); strcpy(uds[0].name, "SMARTBUY"); strcpy(uds[0].model, "MID-SSS PID-KKK");
+    uds[0].size = 15728640000ULL; uds[0].passed = 1;
+    strcpy(uds[1].sys, "3-2"); strcpy(uds[1].kind, "disk"); strcpy(uds[1].vp, "13fe:6300");
+    strcpy(uds[1].serial, "070B3E5A2C4F8812"); strcpy(uds[1].name, "SILICONPWR"); strcpy(uds[1].model, "SP UFD U3");
+    uds[1].size = 31457280000ULL;
+    strcpy(uds[2].sys, "3-4"); strcpy(uds[2].kind, "cd"); strcpy(uds[2].vp, "0e8d:1806");
+    strcpy(uds[2].serial, "K5LH8292449"); strcpy(uds[2].name, "DRIVE01"); strcpy(uds[2].model, "Hitachi-LG Portable Super Multi Drive");
+    uds[2].size = 4700000000ULL;
+    nud = 3;
+    strcpy(cds[0].tok, "MicroPayflex.0000beef00000002"); strcpy(cds[0].name, "user2");
+    strcpy(cds[1].tok, "MicroPayflex.c5b09c5ae2266135"); strcpy(cds[1].name, "Иванов И. И.");
+    strcpy(cds[2].tok, "MicroPayflex.000031db0000010a"); cds[2].name[0] = 0;
+    ncd = 3;
+    strcpy(rds[0].name, "Gemalto PC Twin Reader"); rds[0].present = 1;
+    strcpy(rds[0].atr, "3b6900002494010301000100a9"); strcpy(rds[0].type, "MicroPayflex"); strcpy(rds[0].id, "000031db0000010a");
+    strcpy(rds[1].name, "ACS ACR38U"); rds[1].present = 0;
+    nrd = 2;
+    card_set(cds[0].tok); card_in = 1;
+}
+
 /* ---------- menu contents ---------- */
 static int add(struct mi *it, int n, int act, int arg, int fl, const char *key, const char *f, ...)
     __attribute__((format(printf, 7, 8)));
@@ -289,23 +464,55 @@ static int add(struct mi *it, int n, int act, int arg, int fl, const char *key, 
     return n + 1;
 }
 #define SEP(n) add(it, n, A_NONE, 0, F_SEP, 0, " ")
+#define HDR(n, s) add(it, n, A_NONE, 0, F_HDR, 0, "%s", s)
+static int servers_items(struct mi *it, int n)
+{
+    int i, cur = 0; char k[60];
+    for (i = 0; i < nsv; i++) {
+        int on = sv_cur() == &svs[i];
+        cur |= on;
+        snprintf(k, sizeof k, TR("%d sessions", "сеансов: %d"), svs[i].sessions);
+        n = add(it, n, A_SRV, i, F_RAD | (on ? F_ON : 0), k, "%s  %s", svs[i].host, svs[i].addr);
+    }
+    if (!cur) n = add(it, n, A_NONE, 0, F_RAD | F_ON, TR("no announcements", "без анонса"), "%s", srvname);
+    n = add(it, n, A_SRV_OTHER, 0, 0, 0, "%s", TR("Another server…", "Другой сервер…"));
+    return n;
+}
+static int drives_items(struct mi *it, int n)
+{
+    int i; char sz[40];
+    if (usb_in < 0 && !mock) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("USB passthrough is off (srusb)", "Проброс USB выключен (srusb)"));
+    else if (!nud) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("No USB drives on this computer", "На этом компьютере нет USB-накопителей"));
+    for (i = 0; i < nud; i++) {
+        fmt_size(uds[i].size, sz, sizeof sz);
+        n = add(it, n, A_USB, i, F_CHK | (uds[i].passed ? F_ON : 0), sz, "%s%s", uds[i].name,
+                !strcmp(uds[i].kind, "cd") ? " (CD/DVD)" : "");
+    }
+    return n;
+}
 static int menu_build(int m, int arg, struct mi *it)
 {
-    int n = 0, i; char sz[40];
+    int n = 0, i;
     switch (m) {
     case M_MAIN:
-        n = add(it, n, A_NONE, M_TERM, F_SUB, 0, "%s", TR("Terminal", "Терминал"));
-        n = add(it, n, A_NONE, M_CLIP, F_SUB, 0, "%s", TR("Clipboard", "Буфер обмена"));
+        n = add(it, n, A_NONE, M_DTU, F_SUB, 0, "DTU");
+        n = add(it, n, A_NONE, M_KBD, F_SUB, 0, "%s", TR("Keyboard", "Клавиатура"));
         n = add(it, n, A_NONE, M_USB, F_SUB, 0, "%s", TR("USB drives", "Накопители"));
         n = add(it, n, A_NONE, M_CARDS, F_SUB, 0, "%s", TR("Cards", "Карты"));
         n = add(it, n, A_NONE, M_VIEW, F_SUB, 0, "%s", TR("View", "Вид"));
         break;
-    case M_TERM:
+    case M_DTU:
+        n = HDR(n, TR("Servers", "Серверы"));
+        n = servers_items(it, n);
+        n = SEP(n);
         n = add(it, n, A_RECONNECT, 0, 0, 0, "%s", TR("Reconnect", "Переподключиться"));
         n = SEP(n);
         n = add(it, n, A_EXIT, 0, 0, 0, "%s", TR("Exit", "Выход"));
         break;
-    case M_CLIP:
+    case M_SRV:
+        n = servers_items(it, n);
+        break;
+    case M_KBD:
         n = add(it, n, A_PASTE, 0, 0, "Ctrl+Alt+Shift+V", "%s", TR("Type the clipboard into the session", "Набрать буфер обмена в сеансе"));
         n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("From the session: the command srcopy there", "Из сеанса: команда srcopy в сеансе"));
         n = SEP(n);
@@ -313,29 +520,33 @@ static int menu_build(int m, int arg, struct mi *it)
         n = add(it, n, A_LFLIP, 0, lsync ? 0 : F_DIS, "Ctrl+Alt+Shift+K", "%s", TR("The session layout is the other one (fix)", "Раскладка сеанса — другая (поправить)"));
         break;
     case M_USB:
-        if (usb_in < 0) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("USB passthrough is off (srusb)", "Проброс USB выключен (srusb)"));
-        else if (!nud) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("No USB drives on this computer", "На этом компьютере нет USB-накопителей"));
-        for (i = 0; i < nud; i++) {
-            fmt_size(uds[i].size, sz, sizeof sz);
-            n = add(it, n, A_USB, i, F_CHK | (uds[i].passed ? F_ON : 0), sz, "%s%s  %s", uds[i].name,
-                    !strcmp(uds[i].kind, "cd") ? TR(" (CD/DVD)", " (CD/DVD)") : "", uds[i].vp);
-        }
+        n = drives_items(it, n);
         n = SEP(n);
-        n = add(it, n, A_USB_AUTO, 0, F_CHK | (usb_auto ? F_ON : 0) | (usb_in < 0 ? F_DIS : 0), 0, "%s",
+        n = add(it, n, A_USB_AUTO, 0, F_CHK | (usb_auto ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), 0, "%s",
                 TR("Pass drives plugged in to the session", "Передавать вставленные накопители в сеанс"));
         break;
-    case M_DEV:
-        n = add(it, n, A_USB_REL, arg, 0, 0, TR("Give back to this computer: %s", "Вернуть этому компьютеру: %s"), uds[arg].name);
-        n = SEP(n);
-        n = add(it, n, A_NONE, M_USB, F_SUB, 0, "%s", TR("USB drives", "Накопители"));
+    case M_DRIVES:
+        n = drives_items(it, n);
         break;
     case M_CARDS:
-        if (!ncd) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("No cards (create one)", "Карт нет (создайте)"));
+        n = HDR(n, TR("Virtual cards", "Виртуальные карты"));
+        if (!ncd) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("none (create one)", "нет (создайте)"));
         for (i = 0; i < ncd; i++) n = add(it, n, A_CARD, i, F_RAD | (i == card_cur() ? F_ON : 0), 0, "%s", card_label(i));
-        n = add(it, n, A_CARD_OUT, 0, card_in ? 0 : F_DIS, "Ctrl+Alt+Shift+C", "%s", TR("Remove the card", "Вынуть карту"));
+        n = HDR(n, TR("Card readers of this computer", "Ридеры этого компьютера"));
+        if (!nrd) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("none (PC/SC)", "нет (PC/SC)"));
+        for (i = 0; i < nrd; i++) {
+            n = add(it, n, A_RDR, i, F_RAD | (card_in && card_rdr == i ? F_ON : 0) | (rds[i].present ? 0 : F_DIS),
+                    rds[i].present ? rds[i].type : TR("no card", "нет карты"), "%s", rds[i].name);
+        }
+        for (i = 0; i < nrd; i++) if (rds[i].present && rds[i].id[0])
+            n = add(it, n, A_RDR_COPY, i, 0, 0, TR("Copy the card of %s…", "Скопировать карту из %s…"), rds[i].name);
         n = SEP(n);
-        n = add(it, n, A_CARD_NEW, 0, 0, 0, "%s", TR("Create a card…", "Создать карту…"));
+        n = add(it, n, A_CARD_OUT, 0, card_in ? 0 : F_DIS, "Ctrl+Alt+Shift+C", "%s", TR("Remove the card", "Вынуть карту"));
+        n = add(it, n, A_NONE, M_NEWTYPE, F_SUB, 0, "%s", TR("Create a card", "Создать карту"));
         n = add(it, n, A_NONE, M_DEL, F_SUB | (ncd ? 0 : F_DIS), 0, "%s", TR("Delete a card", "Удалить карту"));
+        break;
+    case M_NEWTYPE:
+        for (i = 0; i < NCTYPES; i++) n = add(it, n, A_CARD_NEW, i, 0, 0, "%s…", CTYPES[i]);
         break;
     case M_DEL:
         for (i = 0; i < ncd; i++) n = add(it, n, A_CARD_DEL, i, 0, 0, "%s…", card_label(i));
@@ -352,12 +563,13 @@ static int menu_build(int m, int arg, struct mi *it)
         n = SEP(n);
         n = add(it, n, A_RES_SCREEN, 0, 0, 0, TR("The screen: %dx%d", "Экран: %dx%d"), DisplayWidth(dpy, DefaultScreen(dpy)), DisplayHeight(dpy, DefaultScreen(dpy)));
         n = add(it, n, A_RES_WIN, 0, fullscr ? F_DIS : 0, 0, "%s", TR("The window size", "Размер окна"));
+        n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("A session keeps its size: the new one — after logout", "Сеанс сохраняет размер: новый — после выхода"));
         break;
     }
     return n;
 }
 
-/* ---------- drawing ---------- */
+/* ---------- icons ---------- */
 static void icon_flash(Drawable d, int x, int y, unsigned long c)    /* 22 x 12 */
 {
     XSetForeground(dpy, ugc, c); XFillRectangle(dpy, d, ugc, x, y + 2, 15, 9);
@@ -365,16 +577,55 @@ static void icon_flash(Drawable d, int x, int y, unsigned long c)    /* 22 x 12 
     XSetForeground(dpy, ugc, px_white); XFillRectangle(dpy, d, ugc, x + 17, y + 5, 2, 1);
     XFillRectangle(dpy, d, ugc, x + 17, y + 7, 2, 1);
 }
-static void icon_cd(Drawable d, int x, int y, unsigned long c)       /* 14 x 14 */
-{
-    XSetForeground(dpy, ugc, c); XFillArc(dpy, d, ugc, x, y, 14, 14, 0, 360 * 64);
-    XSetForeground(dpy, ugc, px_bar); XFillArc(dpy, d, ugc, x + 5, y + 5, 4, 4, 0, 360 * 64);
-}
 static void icon_card(Drawable d, int x, int y, unsigned long c)     /* 20 x 13 */
 {
     XSetForeground(dpy, ugc, c); XFillRectangle(dpy, d, ugc, x, y, 20, 13);
     XSetForeground(dpy, ugc, px_gold); XFillRectangle(dpy, d, ugc, x + 3, y + 4, 6, 5);
 }
+static void icon_server(Drawable d, int x, int y, unsigned long led) /* 12 x 15 */
+{
+    int i;
+    XSetForeground(dpy, ugc, px_dark); XFillRectangle(dpy, d, ugc, x, y, 12, 15);
+    XSetForeground(dpy, ugc, px_grey);
+    for (i = 0; i < 3; i++) XFillRectangle(dpy, d, ugc, x + 2, y + 2 + i * 4, 8, 2);
+    XSetForeground(dpy, ugc, led); XFillRectangle(dpy, d, ugc, x + 8, y + 12, 2, 2);
+}
+/* the window icon (_NET_WM_ICON): a DTU — a dark box with a card slot and a blue LED */
+static void wm_icon(void)
+{
+    static const int sizes[2] = { 32, 16 };
+    unsigned long *d; int n = 0, k, x, y, len = 2 + 32 * 32 + 2 + 16 * 16;
+    d = malloc(len * sizeof *d);
+    for (k = 0; k < 2; k++) {
+        int s = sizes[k];
+        d[n++] = s; d[n++] = s;
+        for (y = 0; y < s; y++) for (x = 0; x < s; x++) {
+            double fx = (x + 0.5) / s, fy = (y + 0.5) / s; unsigned long c = 0;
+            if (fx > 0.12 && fx < 0.88 && fy > 0.06 && fy < 0.94) {
+                c = 0xff2b2e33UL;                                         /* body */
+                if (fx > 0.16 && fx < 0.84 && fy > 0.10 && fy < 0.26) c = 0xff3d434cUL;   /* top */
+                if (fy > 0.52 && fy < 0.58 && fx > 0.24 && fx < 0.76) c = 0xff0c0d0fUL;   /* card slot */
+                if (fy > 0.74 && fy < 0.84 && fx > 0.64 && fx < 0.76) c = 0xff3a8ef0UL;   /* LED */
+            }
+            d[n++] = c;
+        }
+    }
+    XChangeProperty(dpy, top, XInternAtom(dpy, "_NET_WM_ICON", False), XA_CARDINAL, 32, PropModeReplace,
+                    (unsigned char *)d, n);
+    free(d);
+}
+static void ui_title(void)
+{
+    char t[300]; struct sv *s = sv_cur();
+    snprintf(t, sizeof t, TR("Sun Ray DTU emulator %s — %s", "Эмулятор Sun Ray DTU %s — %s"), mac(), s ? s->host : srvname);
+    {   XTextProperty tp; char *l = t;
+        if (Xutf8TextListToTextProperty(dpy, &l, 1, XUTF8StringStyle, &tp) == Success) { XSetWMName(dpy, top, &tp); XFree(tp.value); }
+        XChangeProperty(dpy, top, XInternAtom(dpy, "_NET_WM_NAME", False), XInternAtom(dpy, "UTF8_STRING", False), 8,
+                        PropModeReplace, (unsigned char *)t, strlen(t));
+    }
+}
+
+/* ---------- bars ---------- */
 static void menubar_draw(void)
 {
     int i, x = 6;
@@ -382,7 +633,7 @@ static void menubar_draw(void)
     XSetForeground(dpy, ugc, px_bar); XFillRectangle(dpy, top, ugc, 0, 0, tw, MH);
     XSetForeground(dpy, ugc, px_line); XDrawLine(dpy, top, ugc, 0, MH - 1, tw, MH - 1);
     for (i = 0; i < 5; i++) {
-        const char *s = i == 0 ? TR("Terminal", "Терминал") : i == 1 ? TR("Clipboard", "Буфер обмена") :
+        const char *s = i == 0 ? "DTU" : i == 1 ? TR("Keyboard", "Клавиатура") :
             i == 2 ? TR("USB drives", "Накопители") : i == 3 ? TR("Cards", "Карты") : TR("View", "Вид");
         mbx[i] = x;
         if (mb_cur == i) { XSetForeground(dpy, ugc, px_hlbg); XFillRectangle(dpy, top, ugc, x - 6, 0, textw(s) + 12, MH - 1); }
@@ -391,44 +642,61 @@ static void menubar_draw(void)
     }
     mbx[5] = x;
 }
+static void sb_hit(int x0, int x1, int kind)
+{
+    if (nhit < 8) { hits[nhit].x0 = x0; hits[nhit].x1 = x1; hits[nhit++].kind = kind; }
+}
+static void sb_item_bg(int x0, int x1, int kind)  /* hover: a light frame */
+{
+    if (hover != kind) return;
+    XSetForeground(dpy, ugc, px_menu); XFillRectangle(dpy, top, ugc, x0, th - SH + 2, x1 - x0, SH - 4);
+    XSetForeground(dpy, ugc, px_line); XDrawRectangle(dpy, top, ugc, x0, th - SH + 2, x1 - x0 - 1, SH - 5);
+}
 static void ui_status_redraw(void)
 {
-    int y, x, i, w; char l[600];
+    int y, x, i, w, any = 0, ty; char l[300]; struct sv *s = sv_cur(); const char *cs;
     if (!ui) return;
-    y = th - SH; nhit = 0;
+    y = th - SH; ty = y + (SH - fh) / 2; nhit = 0;
     XSetForeground(dpy, ugc, px_bar); XFillRectangle(dpy, top, ugc, 0, y, tw, SH);
     XSetForeground(dpy, ugc, px_line); XDrawLine(dpy, top, ugc, 0, y, tw, y);
-    /* right: the card, then the drives (from the right edge leftwards) */
-    x = tw - 8;
-    {   int c = card_cur(); const char *s = card_in ? (c >= 0 && cds[c].name[0] ? cds[c].name : CARDID) : TR("no card", "нет карты");
-        w = textw(s); x -= w; text(tdraw, card_in ? &c_text : &c_dim, x, y + (SH - fh) / 2, s);
-        x -= 24; icon_card(top, x, y + (SH - 13) / 2, card_in ? px_green : px_grey);
-        hits[nhit].x0 = x - 2; hits[nhit].x1 = x + 24 + w; hits[nhit].kind = H_CARD; hits[nhit++].arg = 0;
-        x -= 14;
-    }
-    for (i = nud - 1; i >= 0 && nhit < 38; i--) {
-        if (!uds[i].passed) continue;
-        w = textw(uds[i].name); x -= w; text(tdraw, &c_text, x, y + (SH - fh) / 2, uds[i].name);
-        if (!strcmp(uds[i].kind, "cd")) { x -= 18; icon_cd(top, x, y + (SH - 14) / 2, px_blue); }
-        else { x -= 26; icon_flash(top, x, y + (SH - 12) / 2, px_blue); }
-        hits[nhit].x0 = x - 2; hits[nhit].x1 = x + 26 + w; hits[nhit].kind = H_DEV; hits[nhit++].arg = i;
-        x -= 12;
-    }
-    /* USB: always, grey without passed drives — its menu passes them */
-    {   int any = 0;
-        for (i = 0; i < nud; i++) any |= uds[i].passed;
-        x -= 24; icon_flash(top, x, y + (SH - 12) / 2, usb_in < 0 ? px_line : any ? px_blue : px_grey);
-        hits[nhit].x0 = x - 2; hits[nhit].x1 = x + 24; hits[nhit].kind = H_USB; hits[nhit++].arg = 0;
-    }
-    /* left: where we are connected */
-    snprintf(l, sizeof l, TR("Server %s  ·  terminal %s  ·  %dx%d", "Сервер %s  ·  терминал %s  ·  %dx%d"), srvname, SN, W, H);
-    text(tdraw, &c_text, 8, y + (SH - fh) / 2, l);
-    if (msg[0]) {
-        int mx0 = 8 + textw(l) + 24;
-        XRectangle r; r.x = mx0; r.y = y; r.width = x - 12 > mx0 ? x - 12 - mx0 : 0; r.height = SH;
-        XftDrawSetClipRectangles(tdraw, 0, 0, &r, 1);
-        text(tdraw, &c_msg, mx0, y + (SH - fh) / 2, msg);
-        XftDrawSetClip(tdraw, 0);
+    /* left: the server, the resolution */
+    snprintf(l, sizeof l, "%s%s%s%s", s ? s->host : "", s ? " (" : "", srvname, s ? ")" : "");
+    w = 6 + 12 + 6 + textw(l) + 6;
+    sb_item_bg(2, 2 + w, H_SRV);
+    icon_server(top, 8, y + (SH - 15) / 2, act ? px_green : mock ? px_green : px_red);
+    text(tdraw, &c_text, 8 + 12 + 6, ty, l);
+    sb_hit(2, 2 + w, H_SRV);
+    x = 2 + w + 6;
+    snprintf(l, sizeof l, "%d×%d", W, H);
+    w = textw(l) + 12;
+    sb_item_bg(x, x + w, H_RES);
+    text(tdraw, &c_text, x + 6, ty, l);
+    sb_hit(x, x + w, H_RES);
+    x += w + 10;
+    /* right: the card, the drives */
+    {   int r = tw - 4, c = card_cur();
+        cs = !card_in ? TR("no card", "нет карты") : card_rdr >= 0 ? rds[card_rdr].name :
+             c >= 0 && cds[c].name[0] ? cds[c].name : CARDID;
+        w = 6 + 20 + 6 + textw(cs) + 6;
+        sb_item_bg(r - w, r, H_CARD);
+        icon_card(top, r - w + 6, y + (SH - 13) / 2, !card_in ? px_grey : card_rdr >= 0 ? px_blue : px_green);
+        text(tdraw, card_in ? &c_text : &c_dim, r - w + 6 + 26, ty, cs);
+        sb_hit(r - w, r, H_CARD);
+        r -= w + 6;
+        for (i = 0; i < nud; i++) any += uds[i].passed;
+        snprintf(l, sizeof l, "%d", any);
+        w = 6 + 22 + (any ? 4 + textw_f(ufs, l) : 0) + 6;
+        sb_item_bg(r - w, r, H_USB);
+        icon_flash(top, r - w + 6, y + (SH - 12) / 2, usb_in < 0 && !mock ? px_line : any ? px_blue : px_grey);
+        if (any) text_s(tdraw, &c_text, r - w + 6 + 26, y + (SH - fsh) / 2, l);
+        sb_hit(r - w, r, H_USB);
+        r -= w + 10;
+        if (msg[0]) {
+            XRectangle rc; rc.x = x; rc.y = y; rc.width = r > x ? r - x : 0; rc.height = SH;
+            XftDrawSetClipRectangles(tdraw, 0, 0, &rc, 1);
+            text(tdraw, &c_msg, x, ty, msg);
+            XftDrawSetClip(tdraw, 0);
+        }
     }
 }
 static void ui_msg(const char *f, ...)
@@ -438,10 +706,90 @@ static void ui_msg(const char *f, ...)
     ui_status_redraw();
 }
 
+/* ---------- tooltips (status bar) ---------- */
+static int tip_lines(int kind, char l[][200], int *bold)
+{
+    int n = 0, i; char sz[40]; struct sv *s = sv_cur();
+    *bold = 1;
+    if (kind == H_SRV) {
+        if (!s) {
+            snprintf(l[n++], 200, "%s", srvname);
+            snprintf(l[n++], 200, "%s", TR("No announcement from this server (224.101.101.101:7009)", "Анонса этого сервера нет (224.101.101.101:7009)"));
+        } else {
+            snprintf(l[n++], 200, "%s  ·  %s", s->host, s->addr);
+            for (i = 0; i < s->nif; i++) snprintf(l[n++], 200, TR("Interface %s", "Интерфейс %s"), s->ifs[i]);
+            snprintf(l[n++], 200, TR("Sessions: %d, idle: %d", "Сеансов: %d, простаивают: %d"), s->sessions, s->idles);
+            snprintf(l[n++], 200, TR("Load %.2f, %d CPU × %d MHz", "Загрузка %.2f, %d ЦП × %d МГц"), s->load, s->cpus, s->clock);
+            snprintf(l[n++], 200, TR("Up %ld h %02ld min", "Работает %ld ч %02ld мин"), s->up / 3600, s->up / 60 % 60);
+            snprintf(l[n++], 200, TR("Announced %.0f s ago", "Анонс %.0f с назад"), now() - s->seen);
+        }
+        snprintf(l[n++], 200, TR("Terminal %s: %s", "Терминал %s: %s"), mac(), act || mock ? TR("connected", "подключён") : TR("connecting…", "подключение…"));
+    } else if (kind == H_RES) {
+        snprintf(l[n++], 200, TR("Resolution %dx%d", "Разрешение %dx%d"), W, H);
+        snprintf(l[n++], 200, "%s", TR("A session keeps the resolution it started with;", "Сеанс сохраняет разрешение, с которым запущен;"));
+        snprintf(l[n++], 200, "%s", TR("a new one applies after logout. Click: choose", "новое — после выхода. Щелчок — выбрать"));
+    } else if (kind == H_USB) {
+        if (!nud) { snprintf(l[n++], 200, "%s", TR("No USB drives on this computer", "На этом компьютере нет USB-накопителей")); *bold = 0; }
+        for (i = 0; i < nud && n < 18; i++) {
+            fmt_size(uds[i].size, sz, sizeof sz);
+            snprintf(l[n++], 200, "%s%s — %s", uds[i].name, !strcmp(uds[i].kind, "cd") ? " (CD/DVD)" : "",
+                     uds[i].passed ? TR("in the session", "в сеансе") : TR("on this computer", "на этом компьютере"));
+            snprintf(l[n++], 200, "    %s, %s", uds[i].model[0] ? uds[i].model : uds[i].vp, sz);
+            snprintf(l[n++], 200, TR("    serial %s  ·  %s", "    серийный %s  ·  %s"), uds[i].serial[0] ? uds[i].serial : "—", uds[i].vp);
+        }
+    } else if (kind == H_CARD) {
+        int c = card_cur();
+        if (!card_in) { snprintf(l[n++], 200, "%s", TR("No card in the terminal", "Карты в терминале нет")); *bold = 0; }
+        else if (card_rdr >= 0) {
+            snprintf(l[n++], 200, TR("Physical card: %s", "Физическая карта: %s"), rds[card_rdr].name);
+            snprintf(l[n++], 200, "%s.%s", CARD, CARDID);
+            snprintf(l[n++], 200, "ATR %s", rds[card_rdr].atr);
+        } else {
+            snprintf(l[n++], 200, TR("Virtual card%s%s", "Виртуальная карта%s%s"), c >= 0 && cds[c].name[0] ? ": " : "", c >= 0 ? cds[c].name : "");
+            snprintf(l[n++], 200, "%s.%s", CARD, CARDID);
+            snprintf(l[n++], 200, "%s", card_emul ? TR("the server reads it (ATR, APDU)", "сервер читает её сам (ATR, APDU)") : TR("the token is stated directly", "токен сообщается серверу прямо"));
+        }
+    }
+    return n;
+}
+static void tip_hide(void)
+{
+    if (!tip) return;
+    XftDrawDestroy(tipd); XDestroyWindow(dpy, tip); tip = 0; tip_kind = -1;
+}
+static void tip_show(int kind)
+{
+    char l[20][200]; int n, i, w = 0, h, x = 0, rx, ry, bold; Window ch; XSetWindowAttributes wa;
+    tip_hide();
+    n = tip_lines(kind, l, &bold);
+    for (i = 0; i < n; i++) if (textw(l[i]) > w) w = textw(l[i]);
+    w += 20; h = n * (fh + 3) + 12;
+    for (i = 0; i < nhit; i++) if (hits[i].kind == kind) x = hits[i].x0;
+    XTranslateCoordinates(dpy, top, DefaultRootWindow(dpy), x, th - SH, &rx, &ry, &ch);
+    {   int r; XTranslateCoordinates(dpy, top, DefaultRootWindow(dpy), tw, 0, &r, &i, &ch);
+        if (rx + w > r) rx = r - w; }
+    wa.override_redirect = True; wa.background_pixel = px_tip; wa.event_mask = ExposureMask;
+    tip = XCreateWindow(dpy, DefaultRootWindow(dpy), rx, ry - h - 4, w, h, 1, depth, InputOutput, vis,
+                        CWOverrideRedirect | CWBackPixel | CWEventMask, &wa);
+    XSetWindowBorder(dpy, tip, px_line);
+    tipd = XftDrawCreate(dpy, tip, vis, DefaultColormap(dpy, DefaultScreen(dpy)));
+    tip_kind = kind;
+    XMapRaised(dpy, tip);
+}
+static void tip_draw(void)
+{
+    char l[20][200]; int n, i, bold;
+    if (!tip) return;
+    XClearWindow(dpy, tip);
+    n = tip_lines(tip_kind, l, &bold);
+    for (i = 0; i < n; i++) text(tipd, i == 0 && bold ? &c_text : &c_dim, 10, 6 + i * (fh + 3), l[i]);
+}
+
+/* ---------- popups ---------- */
 static int item_y(struct pop *p, int i)
 {
     int y = 4, k;
-    for (k = 0; k < i; k++) y += p->it[k].fl & F_SEP ? 9 : IH;
+    for (k = 0; k < i; k++) y += p->it[k].fl & F_SEP ? 9 : p->it[k].fl & F_HDR ? fsh + 8 : IH;
     return y;
 }
 static void pop_draw(struct pop *p)
@@ -453,21 +801,28 @@ static void pop_draw(struct pop *p)
         struct mi *m = &p->it[i]; XftColor *c = m->fl & F_DIS ? &c_dim : &c_text;
         y = item_y(p, i);
         if (m->fl & F_SEP) { XSetForeground(dpy, ugc, px_line); XDrawLine(dpy, p->w, ugc, 8, y + 4, p->wd - 8, y + 4); continue; }
+        if (m->fl & F_HDR) { text_s(p->d, &c_dim, 10, y + 5, m->text); continue; }
         if (i == p->sel && !(m->fl & F_DIS)) {
             XSetForeground(dpy, ugc, px_hlbg); XFillRectangle(dpy, p->w, ugc, 2, y, p->wd - 4, IH); c = &c_hl;
         }
         if (m->fl & (F_CHK | F_RAD)) {
-            XSetForeground(dpy, ugc, i == p->sel ? px_white : px_grey);
+            XSetForeground(dpy, ugc, i == p->sel && !(m->fl & F_DIS) ? px_white : px_grey);
             if (m->fl & F_RAD) {
                 XDrawArc(dpy, p->w, ugc, 8, y + (IH - 11) / 2, 11, 11, 0, 360 * 64);
                 if (m->fl & F_ON) XFillArc(dpy, p->w, ugc, 11, y + (IH - 11) / 2 + 3, 6, 6, 0, 360 * 64);
             } else {
                 XDrawRectangle(dpy, p->w, ugc, 8, y + (IH - 11) / 2, 10, 10);
-                if (m->fl & F_ON) XFillRectangle(dpy, p->w, ugc, 11, y + (IH - 11) / 2 + 3, 5, 5);
+                if (m->fl & F_ON) {
+                    XPoint t[3]; t[0].x = 10; t[0].y = y + IH / 2; t[1].x = 13; t[1].y = y + IH / 2 + 3;
+                    t[2].x = 17; t[2].y = y + IH / 2 - 3;
+                    XSetLineAttributes(dpy, ugc, 2, LineSolid, CapRound, JoinRound);
+                    XDrawLines(dpy, p->w, ugc, t, 3, CoordModeOrigin);
+                    XSetLineAttributes(dpy, ugc, 0, LineSolid, CapButt, JoinMiter);
+                }
             }
         }
         text(p->d, c, 26, y + (IH - fh) / 2, m->text);
-        if (m->key[0]) text(p->d, i == p->sel ? &c_hl : &c_dim, p->wd - 12 - textw(m->key), y + (IH - fh) / 2, m->key);
+        if (m->key[0]) text(p->d, i == p->sel && !(m->fl & F_DIS) ? &c_hl : &c_dim, p->wd - 12 - textw(m->key), y + (IH - fh) / 2, m->key);
         if (m->fl & F_SUB) {
             XPoint t[3]; int cx = p->wd - 14, cy = y + IH / 2;
             t[0].x = cx; t[0].y = cy - 4; t[1].x = cx + 5; t[1].y = cy; t[2].x = cx; t[2].y = cy + 4;
@@ -476,8 +831,6 @@ static void pop_draw(struct pop *p)
         }
     }
 }
-
-/* ---------- popups ---------- */
 static void pop_close(int from)
 {
     while (npop > from) {
@@ -494,26 +847,27 @@ static void pop_size(struct pop *p)
     int i, w = 120;
     for (i = 0; i < p->n; i++) {
         int k = 26 + textw(p->it[i].text) + 24 + (p->it[i].key[0] ? textw(p->it[i].key) + 24 : 0);
+        if (p->it[i].fl & F_HDR) k = 20 + textw_f(ufs, p->it[i].text);
         if (k > w) w = k;
     }
     p->wd = w; p->ht = item_y(p, p->n) + 4;
 }
-/* open menu m at root x, y (lev: 0 the first; up: open above y) */
+/* open menu m at root x, y (lev: 0 the first; up: open above y, within the window) */
 static void pop_open(int m, int arg, int x, int y, int lev, int up)
 {
     struct pop *p; XSetWindowAttributes wa; int sw = DisplayWidth(dpy, DefaultScreen(dpy)),
         sh = DisplayHeight(dpy, DefaultScreen(dpy));
-    pop_close(lev);
+    pop_close(lev); tip_hide();
     if (lev >= 4) return;
     if (!lev) {                              /* the session must not see the keys of the menu */
         if (nkeys || shiftmask) { nkeys = 0; shiftmask = 0; if (act) send_kbd(); }
         if (buttons && act) { buttons = 0; send_mouse(); }
     }
-    p = &pops[lev]; memset(p, 0, sizeof *p);
     if (m == M_CARDS || m == M_DEL) cards_load();    /* another window may have changed the list */
+    p = &pops[lev]; memset(p, 0, sizeof *p);
     p->menu = m; p->arg = arg; p->sel = -1; p->n = menu_build(m, arg, p->it);
     pop_size(p);
-    if (up) {                                /* the status bar: above, to the left within the window */
+    if (up) {
         int rx, ry; Window ch;
         XTranslateCoordinates(dpy, top, DefaultRootWindow(dpy), tw, 0, &rx, &ry, &ch);
         y -= p->ht;
@@ -537,7 +891,7 @@ static void pop_open(int m, int arg, int x, int y, int lev, int up)
         XGrabKeyboard(dpy, top, False, GrabModeAsync, GrabModeAsync, CurrentTime);
     }
 }
-static void menus_refresh(void)             /* contents changed (a drive, a card): rebuild */
+static void menus_refresh(void)             /* contents changed (a drive, a card, a server): rebuild */
 {
     int i;
     for (i = 0; i < npop; i++) {
@@ -546,6 +900,7 @@ static void menus_refresh(void)             /* contents changed (a drive, a card
         if (p->sel >= p->n) p->sel = -1;
         pop_size(p); XResizeWindow(dpy, p->w, p->wd, p->ht); pop_draw(p);
     }
+    if (tip) { tip_show(tip_kind); }
 }
 static int pop_at(int rx, int ry, int *item)
 {
@@ -555,7 +910,7 @@ static int pop_at(int rx, int ry, int *item)
         if (rx < p->x || rx >= p->x + p->wd || ry < p->y || ry >= p->y + p->ht) continue;
         *item = -1;
         for (k = 0; k < p->n; k++) {
-            int y = p->y + item_y(p, k), h = p->it[k].fl & F_SEP ? 9 : IH;
+            int y = p->y + item_y(p, k), h = item_y(p, k + 1) - item_y(p, k);
             if (ry >= y && ry < y + h) { *item = k; break; }
         }
         return i;
@@ -565,7 +920,7 @@ static int pop_at(int rx, int ry, int *item)
 static void pop_select(int lev, int k)
 {
     struct pop *p = &pops[lev];
-    if (k >= 0 && (p->it[k].fl & (F_SEP | F_DIS))) k = -1;
+    if (k >= 0 && (p->it[k].fl & (F_SEP | F_DIS | F_HDR))) k = -1;
     if (p->sel == k) return;
     p->sel = k; pop_draw(p);
     if (npop > lev + 1 && (k < 0 || !(p->it[k].fl & F_SUB) || pops[lev + 1].menu != p->it[k].arg)) pop_close(lev + 1);
@@ -576,21 +931,21 @@ static void pop_select(int lev, int k)
 /* ---------- dialogs ---------- */
 static void dlg_draw(void)
 {
-    int i, y = 14, bw = 96;
+    int i, y = 14, bw = 104;
     XSetForeground(dpy, ugc, px_menu); XFillRectangle(dpy, dlg.w, ugc, 0, 0, dlg.wd, dlg.ht);
     XSetForeground(dpy, ugc, px_line); XDrawRectangle(dpy, dlg.w, ugc, 0, 0, dlg.wd - 1, dlg.ht - 1);
     for (i = 0; i < 3; i++) if (dlg.line[i][0]) { text(dlg.d, &c_text, 16, y, dlg.line[i]); y += fh + 4; }
-    if (dlg.kind == D_NEWCARD) {
+    if (dlg.kind == D_NEWCARD || dlg.kind == D_SERVER || dlg.kind == D_COPYCARD) {
         y += 4;
         XSetForeground(dpy, ugc, px_white); XFillRectangle(dpy, dlg.w, ugc, 16, y, dlg.wd - 32, fh + 8);
         XSetForeground(dpy, ugc, px_blue); XDrawRectangle(dpy, dlg.w, ugc, 16, y, dlg.wd - 33, fh + 7);
         text(dlg.d, &c_text, 21, y + 4, dlg.text);
-        XSetForeground(dpy, ugc, px_blue);
         XFillRectangle(dpy, dlg.w, ugc, 22 + textw(dlg.text), y + 4, 1, fh);
     }
-    /* buttons: OK [Cancel] at the bottom right */
     for (i = 0; i < (dlg.kind == D_INFO ? 1 : 2); i++) {
-        const char *s = i == 0 ? (dlg.kind == D_DELCARD ? TR("Delete", "Удалить") : dlg.kind == D_NEWCARD ? TR("Create", "Создать") : "OK")
+        const char *s = i == 0 ? (dlg.kind == D_DELCARD ? TR("Delete", "Удалить") :
+                                  dlg.kind == D_NEWCARD || dlg.kind == D_COPYCARD ? TR("Create", "Создать") :
+                                  dlg.kind == D_SERVER ? TR("Connect", "Подключить") : "OK")
                                : TR("Cancel", "Отмена");
         int x = dlg.wd - 16 - (i + 1) * bw - i * 8, yb = dlg.ht - 14 - (fh + 10);
         dlg.bx[i] = x;
@@ -601,14 +956,14 @@ static void dlg_draw(void)
 }
 static void dlg_open(int kind, int arg, const char *l1, const char *l2, const char *l3)
 {
-    XSetWindowAttributes wa; int x, y, w = 420, i, rx, ry; Window ch; const char *ls[3];
+    XSetWindowAttributes wa; int x, y, w = 440, i, rx, ry; Window ch; const char *ls[3];
     if (dlg.open) return;
-    pop_close(0);
+    pop_close(0); tip_hide();
     memset(&dlg, 0, sizeof dlg);
     dlg.kind = kind; dlg.arg = arg;
     ls[0] = l1; ls[1] = l2; ls[2] = l3;
     for (i = 0; i < 3; i++) if (ls[i]) { snprintf(dlg.line[i], sizeof dlg.line[i], "%s", ls[i]); if (textw(ls[i]) + 32 > w) w = textw(ls[i]) + 32; }
-    dlg.wd = w; dlg.ht = 14 + 3 * (fh + 4) + (kind == D_NEWCARD ? fh + 16 : 0) + fh + 10 + 28;
+    dlg.wd = w; dlg.ht = 14 + 3 * (fh + 4) + (kind != D_INFO && kind != D_DELCARD ? fh + 16 : 0) + fh + 10 + 28;
     XTranslateCoordinates(dpy, top, DefaultRootWindow(dpy), 0, 0, &rx, &ry, &ch);
     x = rx + (tw - dlg.wd) / 2; y = ry + (th - dlg.ht) / 3;
     wa.override_redirect = True; wa.background_pixel = px_menu;
@@ -634,14 +989,16 @@ static void dlg_close(int ok)
     XUngrabKeyboard(dpy, CurrentTime); XUngrabPointer(dpy, CurrentTime);
     dlg.open = 0;
     if (!ok) return;
-    if (kind == D_NEWCARD) {
+    if (kind == D_NEWCARD || kind == D_COPYCARD) {
         char l1[300], l3[300];
-        card_new(t);
+        if (kind == D_NEWCARD) card_new(arg, t);
+        else { char tok[200]; snprintf(tok, sizeof tok, "%s.%s", rds[arg].type, rds[arg].id); card_add(tok, t); }
         snprintf(l1, sizeof l1, TR("Card %s created: %s", "Карта %s создана: %s"), t[0] ? t : "", cds[ncd - 1].tok);
         snprintf(l3, sizeof l3, TR("Register on the server: token %s", "Зарегистрировать на сервере: токен %s"), cds[ncd - 1].tok);
         ui_msg(TR("Card created: %s (the token is in the clipboard)", "Карта создана: %s (токен — в буфере обмена)"), cds[ncd - 1].tok);
         dlg_open(D_INFO, 0, l1, TR("The token is in the clipboard. Register it for a user:", "Токен — в буфере обмена. Зарегистрируйте карту за пользователем:"), l3);
     } else if (kind == D_DELCARD) card_delete(arg);
+    else if (kind == D_SERVER && t[0]) server_switch(t);
     ui_status_redraw();
 }
 static void dlg_key(XKeyEvent *e)
@@ -651,7 +1008,7 @@ static void dlg_key(XKeyEvent *e)
     else n = XLookupString(e, b, sizeof b - 1, &k, 0);
     if (k == XK_Escape) { dlg_close(0); return; }
     if (k == XK_Return || k == XK_KP_Enter) { dlg_close(1); return; }
-    if (dlg.kind != D_NEWCARD) return;
+    if (dlg.kind == D_INFO || dlg.kind == D_DELCARD) return;
     if (k == XK_BackSpace) {
         int l = strlen(dlg.text);
         while (l > 0 && (dlg.text[l - 1] & 0xc0) == 0x80) l--;          /* UTF-8 continuation */
@@ -663,29 +1020,39 @@ static void dlg_key(XKeyEvent *e)
     }
     dlg_draw();
 }
-static void ui_card_new_dialog(void)
-{
-    dlg_open(D_NEWCARD, 0, TR("New smart card (MicroPayflex, a random number).", "Новая смарт-карта (MicroPayflex, случайный номер)."),
-             TR("Name (for this list, e.g. the user):", "Название (для этого списка, например пользователь):"), 0);
-}
 
 /* ---------- actions ---------- */
 static void ui_fullscreen(int on);
 static void do_action(int a, int arg)
 {
-    char l[300];
+    char l[300], l2[300];
     switch (a) {
     case A_EXIT: exit(0);
-    case A_RECONNECT: memset(conns, 0, sizeof conns); cc = act = 0; connect_7009(); ui_msg("%s", TR("Reconnected", "Переподключение")); break;
+    case A_RECONNECT:
+        if (!mock) { memset(conns, 0, sizeof conns); cc = act = 0; connect_7009(); }
+        ui_msg("%s", TR("Reconnected", "Переподключение")); break;
+    case A_SRV: if (arg < nsv) server_switch(svs[arg].addr); break;
+    case A_SRV_OTHER:
+        dlg_open(D_SERVER, 0, TR("Connect to another Sun Ray server.", "Подключиться к другому серверу Sun Ray."),
+                 TR("Address or name (TCP 7009):", "Адрес или имя (TCP 7009):"), 0);
+        break;
     case A_PASTE: paste_req = 1; break;
     case A_LSYNC: lsync = !lsync; if (lsync) sync_layout(); break;
     case A_LFLIP: sgroup = !sgroup; sync_layout(); break;
     case A_USB: if (arg < nud) usb_cmd("%s %s", uds[arg].passed ? "release" : "pass", uds[arg].sys); break;
-    case A_USB_REL: if (arg < nud) usb_cmd("release %s", uds[arg].sys); break;
     case A_USB_AUTO: usb_auto = !usb_auto; usb_cmd("auto %d", usb_auto); break;
     case A_CARD: card_insert(arg); break;
-    case A_CARD_OUT: if (card_in) { card(0); ui_msg("%s", TR("Card removed", "Карта вынута")); } break;
-    case A_CARD_NEW: ui_card_new_dialog(); break;
+    case A_RDR: card_from_reader(arg); break;
+    case A_RDR_COPY:
+        snprintf(l, sizeof l, TR("A virtual copy of the card in %s:", "Виртуальная копия карты из %s:"), rds[arg].name);
+        snprintf(l2, sizeof l2, TR("%s.%s — name (for this list):", "%s.%s — название (для этого списка):"), rds[arg].type, rds[arg].id);
+        dlg_open(D_COPYCARD, arg, l, l2, 0);
+        break;
+    case A_CARD_OUT: if (card_in) { card(0); card_rdr = -1; ui_msg("%s", TR("Card removed", "Карта вынута")); } break;
+    case A_CARD_NEW:
+        snprintf(l, sizeof l, TR("New smart card %s (a random number).", "Новая смарт-карта %s (случайный номер)."), CTYPES[arg]);
+        dlg_open(D_NEWCARD, arg, l, TR("Name (for this list, e.g. the user):", "Название (для этого списка, например пользователь):"), 0);
+        break;
     case A_CARD_DEL:
         if (arg < ncd) {
             snprintf(l, sizeof l, TR("Delete the card %s?", "Удалить карту %s?"), card_label(arg));
@@ -698,6 +1065,7 @@ static void do_action(int a, int arg)
     case A_RES_SCREEN: set_resolution(DisplayWidth(dpy, DefaultScreen(dpy)), DisplayHeight(dpy, DefaultScreen(dpy))); break;
     case A_RES_WIN: if (!fullscr) set_resolution(tw & ~7, (th - (ui ? MH + SH : 0)) & ~1); break;
     }
+    ui_status_redraw();
 }
 
 /* ---------- window ---------- */
@@ -721,7 +1089,7 @@ static void ui_fullscreen(int on)
     if (on == fullscr && !kiosk) return;
     fullscr = on;
     if (!kiosk) ui = !on;
-    pop_close(0);
+    pop_close(0); tip_hide();
     memset(&e, 0, sizeof e);
     e.xclient.type = ClientMessage; e.xclient.window = top; e.xclient.message_type = a_state;
     e.xclient.format = 32; e.xclient.data.l[0] = on ? 1 : 0; e.xclient.data.l[1] = a_fs; e.xclient.data.l[3] = 1;
@@ -742,41 +1110,44 @@ static void ui_card_changed(void) { menus_refresh(); ui_status_redraw(); }
 
 static void ui_init(int argc, char **argv)
 {
-    XSetWindowAttributes wa; const char *lc = getenv("LC_ALL");
+    XSetWindowAttributes wa; const char *lc = getenv("LC_ALL"), *fn = getenv("SR_FONT");
     (void)argc;
     if (!lc || !*lc) lc = getenv("LC_MESSAGES");
     if (!lc || !*lc) lc = getenv("LANG");
     ru = lc && !strncmp(lc, "ru", 2);
     ui = !kiosk;
-    uf = XftFontOpenName(dpy, DefaultScreen(dpy), getenv("SR_FONT") ? getenv("SR_FONT") : "Sans-10");
-    fa = uf->ascent; fh = uf->ascent + uf->descent;
+    uf = XftFontOpenName(dpy, DefaultScreen(dpy), fn ? fn : "Sans-10");
+    ufs = XftFontOpenName(dpy, DefaultScreen(dpy), "Sans-8");
+    fa = uf->ascent; fh = uf->ascent + uf->descent; fsa = ufs->ascent; fsh = ufs->ascent + ufs->descent;
     MH = fh + 10; SH = fh + 10; IH = fh + 9;
     px_bar = pix(0xeeeeec); px_line = pix(0xb8b8b4); px_hlbg = pix(0x3874d8); px_menu = pix(0xfafaf8);
     px_blue = pix(0x2f6fd0); px_green = pix(0x3a9a40); px_grey = pix(0x8c8c88); px_gold = pix(0xd8b040);
-    px_white = pix(0xffffff);
-    xcol(&c_text, 0x202020); xcol(&c_dim, 0x8c8c88); xcol(&c_hl, 0xffffff); xcol(&c_msg, 0x1d5fb0);
+    px_white = pix(0xffffff); px_dark = pix(0x3c4048); px_tip = pix(0xfffff0); px_red = pix(0xc83c32);
+    xcol(&c_text, 0x202020); xcol(&c_dim, 0x707070); xcol(&c_hl, 0xffffff); xcol(&c_msg, 0x1d5fb0); xcol(&c_white, 0xffffff);
     a_state = XInternAtom(dpy, "_NET_WM_STATE", False); a_fs = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
     a_del = XInternAtom(dpy, "WM_DELETE_WINDOW", False); a_proto = XInternAtom(dpy, "WM_PROTOCOLS", False);
     tw = W; th = H + (ui ? MH + SH : 0);
     if (kiosk) { tw = DisplayWidth(dpy, DefaultScreen(dpy)); th = DisplayHeight(dpy, DefaultScreen(dpy)); }
     wa.background_pixel = BlackPixel(dpy, DefaultScreen(dpy));
     wa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | FocusChangeMask | StructureNotifyMask |
-                    ButtonPressMask | ButtonReleaseMask;
+                    ButtonPressMask | ButtonReleaseMask | PointerMotionMask | LeaveWindowMask;
     top = XCreateWindow(dpy, DefaultRootWindow(dpy), 0, 0, tw, th, 0, depth, InputOutput, vis,
                         CWBackPixel | CWEventMask, &wa);
     if (kiosk) XChangeProperty(dpy, top, a_state, XA_ATOM, 32, PropModeReplace, (unsigned char *)&a_fs, 1);
     XSetWMProtocols(dpy, top, &a_del, 1);
     {   XClassHint ch; ch.res_name = "srclient"; ch.res_class = "SunRay"; XSetClassHint(dpy, top, &ch); }
+    wm_icon();
     wa.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask;
     win = XCreateWindow(dpy, top, 0, ui ? MH : 0, W, H, 0, depth, InputOutput, vis, CWBackPixel | CWEventMask, &wa);
-    title();
     gc = XCreateGC(dpy, win, 0, 0); ugc = XCreateGC(dpy, top, 0, 0);
     tdraw = XftDrawCreate(dpy, top, vis, DefaultColormap(dpy, DefaultScreen(dpy)));
     XSetLocaleModifiers("");
     if (!(xim = XOpenIM(dpy, 0, 0, 0))) { XSetLocaleModifiers("@im=none"); xim = XOpenIM(dpy, 0, 0, 0); }
-    XMapWindow(dpy, win); XMapWindow(dpy, top); XFlush(dpy);
-    if (!kiosk) cards_load();
     argv0 = argv[0];                         /* srusb: once the server address is known */
+    if (mock) ui_mock();
+    else if (!kiosk) { cards_load(); sv_open(); }
+    ui_title();
+    XMapWindow(dpy, win); XMapWindow(dpy, top); XFlush(dpy);
 }
 
 static void bar_click(XButtonEvent *b)
@@ -791,12 +1162,24 @@ static void bar_click(XButtonEvent *b)
         }
         return;
     }
-    if (b->y >= th - SH)                     /* the status bar icons */
+    if (b->y >= th - SH)                     /* the status bar items */
         for (i = 0; i < nhit; i++) if (b->x >= hits[i].x0 && b->x < hits[i].x1) {
-            int m = hits[i].kind == H_CARD ? M_CARDS : hits[i].kind == H_DEV ? M_DEV : M_USB;
-            pop_open(m, hits[i].arg, b->x_root, b->y_root - 2, 0, 1);
+            int k = hits[i].kind, m = k == H_SRV ? M_SRV : k == H_RES ? M_RES : k == H_USB ? M_DRIVES : M_CARDS;
+            int rx, ry; Window ch;
+            XTranslateCoordinates(dpy, top, DefaultRootWindow(dpy), hits[i].x0, th - SH, &rx, &ry, &ch);
+            pop_open(m, 0, rx, ry - 2, 0, 1);
             return;
         }
+}
+static void bar_hover(int x, int y)
+{
+    int i, k = -1;
+    if (ui && y >= th - SH && y < th)
+        for (i = 0; i < nhit; i++) if (x >= hits[i].x0 && x < hits[i].x1) k = hits[i].kind;
+    if (k == hover) return;
+    hover = k; hover_t = now();
+    if (tip && tip_kind != k) tip_hide();
+    ui_status_redraw();
 }
 /* the menu is open: the pointer and keyboard are grabbed (events on top, root coordinates) */
 static void pop_event(XEvent *e)
@@ -817,19 +1200,11 @@ static void pop_event(XEvent *e)
         } else if (npop) pop_select(npop - 1, -1);
     } else if (e->type == ButtonPress || e->type == ButtonRelease) {
         lev = pop_at(e->xbutton.x_root, e->xbutton.y_root, &k);
-        if (lev < 0) {
-            /* outside: a press closes; a release on the menu bar title keeps it (click to open) */
-            if (e->type == ButtonPress) {
-                int onbar = mb_cur >= 0 && e->xbutton.y >= 0 && e->xbutton.y < MH;
-                pop_close(0);
-                if (!onbar) return;
-            }
-            return;
-        }
+        if (lev < 0) { if (e->type == ButtonPress) pop_close(0); return; }
         if (k < 0) return;
         if (e->type == ButtonRelease || e->xbutton.button > 3) {
             struct mi m = pops[lev].it[k];
-            if (m.fl & (F_SEP | F_DIS | F_SUB)) return;
+            if (m.fl & (F_SEP | F_DIS | F_SUB | F_HDR)) return;
             pop_close(0);
             do_action(m.act, m.arg);
         }
@@ -840,7 +1215,7 @@ static void pop_event(XEvent *e)
         if (ks == XK_Up || ks == XK_Down) {
             for (i = 1; i <= p->n; i++) {
                 int j = ((p->sel < 0 ? (ks == XK_Up ? 0 : -1) : p->sel) + (ks == XK_Up ? -i : i) + p->n * 2) % p->n;
-                if (!(p->it[j].fl & (F_SEP | F_DIS))) { p->sel = j; break; }
+                if (!(p->it[j].fl & (F_SEP | F_DIS | F_HDR))) { p->sel = j; break; }
             }
             pop_draw(p); return;
         }
@@ -864,8 +1239,8 @@ static int ui_event(XEvent *e)
             else if (e->type == ButtonPress) {
                 int yb = dlg.ht - 14 - (fh + 10);
                 if (e->xbutton.y >= yb && e->xbutton.y < yb + fh + 10) {
-                    if (e->xbutton.x >= dlg.bx[0] && e->xbutton.x < dlg.bx[0] + 96) dlg_close(1);
-                    else if (dlg.kind != D_INFO && e->xbutton.x >= dlg.bx[1] && e->xbutton.x < dlg.bx[1] + 96) dlg_close(0);
+                    if (e->xbutton.x >= dlg.bx[0] && e->xbutton.x < dlg.bx[0] + 104) dlg_close(1);
+                    else if (dlg.kind != D_INFO && e->xbutton.x >= dlg.bx[1] && e->xbutton.x < dlg.bx[1] + 104) dlg_close(0);
                 }
             }
             return 1;
@@ -873,12 +1248,14 @@ static int ui_event(XEvent *e)
         if (e->type == KeyPress || e->type == KeyRelease || e->type == ButtonPress || e->type == ButtonRelease ||
             e->type == MotionNotify) return 1;
     }
+    if (tip && e->xany.window == tip) { if (e->type == Expose && !e->xexpose.count) tip_draw(); return 1; }
     for (i = 0; i < npop; i++)
         if (e->xany.window == pops[i].w) { if (e->type == Expose && !e->xexpose.count) pop_draw(&pops[i]); return 1; }
     if (npop && (e->type == MotionNotify || e->type == ButtonPress || e->type == ButtonRelease || e->type == KeyPress)) {
         pop_event(e); return 1;
     }
     if (npop && e->type == KeyRelease) return 1;
+    if (e->type == MotionNotify && e->xmotion.window == win && hover >= 0) bar_hover(-1, -1);
     if (e->xany.window != top) return 0;
     switch (e->type) {
     case Expose: if (!e->xexpose.count) { menubar_draw(); ui_status_redraw(); } return 1;
@@ -890,7 +1267,9 @@ static int ui_event(XEvent *e)
             XClearWindow(dpy, top); menubar_draw(); ui_status_redraw();
         }
         return 1;
-    case ButtonPress: if (ui) bar_click(&e->xbutton); return 1;
+    case MotionNotify: bar_hover(e->xmotion.x, e->xmotion.y); return 1;
+    case LeaveNotify: bar_hover(-1, -1); return 1;
+    case ButtonPress: tip_hide(); if (ui) bar_click(&e->xbutton); return 1;
     case ButtonRelease: return 1;
     case ClientMessage:
         if (e->xclient.message_type == a_proto && (Atom)e->xclient.data.l[0] == a_del) exit(0);
@@ -898,8 +1277,27 @@ static int ui_event(XEvent *e)
     }
     return 0;
 }
+static void ui_fds(fd_set *rf, int *mx)
+{
+    if (usb_in >= 0) { FD_SET(usb_in, rf); if (usb_in > *mx) *mx = usb_in; }
+    if (msock >= 0) { FD_SET(msock, rf); if (msock > *mx) *mx = msock; }
+}
+static void ui_io(fd_set *rf)
+{
+    if (usb_in >= 0 && FD_ISSET(usb_in, rf)) usb_read();
+    if (msock >= 0 && FD_ISSET(msock, rf)) sv_read();
+}
 static void ui_tick(double t)
 {
-    if (!usb_tried && !kiosk && srvname[0]) { usb_tried = 1; usb_start(argv0); menus_refresh(); ui_status_redraw(); }
+    static double last_sb;
+    if (!usb_tried && !kiosk && !mock && srvname[0]) { usb_tried = 1; usb_start(argv0); menus_refresh(); ui_status_redraw(); }
     if (msg[0] && t - msg_t > 10) { msg[0] = 0; ui_status_redraw(); }
+    if (hover >= 0 && !tip && !npop && !dlg.open && t - hover_t > 0.6) tip_show(hover);
+    if (tip_kind == -2) { tip_kind = H_SRV; tip_draw(); }
+    if (t - last_sb > 1) {                   /* the server LED, the announcement age */
+        int i;
+        if (mock) for (i = 0; i < nsv; i++) if (t - svs[i].seen > 20) svs[i].seen += 20;
+        last_sb = t; ui_status_redraw();
+        if (tip && (tip_kind == H_SRV)) tip_draw();
+    }
 }

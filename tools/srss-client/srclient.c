@@ -72,6 +72,7 @@ static Display *dpy;
 static Window top, win;              /* top: the application window (menu, status bar); win: the DTU screen */
 static Visual *vis; static int depth;
 static int kiosk;                    /* -K: full screen, no menu and status bar (a terminal of its own) */
+static int mock;                     /* -M: the window with made-up things, no network (srui.c) */
 static int fullscr;                  /* the window is full screen */
 static struct sockaddr_in srv;       /* the server, TCP 7009 */
 static char srvname[128];
@@ -307,6 +308,7 @@ static void flush_screen(void)
 /* ---------- protocol ---------- */
 static void tsend(const char *s)
 {
+    if (tsock < 0) return;                    /* -M */
     if (write(tsock, s, strlen(s)) < 0) die("tcp write");
 }
 static void usend(const unsigned char *payload, int n, int newround)
@@ -558,15 +560,23 @@ static int modbit(KeySym k)
     }
     return 0;
 }
+#ifndef NO_UI
+static void ui_title(void);
+#endif
 static void title(void)
 {
     char t[300];
+#ifndef NO_UI
+    if (top) { ui_title(); return; }          /* the window: srui.c */
+#endif
     if (!*CARD) strcpy(t, "Sun Ray");
     else sprintf(t, "Sun Ray - card %s.%s %s (Ctrl+Alt+Shift+C)", CARD, CARDID, card_in ? "IN" : "out");
     XStoreName(dpy, top, t);
 }
 static void ui_card_changed(void);
+#ifndef NO_UI
 static void ui_layout(void);
+#endif
 static void ui_status_redraw(void);
 static void ui_fullscreen(int on);
 static void ui_menu_key(void);
@@ -727,6 +737,21 @@ static void screen_alloc(void)
     fast32 = img->bits_per_pixel == 32 && img->byte_order == LSBFirst && img->red_mask == 0xff0000 &&
              img->green_mask == 0xff00 && img->blue_mask == 0xff;
 }
+/* -M: the screen — SR_MOCK_SCREEN (PPM, P6) or a gradient */
+static void mock_screen(void)
+{
+    FILE *f = getenv("SR_MOCK_SCREEN") ? fopen(getenv("SR_MOCK_SCREEN"), "rb") : 0; int x, y, w = 0, h = 0, mx = 0;
+    if (f && fscanf(f, "P6 %d %d %d", &w, &h, &mx) == 3 && fgetc(f) != EOF)
+        for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+            int r = fgetc(f), g = fgetc(f), b = fgetc(f);
+            if (x < W && y < H) { unsigned char *p = fbuf + (y * W + x) * 3; p[0] = b; p[1] = g; p[2] = r; }
+        }
+    else for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+        unsigned char *p = fbuf + (y * W + x) * 3; p[0] = 120 + y * 60 / H; p[1] = 80 + y * 40 / H; p[2] = 50 + x * 20 / W;
+    }
+    if (f) fclose(f);
+    dirty(0, 0, W, H); flush_screen();
+}
 /* TCP 7009: (re)connect as a DTU after power on — the server gives the session again */
 static void connect_7009(void)
 {
@@ -751,6 +776,7 @@ static void set_resolution(int w, int h)
     W = w; H = h; screen_alloc();
     memset(conns, 0, sizeof conns); cc = act = 0;
     ui_layout();
+    if (mock) { mock_screen(); return; }
     connect_7009();
     ui_status_redraw();
 }
@@ -776,8 +802,8 @@ static void ui_menu_key(void) { }
 static void ui_card_changed(void) { }
 static void ui_status_redraw(void) { }
 static int ui_event(XEvent *e) { (void)e; return 0; }
-static int ui_fd(void) { return -1; }
-static void ui_read(void) { }
+static void ui_fds(fd_set *rf, int *mx) { (void)rf; (void)mx; }
+static void ui_io(fd_set *rf) { (void)rf; }
 static void ui_tick(double t) { (void)t; }
 #endif
 
@@ -930,9 +956,10 @@ int main(int argc, char **argv)
 
     int gset = 0;
     const char *dpath = 0;
-    while ((c = getopt(argc, argv, "g:n:c:C:a:k:eLKD:")) != -1) {
+    while ((c = getopt(argc, argv, "g:n:c:C:a:k:eLKD:M")) != -1) {
         if (c == 'g') gset = sscanf(optarg, "%dx%d", &W, &H) == 2;
         else if (c == 'D') dpath = optarg;
+        else if (c == 'M') mock = 1;
         else if (c == 'K') kiosk = 1;
         else if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
         else if ((c == 'c' || c == 'C') && strchr(optarg, '.')) {
@@ -953,8 +980,9 @@ int main(int argc, char **argv)
         }
         else optind = argc;
     }
+    if (mock && optind >= argc) argv[--optind] = "192.168.0.1";
     if (optind >= argc) {
-        fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] [-L] [-K] [-D SOCKET] SERVER\n");
+        fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] [-L] [-K] [-D SOCKET] [-M] SERVER\n");
         return 2;
     }
     if (getenv("SR_LAYOUT_WAIT")) lay_wait = atof(getenv("SR_LAYOUT_WAIT"));
@@ -989,27 +1017,32 @@ int main(int argc, char **argv)
     for (c = 8 << 20; c >= 256 << 10; c /= 2)
         if (setsockopt(usock, SOL_SOCKET, SO_RCVBUF, (char *)&c, sizeof c) == 0) break;
     al = sizeof a; getsockname(usock, (struct sockaddr *)&a, &al); pn = ntohs(a.sin_port);
-    if (!(he = gethostbyname(argv[optind]))) { fprintf(stderr, "unknown host\n"); return 1; }
-    memset(&srv, 0, sizeof srv); srv.sin_family = AF_INET; srv.sin_port = htons(7009);
-    memcpy(&srv.sin_addr, he->h_addr, 4);
-    snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
-    connect_7009();
+    if (mock) snprintf(srvname, sizeof srvname, "%s", argv[optind]);
+    else {
+        if (!(he = gethostbyname(argv[optind]))) { fprintf(stderr, "unknown host\n"); return 1; }
+        memset(&srv, 0, sizeof srv); srv.sin_family = AF_INET; srv.sin_port = htons(7009);
+        memcpy(&srv.sin_addr, he->h_addr, 4);
+        snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
+        connect_7009();
+    }
+    if (mock) mock_screen();
     ui_status_redraw();
     if (dpath) dbg_open(dpath);
 
     for (;;) {
-        fd_set rf; struct timeval tv; int r, mfd, ufd = ui_fd(); double t;
-        FD_ZERO(&rf); FD_SET(tsock, &rf); FD_SET(usock, &rf); FD_SET(xfd, &rf);
-        if (ufd >= 0) FD_SET(ufd, &rf);
-        mfd = tsock > usock ? tsock : usock; if (xfd > mfd) mfd = xfd; if (ufd > mfd) mfd = ufd;
+        fd_set rf; struct timeval tv; int r, mfd; double t;
+        FD_ZERO(&rf); FD_SET(usock, &rf); FD_SET(xfd, &rf);
+        if (tsock >= 0) FD_SET(tsock, &rf);
+        mfd = tsock > usock ? tsock : usock; if (xfd > mfd) mfd = xfd;
+        ui_fds(&rf, &mfd);
         if (dsock >= 0) { FD_SET(dsock, &rf); if (dsock > mfd) mfd = dsock; }
         if (dcl >= 0) { FD_SET(dcl, &rf); if (dcl > mfd) mfd = dcl; }
         tv.tv_sec = 0; tv.tv_usec = XPending(dpy) ? 0 : pqi < pqn || ndq ? 4000 : 50000;
         r = select(mfd + 1, &rf, 0, 0, &tv);
         if (r < 0 && errno != EINTR) die("select");
-        if (r > 0 && ufd >= 0 && FD_ISSET(ufd, &rf)) ui_read();
+        if (r > 0) ui_io(&rf);
         if (r > 0) dbg_io(&rf);
-        if (r > 0 && FD_ISSET(tsock, &rf)) {
+        if (r > 0 && tsock >= 0 && FD_ISSET(tsock, &rf)) {
             int n = read(tsock, tbuf + tn, sizeof tbuf - 1 - tn); char *nl;
             if (n <= 0) { fprintf(stderr, "server closed the connection\n"); return 1; }
             tn += n; tbuf[tn] = 0;
