@@ -12,7 +12,8 @@
  *   layout, switched with Alt+Shift_L, follows the local XKB group: us = group 0, ru = other).
  *   Ctrl+Alt+Shift+K: the session's layout is the other one (fix after a reconnect).
  *   Ctrl+Alt+Shift+V: type the local clipboard (CLIPBOARD, else PRIMARY) into the session (Latin,
- *   ASCII symbols, Cyrillic via ЙЦУКЕН); -a: write sound (b1, 48 kHz stereo, signed 16 bit, host byte order;
+ *   ASCII symbols, Cyrillic via ЙЦУКЕН). From the session: "command | srcopy" or srcopy (its
+ *   selection) there — the text comes as pixels (srcopy.c) and goes to the local clipboard; -a: write sound (b1, 48 kHz stereo, signed 16 bit, host byte order;
  *   /dev/audio on Solaris is set up with AUDIO_SETINFO)
  */
 #include <stdio.h>
@@ -182,14 +183,61 @@ static void copyarea(int sx, int sy, int x, int y, int w, int h)
     }
     free(tmp); dirty(x, y, w, h);
 }
+/* copy from the session (srcopy.c): a window whose pixels (R,G,B) carry "SRC" "LIP", length, sum
+   and the bytes, 128 pixels per row; seen here at its top-left corner, read from fbuf when complete */
+static int clip_x, clip_y; static double clip_t;
+static unsigned char *clip_text; static unsigned long clip_len;
+#define CLIP_W 128
 static void pixels(int x, int y, int w, int h, const unsigned char *d)
 {
     int r, n, st = rup(3 * w, 4);
+    if (w >= 2 && d[2] == 'S' && d[1] == 'R' && d[0] == 'C' && d[5] == 'L' && d[4] == 'I' && d[3] == 'P') {
+        clip_x = x; clip_y = y; clip_t = now();
+    }
     for (r = 0; r < h; r++) {
         n = w; if (x + n > W) n = W - x;
         if (y + r >= 0 && y + r < H && n > 0 && x >= 0) memcpy(fbuf + ((y + r) * W + x) * 3, d + r * st, n * 3);
     }
     dirty(x, y, w, h);
+}
+static int clip_byte(unsigned long j)        /* byte j of the image, -1 outside the screen */
+{
+    unsigned long p = j / 3; int x = clip_x + (int)(p % CLIP_W), y = clip_y + (int)(p / CLIP_W);
+    if (x >= W || y >= H) return -1;
+    return fbuf[(y * W + x) * 3 + 2 - (int)(j % 3)];   /* fbuf: B G R */
+}
+static void clip_take(void)                   /* the text of a complete image -> local selections */
+{
+    unsigned long n, sum = 0, s2, i; unsigned char h[12]; int b;
+    for (i = 0; i < 12; i++) { if ((b = clip_byte(i)) < 0) return; h[i] = b; }
+    if (memcmp(h, "SRCLIP", 6)) return;
+    n = (unsigned long)h[6] << 16 | h[7] << 8 | h[8]; s2 = (unsigned long)h[9] << 16 | h[10] << 8 | h[11];
+    if (!n) return;
+    free(clip_text); clip_text = malloc(n + 1);
+    for (i = 0; i < n; i++) { if ((b = clip_byte(12 + i)) < 0) return; clip_text[i] = b; sum += b; }
+    if ((sum & 0xffffff) != s2) return;       /* not all drawn yet */
+    clip_text[n] = 0; clip_len = n; clip_t = 0;
+    XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), win, CurrentTime);
+    XSetSelectionOwner(dpy, XA_PRIMARY, win, CurrentTime);
+    fprintf(stderr, "copy: %lu bytes from the session to the local clipboard\n", n);
+}
+static void clip_request(XSelectionRequestEvent *r)   /* someone pastes what srcopy sent */
+{
+    XEvent e; Atom utf8 = XInternAtom(dpy, "UTF8_STRING", False), targets = XInternAtom(dpy, "TARGETS", False);
+    memset(&e, 0, sizeof e);
+    e.xselection.type = SelectionNotify; e.xselection.requestor = r->requestor;
+    e.xselection.selection = r->selection; e.xselection.target = r->target; e.xselection.time = r->time;
+    e.xselection.property = r->property ? r->property : r->target;
+    if (r->target == targets) {
+        Atom t[4]; t[0] = targets; t[1] = utf8; t[2] = XA_STRING; t[3] = XInternAtom(dpy, "TEXT", False);
+        XChangeProperty(dpy, r->requestor, e.xselection.property, XA_ATOM, 32, PropModeReplace,
+                        (unsigned char *)t, 4);
+    } else if (clip_text && (r->target == utf8 || r->target == XA_STRING ||
+                             r->target == XInternAtom(dpy, "TEXT", False)))
+        XChangeProperty(dpy, r->requestor, e.xselection.property, r->target == XA_STRING ? XA_STRING : utf8,
+                        8, PropModeReplace, clip_text, (int)clip_len);
+    else e.xselection.property = None;
+    XSendEvent(dpy, r->requestor, False, 0, &e);
 }
 static void cursor(int hx, int hy, int w, int h, const unsigned char *d)
 {
@@ -833,6 +881,7 @@ int main(int argc, char **argv)
                 send_mouse(); break; }
             case FocusOut: if (nkeys || shiftmask) { nkeys = 0; shiftmask = 0; send_kbd(); } break;
             case FocusIn: sync_layout(); break;
+            case SelectionRequest: clip_request(&e.xselectionrequest); break;
             case SelectionNotify:
                 if (paste_req == 2) {
                     Atom ty; int fmt; unsigned long nit, rest; unsigned char *data = 0;
@@ -862,6 +911,7 @@ int main(int argc, char **argv)
             paste_req = 2;
         }
         pq_step();
+        if (clip_t > 0) { if (t - clip_t > 4) clip_t = 0; else clip_take(); }
         if (sync_pend && !shiftmask && !nkeys) sync_layout();
         if (alen && t - alast > 0.1) { audio_out(); alen = 0; aseqn = 0xffffffff; }   /* end of sound */
         if (act && t - last_cb > 0.5) {
