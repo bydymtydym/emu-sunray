@@ -112,12 +112,22 @@ SR_SCRIPT="6:click:500,430;7:type:root\n;9:type:root\n;16:click:510,652;24:click
 | d8 | `8·y` | служебная (обычно y = 0) |
 | b1 | `rup(cnt·nch·2, 4)` | звук, см. ниже (шлётся без объявления в c5) |
 | a7 | `rup(6 + яркость + 2·цветность, 4)` | видео YUV (см. ниже) |
-| ad, bf, b3 | ? | сжатые/прочие — не объявлять в c5 |
+| ad, bf, b3… | ? | сжатые — не объявлять в c5, назначение — ниже |
 
 Цвета везде — пиксель Xsun `0x00BBGGRR`: в a6 байты B G R (`cpy32to24`), в a2/a3/a5/a9 —
 `xx B G R` (до 2026-10-22 03:00 читались как RGB — красный и синий были переставлены: «рабочий стол
 коричневый», лиса Firefox синяя). Битмап: строки по `rup(w,8)/8` байт, всё выровнено на 4. Длины всех команд — `newtCmdLen` в
 `dc/libutmedia/newtCmdLen.c` (сервер->DTU и DTU->серверу; c2 — 8 или 12 байт по старшим битам байта 5).
+
+**Сжатые команды Xsun** (кто шлёт — функции ddx; форматы ещё не разобраны; сервер шлёт их только
+если они объявлены в c5, иначе рисует простыми — программному клиенту они нужны лишь для экономии
+полосы): b3 — символ в кэш DTU (`newtCacheGlyph`), b4/b5 — текст из кэша (`newtCachePolyText*`,
+`newtCacheImageText*`); bb — список прямоугольников (`newtPolyFillRect`); ba — копирование с
+растровой операцией, 8 байт (`newtSiphonAreaCopy`, «N_DOROP»); b0/bd — тонкие линии и отрезки
+(`newtZeroLine/Segment`); ae/bc — заливка отрезков строк (`diffEncode`, `newtOutputFillSpans`);
+ad/bf — сжатые изображения (`newtOutputLC`). Порядок работ: текст (b3–b5, больше всего экономии),
+bb, ba, затем ad/bf. Проверка — `replay_server.py` на потоке Xsun 40018 из `dtu-s5.pcap` (там DTU
+объявил всё): клиент должен воспроизвести экран.
 
 **Видео a7** (libutmedia `nv_send_frame`, `nv_compress`, `qtables_init`; шлёт сам mplayer:
 обёртка mplayer = `mplayer.bin -vo x11:tsrt` с `LD_LIBRARY_PATH=/opt/SUNWut/lib` — своё
