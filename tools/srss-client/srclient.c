@@ -245,12 +245,13 @@ static void usend(const unsigned char *payload, int n, int newround)
     sendto(usock, (char *)b, 16 + n, 0, (struct sockaddr *)&cc->a, sizeof cc->a);
 }
 static int word(unsigned char *p, int type) { p32(p, (unsigned long)type << 24 | ms()); return 4; }
+static double last_kbd;                /* time of the last keyboard report */
 static void send_kbd(void)
 {
     unsigned char b[16]; int i;
     word(b, 0xc1); p16(b + 4, kbdlayout); p16(b + 6, shiftmask);
     for (i = 0; i < 6; i++) b[8 + i] = i < nkeys ? keys[i] : 0;
-    b[14] = b[15] = 0; cc = act; usend(b, 16, 1);
+    b[14] = b[15] = 0; cc = act; usend(b, 16, 1); last_kbd = now();
 }
 static void send_mouse(void)
 {
@@ -492,8 +493,9 @@ static void card(int insert)
 {
     char l[1024];
     if (!*CARD || insert == card_in) return;
+    /* removal of a card: "type=card id=0", as a DTU sends (dtu-s6.pcap) */
     sprintf(l, "infoReq _=1 event=remove fw=%s hw=%s id=%s namespace=IEEE802 pn=%d sn=%s "
-            "state=connected type=%s\n", FW, HW, card_in ? CARDID : SN, pn, SN, card_in ? CARD : "pseudo");
+            "state=connected type=%s\n", FW, HW, card_in ? "0" : SN, pn, SN, card_in ? "card" : "pseudo");
     tsend(l);
     card_in = insert; tokseq++; card_sel = 0;
     if (card_in && card_emul)             /* as a DTU: unknown card, the server reads it */
@@ -705,6 +707,9 @@ int main(int argc, char **argv)
         }
         if (card_req) { card(card_req == 1); card_req = 0; }
         t = now();
+        /* a held key: repeat the keyboard state every 0.5 s, as a DTU does (dtu-s6.pcap) — without
+           it Xsun does not autorepeat */
+        if (nkeys && act && t - last_kbd > 0.5) send_kbd();
         if (alen && t - alast > 0.1) { audio_out(); alen = 0; aseqn = 0xffffffff; }   /* end of sound */
         if (act && t - last_cb > 0.5) {
             unsigned char b[32]; int n = word(b, 0xcb); memcpy(b + n, CB, sizeof CB);
