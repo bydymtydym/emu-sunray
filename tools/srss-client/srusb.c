@@ -1,0 +1,566 @@
+/*
+ * srusb.c — USB passthrough of the software Sun Ray client: flash drives (and other USB mass
+ * storage, CD/DVD drives) plugged into this Linux host go to the session of terminal SN on the
+ * SRSS 4.0 server, as from the USB ports of a DTU. Protocol: docs/srss-client/notes.md, "USB".
+ *   TCP 7011 (utdevmgrd): "connect", "device ..."/"unit ..." of each device, "detach"; the server
+ *   answers "allocate ... owner=IP:PORT" and connects (utstoraged) to termip (here: PORT -p) —
+ *   "UT" messages: open/close pipe, control, bulk in/out, done on the device through usbfs.
+ * Linux only: cc -O2 -o srusb srusb.c
+ * Usage: srusb [-n SN] [-p PORT] [-a] [-d SPEC]... [-v] SERVER  |  srusb -l
+ *   By default the devices plugged in after the start are passed (mass storage: an interface of
+ *   class 8); -a: also those present at the start; -d SPEC: only devices matching SPEC (VID:PID,
+ *   serial number or sysfs name like 3-2), present or plugged in later. A device with a mounted
+ *   file system on this host is not taken. The device is detached from its host driver while
+ *   passed; on exit (SIGINT, SIGTERM) or unplug it is announced as removed and given back.
+ *   -l: list USB mass storage of this host. Needs write access to /dev/bus/usb (root, or a udev
+ *   rule). -v: log the messages.
+ */
+#include <stdio.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <time.h>
+#include <dirent.h>
+#include <poll.h>
+#include <sys/types.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <linux/usbdevice_fs.h>
+
+#define SYS "/sys/bus/usb/devices"
+#define NDEV 16
+#define NCL 8
+#define CTL_TMO 5000                     /* ms */
+#define BULK_TMO 20000                   /* a CD drive spins up */
+/* status of a failed transfer (negative): DTU sends 0xfff0fffX; utstoraged treats X == 4 as a
+   stall (bulk_only_xfer: clear halt, reset recovery) */
+#define E_STALL 0xfff0fff4UL
+#define E_FAIL  0xfff0fffbUL
+#define E_GONE  0xfff0fffeUL
+
+struct dev {
+    int used, fd, n, devid, conf, nif, ifno[32];
+    char sys[64], manuf[128], prod[128], serial[128], owner[64];
+    unsigned char dd[18], cd[4096]; int cdlen;
+};
+static struct dev devs[NDEV];
+static struct cl { int fd, n; unsigned char b[70000]; } cls[NCL];
+static char SN[32] = "080020fe00a0", termip[64], seen[256][64];
+static int dm = -1, lsn = -1, port = 7777, all, verbose, nseen, nspec, devid = 16, dmbuf_n;
+static char *spec[16], dmbuf[8192], *server;
+static time_t t0;
+static volatile int quit;
+
+static void logm(const char *f, ...) __attribute__((format(printf, 1, 2)));
+static void logm(const char *f, ...)
+{
+    va_list ap; time_t t = time(0); char ts[16];
+    strftime(ts, sizeof ts, "%H:%M:%S", localtime(&t));
+    fprintf(stderr, "%s srusb: ", ts); va_start(ap, f); vfprintf(stderr, f, ap); va_end(ap);
+    fputc('\n', stderr);
+}
+static void p16(unsigned char *p, unsigned v) { p[0] = v >> 8; p[1] = v; }
+static void p32(unsigned char *p, unsigned long v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
+static unsigned g16(const unsigned char *p) { return p[0] << 8 | p[1]; }
+static unsigned le16(const unsigned char *p) { return p[0] | p[1] << 8; }
+
+static int rdfile(const char *dir, const char *name, char *buf, int sz)
+{
+    char p[512]; int fd, n; snprintf(p, sizeof p, "%s/%s", dir, name);
+    if ((fd = open(p, O_RDONLY)) < 0) { buf[0] = 0; return -1; }
+    n = read(fd, buf, sz - 1); close(fd);
+    if (n < 0) n = 0;
+    buf[n] = 0;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == ' ')) buf[--n] = 0;
+    return n;
+}
+/* string for the 7011 line: no spaces (DTU writes "_") */
+static void tok(char *s) { for (; *s; s++) if (*s <= ' ' || *s == '=' || *s == ';' || *s > '~') *s = '_'; }
+
+/* ---------- TCP 7011 ---------- */
+static void dmsend(const char *s)
+{
+    if (dm < 0) return;
+    if (verbose) logm("7011> %.*s", (int)strlen(s) - 1, s);
+    if (write(dm, s, strlen(s)) < 0) { logm("7011: write: %s", strerror(errno)); close(dm); dm = -1; }
+}
+static unsigned tsec(void) { return (unsigned)(time(0) - t0) + 0x1000; }
+
+static void b64(const unsigned char *d, int n, char *o)
+{
+    static const char a[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    int i, bits = 0, acc = 0;
+    for (i = 0; i < n; i++) {
+        acc = acc << 8 | d[i]; bits += 8;
+        while (bits >= 6) { bits -= 6; *o++ = a[(acc >> bits) & 63]; }
+    }
+    if (bits) *o++ = a[(acc << (6 - bits)) & 63];
+    *o = 0;
+}
+
+static void announce(struct dev *d)
+{
+    char l[12000], s[400], c64[6000]; const unsigned char *p; int first = 1;
+    sprintf(l, "device term=IEEE802.%s bus=usb usb.curconf=0 rddver=1,2 devid=%d owner fda=no "
+            "termip=%s callme=dtu nunits=%d class=%d.%d.%d prod=%u.%u.%x usb.devidx=%d.%d.%d "
+            "usb.devmisc=18.%d.1 usb.usb=%x usb.maxpkt=%x", SN, d->devid, termip, d->nif,
+            d->dd[4], d->dd[5], d->dd[6], le16(d->dd + 8), le16(d->dd + 10), le16(d->dd + 12),
+            d->dd[14], d->dd[15], d->dd[16], d->dd[17],
+            le16(d->dd + 2) > 0x210 ? 0x210 : le16(d->dd + 2), d->dd[7] > 64 ? 64 : d->dd[7]);
+    if (d->manuf[0]) { sprintf(s, " manuf=?ucs-2:x-ms-0409;%s", d->manuf); strcat(l, s); }
+    if (d->prod[0]) { sprintf(s, " model=?ucs-2:x-ms-0409;%s", d->prod); strcat(l, s); }
+    if (d->serial[0]) { sprintf(s, " serial=?ucs-2:x-ms-0409;%s", d->serial); strcat(l, s); }
+    sprintf(s, " addr=1.1.2.%d t=%x\n", d->n, tsec()); strcat(l, s);
+    dmsend(l);
+    b64(d->cd, d->cdlen, c64);
+    for (p = d->cd; p + 2 <= d->cd + d->cdlen && p[0] >= 2; p += p[0])
+        if (p[1] == 4 && p + 9 <= d->cd + d->cdlen) {
+            sprintf(l, "unit term=IEEE802.%s bus=usb rddver=1,2 addr=1.1.2.%d devid=%d unitid=%d.%d.%d "
+                    "class=%d.%d.%d owner%s%s%s t=%x\n", SN, d->n, d->devid, d->cd[5], p[2], p[3],
+                    p[5], p[6], p[7], first ? " usb.conf=+" : "", first ? c64 : "", first ? "-" : "",
+                    tsec());
+            dmsend(l); first = 0;
+        }
+}
+static void unannounce(struct dev *d)
+{
+    char l[512]; const unsigned char *p;
+    for (p = d->cd; p + 2 <= d->cd + d->cdlen && p[0] >= 2; p += p[0])
+        if (p[1] == 4 && p + 9 <= d->cd + d->cdlen) {
+            sprintf(l, "unit term=IEEE802.%s bus=usb rddver=1,2 addr=1.1.2.%d devid=%d unitid=%d.%d.%d "
+                    "class=%d.%d.%d owner t=%x\n", SN, d->n, d->devid, d->cd[5], p[2], p[3], p[5],
+                    p[6], p[7], tsec());
+            dmsend(l);
+        }
+    sprintf(l, "detach term=IEEE802.%s bus=usb addr=1.1.2.%d devid=%d t=%x\n", SN, d->n, d->devid, tsec());
+    dmsend(l);
+}
+static void dev_owner_line(struct dev *d, const char *uid)
+{
+    char l[512];
+    sprintf(l, "device term=IEEE802.%s bus=usb usb.curconf=%d rddver=1,2 devid=%d owner=%s uid=%s "
+            "lease=none fda=no addr=1.1.2.%d t=%x\n", SN, d->conf, d->devid, d->owner, uid, d->n, tsec());
+    dmsend(l);
+}
+
+static void dm_connect(void)
+{
+    struct sockaddr_in a; socklen_t al = sizeof a; struct hostent *he; int i, one = 1;
+    if (!(he = gethostbyname(server))) { logm("unknown host %s", server); return; }
+    memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(7011);
+    memcpy(&a.sin_addr, he->h_addr, 4);
+    if ((dm = socket(AF_INET, SOCK_STREAM, 0)) < 0) return;
+    if (connect(dm, (struct sockaddr *)&a, sizeof a) < 0) {
+        logm("connect %s:7011: %s", server, strerror(errno)); close(dm); dm = -1; return;
+    }
+    setsockopt(dm, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    getsockname(dm, (struct sockaddr *)&a, &al);
+    sprintf(termip, "%s:%d", inet_ntoa(a.sin_addr), port);
+    logm("connected to %s:7011, termip %s, terminal %s", server, termip, SN);
+    dmbuf_n = 0;
+    dmsend("connect\n");
+    /* the hubs of a DTU (owned by the DTU itself), then the passed devices */
+    {   char l[600];
+        sprintf(l, "device term=IEEE802.%s bus=usb usb.curconf=1 rddver=1,2 devid=1 owner fda=no termip=%s "
+                "callme=dtu nunits=1 class=0.0.0 prod=0.0.0 usb.devidx=0.0.0 usb.devmisc=18.1.0 usb.usb=1 "
+                "usb.maxpkt=8 addr=1.1 t=%x\n", SN, termip, tsec()); dmsend(l);
+        sprintf(l, "unit term=IEEE802.%s bus=usb rddver=1,2 addr=1.1 devid=1 unitid=1.0.0 class=9.1.0 "
+                "owner=DTU usb.conf=+CQIZAAEBAGAACQQAAAEJAQAABwWBAwEAIA- t=%x\n", SN, tsec()); dmsend(l);
+        sprintf(l, "device term=IEEE802.%s bus=usb usb.curconf=1 rddver=1,2 devid=2 owner fda=no termip=%s "
+                "callme=dtu nunits=1 class=9.0.0 prod=1033.80.100 usb.devidx=0.0.0 usb.devmisc=18.1.1 "
+                "usb.usb=200 usb.maxpkt=40 addr=1.1.2 t=%x\n", SN, termip, tsec()); dmsend(l);
+        sprintf(l, "unit term=IEEE802.%s bus=usb rddver=1,2 addr=1.1.2 devid=2 unitid=1.0.0 class=9.0.0 "
+                "owner=DTU usb.conf=+CQIZAAEBAOAyCQQAAAEJAAAABwWBAwEA/w- t=%x\n", SN, tsec()); dmsend(l);
+    }
+    for (i = 0; i < NDEV; i++) if (devs[i].used) announce(&devs[i]);
+}
+
+/* key=value of a 7011 line */
+static int kv(const char *l, const char *k, char *v, int sz)
+{
+    const char *p = l; int kl = strlen(k), n = 0;
+    while ((p = strstr(p, k))) {
+        if ((p == l || p[-1] == ' ') && p[kl] == '=') {
+            p += kl + 1;
+            while (*p && *p != ' ' && n < sz - 1) v[n++] = *p++;
+            v[n] = 0; return 1;
+        }
+        p += kl;
+    }
+    v[0] = 0; return 0;
+}
+static struct dev *dev_by_n(int n)
+{
+    int i;
+    for (i = 0; i < NDEV; i++) if (devs[i].used && devs[i].n == n) return &devs[i];
+    return 0;
+}
+static void dm_line(char *l)
+{
+    char addr[64], unit[32], uid[16], cl[64]; struct dev *d; const char *q;
+    if (!*l) return;
+    if (verbose || strncmp(l, "beat", 4)) logm("7011< %s", l);
+    if (strncmp(l, "allocate ", 9) || !kv(l, "addr", addr, sizeof addr)) return;
+    if (strncmp(addr, "1.1.2.", 6) || !(d = dev_by_n(atoi(addr + 6)))) return;
+    kv(l, "owner", d->owner, sizeof d->owner); kv(l, "uid", uid, sizeof uid);
+    if (!kv(l, "unitid", unit, sizeof unit)) { dev_owner_line(d, uid); return; }
+    /* the interface of unitid C.I.A */
+    {   char ln[600]; const unsigned char *p; int ci, ii, ai; sscanf(unit, "%d.%d.%d", &ci, &ii, &ai);
+        strcpy(cl, "0.0.0");
+        for (p = d->cd; p + 9 <= d->cd + d->cdlen && p[0] >= 2; p += p[0])
+            if (p[1] == 4 && p[2] == ii && p[3] == ai) { sprintf(cl, "%d.%d.%d", p[5], p[6], p[7]); break; }
+        q = d->owner;
+        sprintf(ln, "unit term=IEEE802.%s bus=usb rddver=1,2 addr=%s devid=%d unitid=%s class=%s owner=%s "
+                "uid=%s lease=none fda=no t=%x\n", SN, addr, d->devid, unit, cl, q, uid, tsec());
+        dmsend(ln);
+    }
+}
+static void dm_read(void)
+{
+    int n = read(dm, dmbuf + dmbuf_n, sizeof dmbuf - 1 - dmbuf_n); char *nl, *s;
+    if (n <= 0) { logm("7011: server closed the connection"); close(dm); dm = -1; return; }
+    dmbuf_n += n;
+    while ((nl = memchr(dmbuf, '\n', dmbuf_n))) {
+        *nl = 0; s = dmbuf; while (s < nl && !*s) s++;
+        dm_line(s);
+        dmbuf_n -= nl + 1 - dmbuf; memmove(dmbuf, nl + 1, dmbuf_n);
+    }
+    if (dmbuf_n == sizeof dmbuf - 1) dmbuf_n = 0;
+}
+
+/* ---------- devices ---------- */
+static int is_storage(const char *sys)
+{
+    char p[300], v[16]; DIR *dd; struct dirent *e; int r = 0;
+    snprintf(p, sizeof p, SYS "/%s", sys);
+    if (!(dd = opendir(p))) return 0;
+    while ((e = readdir(dd)))
+        if (strchr(e->d_name, ':')) {
+            char ip[600]; snprintf(ip, sizeof ip, "%s/%s", p, e->d_name);
+            if (rdfile(ip, "bInterfaceClass", v, sizeof v) > 0 && strtol(v, 0, 16) == 8) r = 1;
+        }
+    closedir(dd);
+    return r;
+}
+/* a mounted file system of the device on this host: its block devices in /proc/mounts */
+static int mounted(const char *sys)
+{
+    char cmd[400], l[400]; FILE *f; int r = 0;
+    snprintf(cmd, sizeof cmd, "ls -d " SYS "/%s/%s:*/host*/target*/*/block/* 2>/dev/null", sys, sys);
+    if (!(f = popen(cmd, "r"))) return 0;
+    while (fgets(l, sizeof l, f)) {
+        char *b = strrchr(l, '/'), m[400]; FILE *pm;
+        if (!b) continue;
+        b++; b[strcspn(b, "\n")] = 0;
+        if ((pm = fopen("/proc/mounts", "r"))) {
+            char dv[80]; int bl = snprintf(dv, sizeof dv, "/dev/%s", b);
+            while (fgets(m, sizeof m, pm)) if (!strncmp(m, dv, bl)) r = 1;
+            fclose(pm);
+        }
+    }
+    pclose(f);
+    return r;
+}
+static int matches(const char *sys)
+{
+    char dir[300], vid[16], pid[16], ser[128], vp[40]; int i;
+    if (!nspec) return 1;
+    snprintf(dir, sizeof dir, SYS "/%s", sys);
+    rdfile(dir, "idVendor", vid, sizeof vid); rdfile(dir, "idProduct", pid, sizeof pid);
+    rdfile(dir, "serial", ser, sizeof ser); snprintf(vp, sizeof vp, "%s:%s", vid, pid);
+    for (i = 0; i < nspec; i++)
+        if (!strcasecmp(spec[i], vp) || !strcmp(spec[i], ser) || !strcmp(spec[i], sys)) return 1;
+    return 0;
+}
+static int seen_has(const char *sys)
+{
+    int i;
+    for (i = 0; i < nseen; i++) if (!strcmp(seen[i], sys)) return 1;
+    return 0;
+}
+static void seen_set(const char *sys, int on)
+{
+    int i;
+    for (i = 0; i < nseen; i++) if (!strcmp(seen[i], sys)) { if (!on) strcpy(seen[i], seen[--nseen]); return; }
+    if (on && nseen < 256) strcpy(seen[nseen++], sys);
+}
+
+/* the configuration descriptor as a DTU reports it: full speed (bulk/control max packet 64), no
+   SuperSpeed companion descriptors */
+static void conf_filter(struct dev *d, const unsigned char *c, int n)
+{
+    const unsigned char *p; unsigned char *o = d->cd;
+    for (p = c; p + 2 <= c + n && p[0] >= 2 && p + p[0] <= c + n; p += p[0]) {
+        if (p[1] == 0x30 || p[1] == 0x31) continue;
+        if (o + p[0] > d->cd + sizeof d->cd) break;
+        memcpy(o, p, p[0]);
+        if (p[1] == 5 && p[0] >= 7 && (p[3] & 3) == 2 && le16(o + 4) > 64) { o[4] = 64; o[5] = 0; }
+        o += p[0];
+    }
+    d->cdlen = o - d->cd;
+    if (d->cdlen >= 4) { d->cd[2] = d->cdlen; d->cd[3] = d->cdlen >> 8; }
+}
+
+static void dev_release(struct dev *d)
+{
+    int i;
+    for (i = 0; i < d->nif; i++) {
+        struct usbdevfs_ioctl ic; unsigned ifn = d->ifno[i];
+        ioctl(d->fd, USBDEVFS_RELEASEINTERFACE, &ifn);
+        ic.ifno = ifn; ic.ioctl_code = USBDEVFS_CONNECT; ic.data = 0;
+        ioctl(d->fd, USBDEVFS_IOCTL, &ic);           /* back to the host driver */
+    }
+    close(d->fd); d->used = 0;
+}
+
+static void dev_add(const char *sys)
+{
+    char dir[300], v[64], node[64]; unsigned char raw[8192]; int i, fd, n, k;
+    struct dev *d = 0;
+    for (i = 0; i < NDEV; i++) if (!devs[i].used) { d = &devs[i]; break; }
+    if (!d) { logm("%s: too many devices", sys); return; }
+    snprintf(dir, sizeof dir, SYS "/%s", sys);
+    if (rdfile(dir, "busnum", v, sizeof v) <= 0) return;
+    n = atoi(v);
+    if (rdfile(dir, "devnum", v, sizeof v) <= 0) return;
+    snprintf(node, sizeof node, "/dev/bus/usb/%03d/%03d", n, atoi(v));
+    if ((fd = open(node, O_RDWR)) < 0) { logm("%s: %s: %s", sys, node, strerror(errno)); return; }
+    /* descriptors: device (18) + the configurations, as the kernel caches them */
+    n = read(fd, raw, sizeof raw);
+    if (n < 18 + 9) { logm("%s: no descriptors", sys); close(fd); return; }
+    memset(d, 0, sizeof *d);
+    memcpy(d->dd, raw, 18); strcpy(d->sys, sys); d->fd = fd;
+    rdfile(dir, "bConfigurationValue", v, sizeof v); d->conf = atoi(v);
+    /* the active configuration */
+    for (k = 18; k + 9 <= n && raw[k + 1] == 2; k += le16(raw + k + 2))
+        if (raw[k + 5] == d->conf || k + le16(raw + k + 2) >= n) break;
+    conf_filter(d, raw + k, n - k < (int)le16(raw + k + 2) ? n - k : (int)le16(raw + k + 2));
+    rdfile(dir, "manufacturer", d->manuf, sizeof d->manuf); tok(d->manuf);
+    rdfile(dir, "product", d->prod, sizeof d->prod); tok(d->prod);
+    rdfile(dir, "serial", d->serial, sizeof d->serial); tok(d->serial);
+    {   const unsigned char *p;
+        for (p = d->cd; p + 9 <= d->cd + d->cdlen && p[0] >= 2; p += p[0])
+            if (p[1] == 4 && p[3] == 0 && d->nif < 32) d->ifno[d->nif++] = p[2];
+    }
+    for (i = 0; i < d->nif; i++) {
+        struct usbdevfs_ioctl ic; unsigned ifn = d->ifno[i];
+        ic.ifno = ifn; ic.ioctl_code = USBDEVFS_DISCONNECT; ic.data = 0;
+        ioctl(fd, USBDEVFS_IOCTL, &ic);              /* ENODATA: no driver bound */
+        if (ioctl(fd, USBDEVFS_CLAIMINTERFACE, &ifn) < 0) {
+            logm("%s: claim interface %d: %s", sys, ifn, strerror(errno));
+            d->nif = i; dev_release(d); d->used = 0; return;
+        }
+    }
+    /* the address on the DTU's hub: 2..127, free */
+    for (k = 8; k < 128 && dev_by_n(k); k++) ;
+    d->n = k; d->devid = devid++; d->used = 1;
+    logm("%s: %04x:%04x %s %s serial %s -> terminal %s (addr 1.1.2.%d)", sys, le16(d->dd + 8),
+         le16(d->dd + 10), d->manuf, d->prod, d->serial[0] ? d->serial : "-", SN, d->n);
+    announce(d);
+}
+static void dev_gone(struct dev *d, const char *why)
+{
+    logm("%s: %s (addr 1.1.2.%d)", d->sys, why, d->n);
+    unannounce(d);                            /* the server ends its pipes itself */
+    dev_release(d);
+}
+
+static void scan(int first)
+{
+    DIR *dd = opendir(SYS); struct dirent *e; char present[256][64]; int np = 0, i, j;
+    if (!dd) return;
+    while ((e = readdir(dd))) {
+        const char *s = e->d_name;
+        if (s[0] == '.' || strchr(s, ':') || !strncmp(s, "usb", 3) || np >= 256) continue;
+        strcpy(present[np++], s);
+        if (seen_has(s)) continue;
+        seen_set(s, 1);
+        if (!is_storage(s)) continue;
+        if (first && !all && !nspec) { logm("%s: present at start, not passed (-a, -d)", s); continue; }
+        if (!matches(s)) continue;
+        if (mounted(s)) { logm("%s: mounted on this host, not passed (unmount and replug)", s); continue; }
+        dev_add(s);
+    }
+    closedir(dd);
+    for (i = 0; i < nseen; i++) {
+        for (j = 0; j < np && strcmp(seen[i], present[j]); j++) ;
+        if (j < np) continue;
+        for (j = 0; j < NDEV; j++) if (devs[j].used && !strcmp(devs[j].sys, seen[i])) dev_gone(&devs[j], "unplugged");
+        seen_set(seen[i], 0); i--;
+    }
+}
+
+/* ---------- TCP 7777: utstoraged ---------- */
+static void csend(struct cl *c, unsigned char *m, int n)
+{
+    int w, o = 0;
+    while (o < n) {
+        if ((w = write(c->fd, m + o, n - o)) < 0) { if (errno == EINTR) continue; return; }
+        o += w;
+    }
+}
+static unsigned long err_status(int e)
+{
+    return e == EPIPE ? E_STALL : e == ENODEV || e == ESHUTDOWN || e == ENOENT ? E_GONE : E_FAIL;
+}
+static void message(struct cl *c, unsigned char *m, int n)
+{
+    static unsigned char o[70000];
+    int op = g16(m + 4), len = g16(m + 6), r = 0, hl = 16, dl = 0;
+    struct dev *d = dev_by_n(m[8]); unsigned char ep = m[9];
+    unsigned long st;
+    if (op == 0x34) { csend(c, m, n < 16 ? n : 16); return; }       /* heartbeat: echo */
+    memcpy(o, m, 16);
+    if (!d) st = E_GONE;
+    else if (op == 0x61 || op == 0x62 || op == 0x36) {                /* open/close pipe, release */
+        st = 0;
+        if (op == 0x36) d->owner[0] = 0;
+    }
+    else if (op == 0xb4 && n >= 24) {                                  /* control */
+        unsigned char *s = m + 16; unsigned rt = s[0], rq = s[1], wv = le16(s + 2), wi = le16(s + 4),
+                 wl = le16(s + 6);
+        memcpy(o + 16, s, 8); hl = 24;
+        if (rt == 0 && rq == 9) {                     /* SET_CONFIGURATION: the host has set it */
+            if (wv != (unsigned)d->conf) {
+                unsigned cv = wv;
+                r = ioctl(d->fd, USBDEVFS_SETCONFIGURATION, &cv);
+            }
+            if (r >= 0) {
+                d->conf = wv;
+                if (d->owner[0]) dev_owner_line(d, "0");
+            }
+        } else if (rt == 1 && rq == 11) {             /* SET_INTERFACE */
+            struct usbdevfs_setinterface si; si.interface = wi; si.altsetting = wv;
+            r = ioctl(d->fd, USBDEVFS_SETINTERFACE, &si);
+        } else if (rt == 2 && rq == 1 && wv == 0) {   /* CLEAR_FEATURE(ENDPOINT_HALT) */
+            unsigned e = wi & 0xff;
+            r = ioctl(d->fd, USBDEVFS_CLEAR_HALT, &e);
+        } else {
+            struct usbdevfs_ctrltransfer ct;
+            if (!(rt & 0x80)) memcpy(o + 24, m + 24, n - 24 < (int)wl ? n - 24 : (int)wl);
+            ct.bRequestType = rt; ct.bRequest = rq; ct.wValue = wv; ct.wIndex = wi;
+            ct.wLength = wl > sizeof o - 24 ? sizeof o - 24 : wl; ct.timeout = CTL_TMO; ct.data = o + 24;
+            r = ioctl(d->fd, USBDEVFS_CONTROL, &ct);
+            if (r > 0 && (rt & 0x80)) dl = r;
+        }
+        st = r < 0 ? err_status(errno) : (unsigned long)r;
+    }
+    else if (op == 0x87) {                                             /* bulk out */
+        struct usbdevfs_bulktransfer bt;
+        bt.ep = ep; bt.len = n - 16 < len ? n - 16 : len; bt.timeout = BULK_TMO; bt.data = m + 16;
+        r = ioctl(d->fd, USBDEVFS_BULK, &bt);
+        st = r < 0 ? err_status(errno) : (unsigned long)r;
+    }
+    else if (op == 0x96) {                                             /* bulk in */
+        struct usbdevfs_bulktransfer bt;
+        bt.ep = ep; bt.len = len; bt.timeout = BULK_TMO; bt.data = o + 16;
+        r = ioctl(d->fd, USBDEVFS_BULK, &bt);
+        st = r < 0 ? err_status(errno) : (unsigned long)r;
+        if (r > 0) dl = r;
+    }
+    else st = E_FAIL;                                                  /* interrupt (0x42) etc. */
+    if (verbose || (st & 0x80000000UL && st != E_STALL))
+        logm("7777< op %02x len %d dev %d ep %02x -> %s%lx %s", op, len, m[8], ep,
+             st & 0x80000000UL ? "error " : "", st, r < 0 ? strerror(errno) : "");
+    p16(o + 2, hl + dl); p32(o + 12, st);
+    csend(c, o, hl + dl);
+}
+static void cl_read(struct cl *c)
+{
+    int n = read(c->fd, c->b + c->n, sizeof c->b - c->n), ml;
+    if (n <= 0) { logm("7777: server closed a connection"); close(c->fd); c->fd = -1; return; }
+    c->n += n;
+    while (c->n >= 4) {
+        if (c->b[0] != 'U' || c->b[1] != 'T') {
+            logm("7777: bad message %02x%02x, connection closed", c->b[0], c->b[1]);
+            close(c->fd); c->fd = -1; return;
+        }
+        if ((ml = g16(c->b + 2)) < 16) ml = 16;
+        if (c->n < ml) break;
+        message(c, c->b, ml);
+        c->n -= ml; memmove(c->b, c->b + ml, c->n);
+    }
+}
+
+static void on_sig(int s) { quit = s; }
+
+static void list(void)
+{
+    DIR *dd = opendir(SYS); struct dirent *e; char dir[300], v[5][128];
+    if (!dd) return;
+    while ((e = readdir(dd))) {
+        if (e->d_name[0] == '.' || strchr(e->d_name, ':') || !is_storage(e->d_name)) continue;
+        snprintf(dir, sizeof dir, SYS "/%s", e->d_name);
+        rdfile(dir, "idVendor", v[0], 128); rdfile(dir, "idProduct", v[1], 128);
+        rdfile(dir, "manufacturer", v[2], 128); rdfile(dir, "product", v[3], 128);
+        rdfile(dir, "serial", v[4], 128);
+        printf("%-8s %s:%s  %s %s  serial %s%s\n", e->d_name, v[0], v[1], v[2], v[3],
+               v[4][0] ? v[4] : "-", mounted(e->d_name) ? "  (mounted)" : "");
+    }
+    closedir(dd);
+}
+
+int main(int argc, char **argv)
+{
+    int c, i, one = 1; struct sockaddr_in a; time_t last_try = 0, last_beat = 0;
+    while ((c = getopt(argc, argv, "n:p:ad:lv")) != -1) {
+        if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
+        else if (c == 'p') port = atoi(optarg);
+        else if (c == 'a') all = 1;
+        else if (c == 'd' && nspec < 16) spec[nspec++] = optarg;
+        else if (c == 'l') { list(); return 0; }
+        else if (c == 'v') verbose = 1;
+        else optind = argc;
+    }
+    if (optind >= argc) {
+        fprintf(stderr, "usage: srusb [-n SN] [-p PORT] [-a] [-d VID:PID|SERIAL|BUS-PORT]... [-v] SERVER | srusb -l\n");
+        return 2;
+    }
+    server = argv[optind]; t0 = time(0);
+    signal(SIGPIPE, SIG_IGN); signal(SIGINT, on_sig); signal(SIGTERM, on_sig); signal(SIGHUP, on_sig);
+    for (i = 0; i < NCL; i++) cls[i].fd = -1;
+    if ((lsn = socket(AF_INET, SOCK_STREAM, 0)) < 0) { perror("socket"); return 1; }
+    setsockopt(lsn, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(port);
+    if (bind(lsn, (struct sockaddr *)&a, sizeof a) < 0 || listen(lsn, 4) < 0) {
+        fprintf(stderr, "srusb: port %d: %s\n", port, strerror(errno)); return 1;
+    }
+    scan(1);
+    while (!quit) {
+        struct pollfd pf[2 + NCL]; int np = 0; time_t t = time(0);
+        if (dm < 0 && t - last_try >= 5) { last_try = t; dm_connect(); }
+        if (dm >= 0 && t - last_beat >= 20) {
+            char l[40]; last_beat = t; sprintf(l, "beat t=%x\n", tsec()); dmsend(l);
+        }
+        pf[np].fd = lsn; pf[np++].events = POLLIN;
+        pf[np].fd = dm; pf[np++].events = POLLIN;
+        for (i = 0; i < NCL; i++) { pf[np].fd = cls[i].fd; pf[np++].events = POLLIN; }
+        if (poll(pf, np, 300) < 0 && errno != EINTR) { perror("poll"); break; }
+        if (pf[0].revents & POLLIN) {
+            socklen_t al = sizeof a; int fd = accept(lsn, (struct sockaddr *)&a, &al);
+            for (i = 0; fd >= 0 && i < NCL && cls[i].fd >= 0; i++) ;
+            if (fd >= 0 && i == NCL) { logm("7777: too many connections"); close(fd); }
+            else if (fd >= 0) {
+                setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+                cls[i].fd = fd; cls[i].n = 0;
+                logm("7777: connection from %s:%d", inet_ntoa(a.sin_addr), ntohs(a.sin_port));
+            }
+        }
+        if (dm >= 0 && pf[1].revents & (POLLIN | POLLHUP | POLLERR)) dm_read();
+        for (i = 0; i < NCL; i++)
+            if (cls[i].fd >= 0 && pf[2 + i].revents & (POLLIN | POLLHUP | POLLERR)) cl_read(&cls[i]);
+        scan(0);
+    }
+    logm("exit (signal %d): devices given back", quit);
+    for (i = 0; i < NDEV; i++) if (devs[i].used) dev_gone(&devs[i], "released");
+    return 0;
+}

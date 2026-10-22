@@ -14,9 +14,13 @@
   собирает клиент при изменении исходника, звук — в paplay, журнал — `$XDG_RUNTIME_DIR/srclient.log`;
   в окне: Ctrl+Alt+Shift+C — карта, Ctrl+Alt+Shift+V — вставить буфер хоста (набором), Ctrl+Alt+Shift+K —
   поправить раскладку сеанса (она следует за раскладкой хоста); нужен адрес в терминальной сети: `sudo ip addr add 192.168.14.250/20 dev term_test`
+- `srusb.c` — проброс флешек и USB-приводов хоста в сеанс (TCP 7011/7777, как USB-порты DTU; Linux,
+  usbfs): `cc -O2 -o srusb srusb.c`; `sudo srusb -n SN СЕРВЕР` — вставленные после запуска,
+  `-a` — и уже вставленные, `-d VID:PID|СЕРИЙНЫЙ|3-2` — только эти, `-l` — список. Ярлык запускает его
+  сам (`SR_USB=0` — без него).
 - `sr_client.py`, `srproto.py` — прототип на Python (кадр в PPM, ввод по сценарию `SR_SCRIPT`).
 - `srcopy.c` — копирование из сеанса в буфер хоста (через пиксели окна): `команда | srcopy`, `srcopy`
   (выделение), `srcopy -c` (CLIPBOARD); собирать на Solaris 10, ставить на сервер в каталог из PATH.
 - `replay_server.py` — имитатор сервера: аутентификация на 127.0.0.1:7009 и потоки из записи
   (`replay_server.py ЗАПИСЬ ПОРТ[,ПОРТ] [СКОРОСТЬ] [С_СЕКУНДЫ]`, клиент — `srclient 127.0.0.1`).
-- `probe_auth.py` — только аутентификация; `pcapdump.py`, `replay.py` — разбор записей tcpdump.
+- `probe_auth.py` — только аутентификация; `pcapdump.py`, `replay.py` — разбор записей tcpdump (`pcapdump.py ЗАПИСЬ usb` — сообщения USB 7777).
