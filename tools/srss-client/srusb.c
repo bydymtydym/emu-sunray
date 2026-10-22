@@ -9,11 +9,15 @@
  * Usage: srusb [-n SN] [-p PORT] [-a] [-d SPEC]... [-v] SERVER  |  srusb -l
  *   By default the devices plugged in after the start are passed (mass storage: an interface of
  *   class 8); -a: also those present at the start; -d SPEC: only devices matching SPEC (VID:PID,
- *   serial number or sysfs name like 3-2), present or plugged in later. A device with a mounted
- *   file system on this host is not taken. The device is detached from its host driver while
- *   passed; on exit (SIGINT, SIGTERM) or unplug it is announced as removed and given back.
- *   -l: list USB mass storage of this host. Needs write access to /dev/bus/usb (root, or a udev
- *   rule). -v: log the messages.
+ *   serial number or sysfs name like 3-2), present or plugged in later. The device is detached
+ *   from its host driver while passed; on exit (SIGINT, SIGTERM) or unplug it is announced as
+ *   removed and given back.
+ *   -l: list USB mass storage of this host. Needs write access to /dev/bus/usb: root, or the udev
+ *   rule 70-srusb.rules (logind gives the user of the local session access to USB mass storage).
+ *   A device mounted on this host is unmounted first (udisksctl). -v: log the messages.
+ *   -c: run by the window (srclient): events on stdout — "dev SYS host|passed disk|cd VID:PID SERIAL
+ *   BYTES NAME", "del SYS", "msg TEXT"; commands on stdin — "pass SYS", "release SYS", "auto 0|1"
+ *   (pass new devices when plugged in); exits when stdin is closed.
  */
 #include <stdio.h>
 #include <stdarg.h>
@@ -25,6 +29,7 @@
 #include <signal.h>
 #include <time.h>
 #include <dirent.h>
+#include <glob.h>
 #include <poll.h>
 #include <sys/types.h>
 #include <sys/ioctl.h>
@@ -54,8 +59,8 @@ struct dev {
 };
 static struct dev devs[NDEV];
 static struct cl { int fd, n; unsigned char b[70000]; } cls[NCL];
-static char SN[32] = "080020fe00a0", termip[64], seen[256][64];
-static int dm = -1, lsn = -1, port = 7777, all, verbose, nseen, nspec, devid = 16, dmbuf_n;
+static char SN[32] = "080020fe00a0", termip[64];
+static int dm = -1, lsn = -1, port = 7777, all, verbose, nspec, devid = 16, dmbuf_n;
 static char *spec[16], dmbuf[8192], *server;
 static time_t t0;
 static volatile int quit;
@@ -63,10 +68,12 @@ static volatile int quit;
 static void logm(const char *f, ...) __attribute__((format(printf, 1, 2)));
 static void logm(const char *f, ...)
 {
-    va_list ap; time_t t = time(0); char ts[16];
-    strftime(ts, sizeof ts, "%H:%M:%S", localtime(&t));
-    fprintf(stderr, "%s srusb: ", ts); va_start(ap, f); vfprintf(stderr, f, ap); va_end(ap);
-    fputc('\n', stderr);
+    va_list ap; time_t t = time(0); char b[1200]; int n;
+    n = strftime(b, 40, "%H:%M:%S srusb: ", localtime(&t));
+    va_start(ap, f); n += vsnprintf(b + n, sizeof b - n - 1, f, ap); va_end(ap);
+    if (n > (int)sizeof b - 2) n = sizeof b - 2;
+    b[n++] = '\n';
+    if (write(2, b, n) < 0) return;                /* one write: no mix with srclient's lines */
 }
 static void p16(unsigned char *p, unsigned v) { p[0] = v >> 8; p[1] = v; }
 static void p32(unsigned char *p, unsigned long v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
@@ -238,6 +245,15 @@ static void dm_read(void)
 }
 
 /* ---------- devices ---------- */
+/* USB devices of this host: mass storage ones are listed (-c: "dev"/"del" lines on stdout) and
+   passed on request ("pass SYS" on stdin), or automatically when plugged in (auto, default) */
+struct hd {
+    char sys[64], vp[16], serial[128], name[160], blk[32];
+    int storage, st, first;              /* st: 0 just plugged (no block device yet), 1 host, 2 passed */
+    time_t t; unsigned long long size;
+};
+static struct hd hds[64]; static int nhd, autop = 1, ctl;
+
 static int is_storage(const char *sys)
 {
     char p[300], v[16]; DIR *dd; struct dirent *e; int r = 0;
@@ -251,24 +267,65 @@ static int is_storage(const char *sys)
     closedir(dd);
     return r;
 }
-/* a mounted file system of the device on this host: its block devices in /proc/mounts */
+/* the disk of the device on this host (sdb, sr0): its sysfs directory, else "" */
+static void blkdir(const char *sys, char *out, int sz)
+{
+    char pat[300]; glob_t g;
+    out[0] = 0;
+    snprintf(pat, sizeof pat, SYS "/%s/%s:*/host*/target*/*/block/*", sys, sys);
+    if (glob(pat, 0, 0, &g) == 0 && g.gl_pathc) snprintf(out, sz, "%s", g.gl_pathv[0]);
+    globfree(&g);
+}
+/* ID_FS_LABEL of a block device (sysfs dir) from the udev database */
+static int udev_label(const char *dir, char *lab, int sz)
+{
+    char dv[32], p[80], l[400]; FILE *f; int got = 0;
+    if (rdfile(dir, "dev", dv, sizeof dv) <= 0) return -1;
+    snprintf(p, sizeof p, "/run/udev/data/b%s", dv);
+    if (!(f = fopen(p, "r"))) return -1;
+    while (fgets(l, sizeof l, f))
+        if (!strncmp(l, "E:ID_FS_LABEL=", 14)) { l[strcspn(l, "\n")] = 0; snprintf(lab, sz, "%s", l + 14); got = 1; }
+    fclose(f);
+    return got;
+}
+/* size and volume label (the disk's or its first labelled partition's) */
+static int blkinfo(struct hd *h)
+{
+    char bd[300], v[32], pat[400], lab[128] = ""; glob_t g; size_t i; int known;
+    blkdir(h->sys, bd, sizeof bd);
+    if (!bd[0]) return 0;
+    snprintf(h->blk, sizeof h->blk, "%s", strrchr(bd, '/') + 1);
+    if (rdfile(bd, "size", v, sizeof v) > 0) h->size = strtoull(v, 0, 10) * 512;
+    known = udev_label(bd, lab, sizeof lab) >= 0;
+    snprintf(pat, sizeof pat, "%s/%s*", bd, h->blk);
+    if (!lab[0] && glob(pat, 0, 0, &g) == 0) {
+        for (i = 0; i < g.gl_pathc && !lab[0]; i++) udev_label(g.gl_pathv[i], lab, sizeof lab);
+        globfree(&g);
+    }
+    if (lab[0]) { snprintf(h->name, sizeof h->name, "%s", lab); tok(h->name); }
+    return known;                        /* udev has seen the disk */
+}
+/* mounted file systems of the device's disk: their devices into out (space separated) */
+static int mounts_of(struct hd *h, char *out, int sz)
+{
+    char m[600], dv[48]; FILE *pm; int n = 0, bl;
+    out[0] = 0;
+    if (!h->blk[0] || !(pm = fopen("/proc/mounts", "r"))) return 0;
+    bl = snprintf(dv, sizeof dv, "/dev/%s", h->blk);
+    while (fgets(m, sizeof m, pm))
+        if (!strncmp(m, dv, bl)) {
+            int l = strcspn(m, " ");
+            if ((int)strlen(out) + l + 2 < sz) { strncat(out, m, l); strcat(out, " "); }
+            n++;
+        }
+    fclose(pm);
+    return n;
+}
 static int mounted(const char *sys)
 {
-    char cmd[400], l[400]; FILE *f; int r = 0;
-    snprintf(cmd, sizeof cmd, "ls -d " SYS "/%s/%s:*/host*/target*/*/block/* 2>/dev/null", sys, sys);
-    if (!(f = popen(cmd, "r"))) return 0;
-    while (fgets(l, sizeof l, f)) {
-        char *b = strrchr(l, '/'), m[400]; FILE *pm;
-        if (!b) continue;
-        b++; b[strcspn(b, "\n")] = 0;
-        if ((pm = fopen("/proc/mounts", "r"))) {
-            char dv[80]; int bl = snprintf(dv, sizeof dv, "/dev/%s", b);
-            while (fgets(m, sizeof m, pm)) if (!strncmp(m, dv, bl)) r = 1;
-            fclose(pm);
-        }
-    }
-    pclose(f);
-    return r;
+    struct hd h; char o[600];
+    memset(&h, 0, sizeof h); snprintf(h.sys, sizeof h.sys, "%s", sys); blkinfo(&h);
+    return mounts_of(&h, o, sizeof o);
 }
 static int matches(const char *sys)
 {
@@ -281,17 +338,17 @@ static int matches(const char *sys)
         if (!strcasecmp(spec[i], vp) || !strcmp(spec[i], ser) || !strcmp(spec[i], sys)) return 1;
     return 0;
 }
-static int seen_has(const char *sys)
+static void event(const char *f, ...) __attribute__((format(printf, 1, 2)));
+static void event(const char *f, ...)
 {
-    int i;
-    for (i = 0; i < nseen; i++) if (!strcmp(seen[i], sys)) return 1;
-    return 0;
+    va_list ap;
+    if (!ctl) return;
+    va_start(ap, f); vprintf(f, ap); va_end(ap); putchar('\n'); fflush(stdout);
 }
-static void seen_set(const char *sys, int on)
+static void hd_event(struct hd *h)
 {
-    int i;
-    for (i = 0; i < nseen; i++) if (!strcmp(seen[i], sys)) { if (!on) strcpy(seen[i], seen[--nseen]); return; }
-    if (on && nseen < 256) strcpy(seen[nseen++], sys);
+    event("dev %s %s %s %s %s %llu %s", h->sys, h->st == 2 ? "passed" : "host",
+          !strncmp(h->blk, "sr", 2) ? "cd" : "disk", h->vp, h->serial[0] ? h->serial : "-", h->size, h->name);
 }
 
 /* the configuration descriptor as a DTU reports it: full speed (bulk/control max packet 64), no
@@ -322,21 +379,25 @@ static void dev_release(struct dev *d)
     close(d->fd); d->used = 0;
 }
 
-static void dev_add(const char *sys)
+static int dev_add(const char *sys)
 {
     char dir[300], v[64], node[64]; unsigned char raw[8192]; int i, fd, n, k;
     struct dev *d = 0;
     for (i = 0; i < NDEV; i++) if (!devs[i].used) { d = &devs[i]; break; }
-    if (!d) { logm("%s: too many devices", sys); return; }
+    if (!d) { logm("%s: too many devices", sys); return -1; }
     snprintf(dir, sizeof dir, SYS "/%s", sys);
-    if (rdfile(dir, "busnum", v, sizeof v) <= 0) return;
+    if (rdfile(dir, "busnum", v, sizeof v) <= 0) return -1;
     n = atoi(v);
-    if (rdfile(dir, "devnum", v, sizeof v) <= 0) return;
+    if (rdfile(dir, "devnum", v, sizeof v) <= 0) return -1;
     snprintf(node, sizeof node, "/dev/bus/usb/%03d/%03d", n, atoi(v));
-    if ((fd = open(node, O_RDWR)) < 0) { logm("%s: %s: %s", sys, node, strerror(errno)); return; }
+    if ((fd = open(node, O_RDWR)) < 0) {
+        logm("%s: %s: %s", sys, node, strerror(errno));
+        event("msg %s: %s (udev rule 70-srusb.rules?)", node, strerror(errno));
+        return -1;
+    }
     /* descriptors: device (18) + the configurations, as the kernel caches them */
     n = read(fd, raw, sizeof raw);
-    if (n < 18 + 9) { logm("%s: no descriptors", sys); close(fd); return; }
+    if (n < 18 + 9) { logm("%s: no descriptors", sys); close(fd); return -1; }
     memset(d, 0, sizeof *d);
     memcpy(d->dd, raw, 18); strcpy(d->sys, sys); d->fd = fd;
     rdfile(dir, "bConfigurationValue", v, sizeof v); d->conf = atoi(v);
@@ -357,7 +418,8 @@ static void dev_add(const char *sys)
         ioctl(fd, USBDEVFS_IOCTL, &ic);              /* ENODATA: no driver bound */
         if (ioctl(fd, USBDEVFS_CLAIMINTERFACE, &ifn) < 0) {
             logm("%s: claim interface %d: %s", sys, ifn, strerror(errno));
-            d->nif = i; dev_release(d); d->used = 0; return;
+            event("msg %s: claim interface %d: %s", sys, ifn, strerror(errno));
+            d->nif = i; dev_release(d); d->used = 0; return -1;
         }
     }
     /* the address on the DTU's hub: 2..127, free */
@@ -366,6 +428,7 @@ static void dev_add(const char *sys)
     logm("%s: %04x:%04x %s %s serial %s -> terminal %s (addr 1.1.2.%d)", sys, le16(d->dd + 8),
          le16(d->dd + 10), d->manuf, d->prod, d->serial[0] ? d->serial : "-", SN, d->n);
     announce(d);
+    return 0;
 }
 static void dev_gone(struct dev *d, const char *why)
 {
@@ -374,29 +437,87 @@ static void dev_gone(struct dev *d, const char *why)
     dev_release(d);
 }
 
+static struct hd *hd_find(const char *sys)
+{
+    int i;
+    for (i = 0; i < nhd; i++) if (!strcmp(hds[i].sys, sys)) return &hds[i];
+    return 0;
+}
+/* pass to the terminal: unmount on this host first (udisksctl: the user's own mounts) */
+static void hd_pass(struct hd *h)
+{
+    char ms[600], *p, cmd[700];
+    if (h->st == 2) return;
+    blkinfo(h);
+    if (mounts_of(h, ms, sizeof ms)) {
+        for (p = strtok(ms, " "); p; p = strtok(0, " ")) {
+            snprintf(cmd, sizeof cmd, "udisksctl unmount --no-user-interaction -b %s >&2", p);
+            logm("%s: unmount %s on this host", h->sys, p);
+            if (system(cmd)) logm("%s: udisksctl unmount %s failed", h->sys, p);
+        }
+        if (mounts_of(h, ms, sizeof ms)) {
+            logm("%s: mounted on this host (%s), not passed", h->sys, ms);
+            event("msg %s: mounted on this host (%s)- not passed", h->name, ms);
+            return;
+        }
+    }
+    if (dev_add(h->sys) == 0) { h->st = 2; hd_event(h); }
+}
+static void hd_release(struct hd *h, const char *why)
+{
+    int j;
+    for (j = 0; j < NDEV; j++) if (devs[j].used && !strcmp(devs[j].sys, h->sys)) dev_gone(&devs[j], why);
+    if (h->st == 2) h->st = 1;
+}
 static void scan(int first)
 {
-    DIR *dd = opendir(SYS); struct dirent *e; char present[256][64]; int np = 0, i, j;
+    DIR *dd = opendir(SYS); struct dirent *e; char present[256][64]; int np = 0, i, j; time_t t = time(0);
     if (!dd) return;
     while ((e = readdir(dd))) {
-        const char *s = e->d_name;
+        const char *s = e->d_name; struct hd *h;
         if (s[0] == '.' || strchr(s, ':') || !strncmp(s, "usb", 3) || np >= 256) continue;
         strcpy(present[np++], s);
-        if (seen_has(s)) continue;
-        seen_set(s, 1);
-        if (!is_storage(s)) continue;
-        if (first && !all && !nspec) { logm("%s: present at start, not passed (-a, -d)", s); continue; }
-        if (!matches(s)) continue;
-        if (mounted(s)) { logm("%s: mounted on this host, not passed (unmount and replug)", s); continue; }
-        dev_add(s);
+        if (hd_find(s) || nhd >= 64) continue;
+        h = &hds[nhd++]; memset(h, 0, sizeof *h);
+        snprintf(h->sys, sizeof h->sys, "%s", s); h->t = t; h->first = first;
+        if (!(h->storage = is_storage(s))) continue;
+        {   char dir[300], vid[16], pid[16], m[128], pr[128];
+            snprintf(dir, sizeof dir, SYS "/%s", s);
+            rdfile(dir, "idVendor", vid, sizeof vid); rdfile(dir, "idProduct", pid, sizeof pid);
+            snprintf(h->vp, sizeof h->vp, "%s:%s", vid, pid);
+            rdfile(dir, "serial", h->serial, sizeof h->serial); tok(h->serial);
+            rdfile(dir, "manufacturer", m, sizeof m); rdfile(dir, "product", pr, sizeof pr);
+            snprintf(h->name, sizeof h->name, "%s%s%s", m, m[0] && pr[0] ? " " : "", pr);
+            if (!h->name[0]) strcpy(h->name, h->vp);
+            tok(h->name);
+        }
     }
     closedir(dd);
-    for (i = 0; i < nseen; i++) {
-        for (j = 0; j < np && strcmp(seen[i], present[j]); j++) ;
-        if (j < np) continue;
-        for (j = 0; j < NDEV; j++) if (devs[j].used && !strcmp(devs[j].sys, seen[i])) dev_gone(&devs[j], "unplugged");
-        seen_set(seen[i], 0); i--;
+    for (i = 0; i < nhd; i++) {
+        struct hd *h = &hds[i];
+        for (j = 0; j < np && strcmp(h->sys, present[j]); j++) ;
+        if (j == np) {                                         /* unplugged */
+            if (h->storage) { hd_release(h, "unplugged"); event("del %s", h->sys); }
+            hds[i--] = hds[--nhd]; continue;
+        }
+        /* just plugged: wait for its disk (size, label) up to 4 s, then list it */
+        if (!h->storage || h->st) continue;
+        if (!(blkinfo(h) > 0 || t - h->t >= 4 || (h->first && t - h->t >= 0))) continue;
+        h->st = 1; hd_event(h);
+        if (!matches(h->sys)) continue;
+        if (h->first ? all || nspec : autop) hd_pass(h);
+        else if (h->first) logm("%s: present at start, not passed (-a, -d)", h->sys);
     }
+}
+/* commands of the window (-c): pass SYS, release SYS, auto 0|1 */
+static void command(char *l)
+{
+    char c[16], sys[64]; struct hd *h;
+    if (sscanf(l, "%15s %63s", c, sys) < 2) return;
+    if (!strcmp(c, "auto")) { autop = atoi(sys); return; }
+    if (!(h = hd_find(sys)) || !h->storage || !h->st) { event("msg %s: no such device", sys); return; }
+    if (!strcmp(c, "pass")) hd_pass(h);
+    else if (!strcmp(c, "release") && h->st == 2) { hd_release(h, "released"); hd_event(h); }
 }
 
 /* ---------- TCP 7777: utstoraged ---------- */
@@ -512,17 +633,19 @@ static void list(void)
 int main(int argc, char **argv)
 {
     int c, i, one = 1; struct sockaddr_in a; time_t last_try = 0, last_beat = 0;
-    while ((c = getopt(argc, argv, "n:p:ad:lv")) != -1) {
+    char cb[1024]; int cn = 0;
+    while ((c = getopt(argc, argv, "n:p:ad:lvc")) != -1) {
         if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
         else if (c == 'p') port = atoi(optarg);
         else if (c == 'a') all = 1;
         else if (c == 'd' && nspec < 16) spec[nspec++] = optarg;
         else if (c == 'l') { list(); return 0; }
         else if (c == 'v') verbose = 1;
+        else if (c == 'c') ctl = 1;
         else optind = argc;
     }
     if (optind >= argc) {
-        fprintf(stderr, "usage: srusb [-n SN] [-p PORT] [-a] [-d VID:PID|SERIAL|BUS-PORT]... [-v] SERVER | srusb -l\n");
+        fprintf(stderr, "usage: srusb [-n SN] [-p PORT] [-a] [-d VID:PID|SERIAL|BUS-PORT]... [-v] [-c] SERVER | srusb -l\n");
         return 2;
     }
     server = argv[optind]; t0 = time(0);
@@ -536,7 +659,7 @@ int main(int argc, char **argv)
     }
     scan(1);
     while (!quit) {
-        struct pollfd pf[2 + NCL]; int np = 0; time_t t = time(0);
+        struct pollfd pf[3 + NCL]; int np = 0; time_t t = time(0);
         if (dm < 0 && t - last_try >= 5) { last_try = t; dm_connect(); }
         if (dm >= 0 && t - last_beat >= 20) {
             char l[40]; last_beat = t; sprintf(l, "beat t=%x\n", tsec()); dmsend(l);
@@ -544,7 +667,15 @@ int main(int argc, char **argv)
         pf[np].fd = lsn; pf[np++].events = POLLIN;
         pf[np].fd = dm; pf[np++].events = POLLIN;
         for (i = 0; i < NCL; i++) { pf[np].fd = cls[i].fd; pf[np++].events = POLLIN; }
+        pf[np].fd = ctl ? 0 : -1; pf[np++].events = POLLIN;
         if (poll(pf, np, 300) < 0 && errno != EINTR) { perror("poll"); break; }
+        if (pf[2 + NCL].revents & (POLLIN | POLLHUP)) {        /* -c: commands of the window */
+            int n = read(0, cb + cn, sizeof cb - 1 - cn); char *nl;
+            if (n <= 0) break;                                 /* the window is gone */
+            cn += n;
+            while ((nl = memchr(cb, '\n', cn))) { *nl = 0; command(cb); cn -= nl + 1 - cb; memmove(cb, nl + 1, cn); }
+            if (cn == sizeof cb - 1) cn = 0;
+        }
         if (pf[0].revents & POLLIN) {
             socklen_t al = sizeof a; int fd = accept(lsn, (struct sockaddr *)&a, &al);
             for (i = 0; fd >= 0 && i < NCL && cls[i].fd >= 0; i++) ;

@@ -1,0 +1,5 @@
+# srusb (software Sun Ray client): USB mass storage (an interface of class 8) — usbfs access for
+# the user of the active local session (logind ACL), to pass the device to the terminal session.
+# Install: sudo cp 70-srusb.rules /etc/udev/rules.d/ && sudo udevadm control --reload &&
+#          sudo udevadm trigger --subsystem-match=usb --action=change
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:08????:*", TAG+="uaccess"

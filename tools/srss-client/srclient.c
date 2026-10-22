@@ -15,6 +15,9 @@
  *   ASCII symbols, Cyrillic via ЙЦУКЕН). From the session: "command | srcopy" or srcopy (its
  *   selection) there — the text comes as pixels (srcopy.c) and goes to the local clipboard; -a: write sound (b1, 48 kHz stereo, signed 16 bit, host byte order;
  *   /dev/audio on Solaris is set up with AUDIO_SETINFO)
+ *   Window (srui.c): menu bar and status bar — clipboard, layout, USB drives of this host (srusb),
+ *   smart cards, full screen (Ctrl+Alt+Shift+F), resolution; Ctrl+Alt+Shift+M: the menu. -K: kiosk
+ *   (full screen at the screen's resolution, no menu). -D SOCKET: debug channel (see dcmd, srctl.py).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +33,10 @@
 #include <netdb.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <locale.h>
+#include <stdarg.h>
+#include <sys/un.h>
+#include <sys/stat.h>
 #ifdef __sun
 #include <sys/ioctl.h>
 #include <sys/audioio.h>
@@ -62,7 +69,13 @@ static int card_sel;                  /* emulated card: file 0002 selected */
 
 static int kbdlayout = 33;           /* -k: keyboard layout, HID country code (33 US, 23 Russia) */
 static Display *dpy;
-static Window win;
+static Window top, win;              /* top: the application window (menu, status bar); win: the DTU screen */
+static Visual *vis; static int depth;
+static int kiosk;                    /* -K: full screen, no menu and status bar (a terminal of its own) */
+static int fullscr;                  /* the window is full screen */
+static struct sockaddr_in srv;       /* the server, TCP 7009 */
+static char srvname[128];
+static char tbuf[8192]; static int tn;
 static GC gc;
 static XImage *img;
 static unsigned char *fbuf;          /* W*H*3 — model of the DTU screen, bytes as sent: B G R */
@@ -550,8 +563,13 @@ static void title(void)
     char t[300];
     if (!*CARD) strcpy(t, "Sun Ray");
     else sprintf(t, "Sun Ray - card %s.%s %s (Ctrl+Alt+Shift+C)", CARD, CARDID, card_in ? "IN" : "out");
-    XStoreName(dpy, win, t);
+    XStoreName(dpy, top, t);
 }
+static void ui_card_changed(void);
+static void ui_layout(void);
+static void ui_status_redraw(void);
+static void ui_fullscreen(int on);
+static void ui_menu_key(void);
 /* token events on TCP 7009, as a DTU does (dtu-s1.pcap): remove the current token, insert the new */
 static void card(int insert)
 {
@@ -574,7 +592,7 @@ static void card(int insert)
                 W, H, tokseq, card_in ? CARD : "pseudo");
     tsend(l);
     fprintf(stderr, "card %s\n", card_in ? "inserted" : "removed");
-    title();
+    title(); ui_card_changed();
 }
 static void on_signal(int sig) { card_req = sig == SIGUSR1 ? 1 : 2; signal(sig, on_signal); }
 static void pq_add(int mods, int hid)
@@ -688,6 +706,11 @@ static void key(XKeyEvent *e, int down)
         if (down) card(!card_in);         /* Ctrl+Alt+Shift+C: card in/out, not sent */
         return;
     }
+    if ((k == XK_f || k == XK_m) && (shiftmask & 0x01) && (shiftmask & 0x44) && (shiftmask & 0x22)) {
+        /* Ctrl+Alt+Shift+F: full screen on/off; +M: the menu at the pointer (also in full screen) */
+        if (down && !kiosk) { if (k == XK_f) ui_fullscreen(!fullscr); else ui_menu_key(); }
+        return;
+    }
     if (!(c = hidcode(k))) return;
     for (i = 0; i < nkeys && keys[i] != c; i++) ;
     if (down && i == nkeys && nkeys < 6) keys[nkeys++] = c;
@@ -695,15 +718,222 @@ static void key(XKeyEvent *e, int down)
     send_kbd();
 }
 
+/* the DTU screen W x H: frame buffer and image */
+static void screen_alloc(void)
+{
+    free(fbuf); fbuf = calloc(W * H, 3);
+    if (img) XDestroyImage(img);
+    img = XCreateImage(dpy, vis, depth, ZPixmap, 0, calloc(W * H, 4), W, H, 32, 0);
+    fast32 = img->bits_per_pixel == 32 && img->byte_order == LSBFirst && img->red_mask == 0xff0000 &&
+             img->green_mask == 0xff00 && img->blue_mask == 0xff;
+}
+/* TCP 7009: (re)connect as a DTU after power on — the server gives the session again */
+static void connect_7009(void)
+{
+    char line[1024];
+    if (tsock >= 0) close(tsock);
+    tn = 0; tokseq = 1;
+    if ((tsock = socket(AF_INET, SOCK_STREAM, 0)) < 0) die("socket");
+    if (connect(tsock, (struct sockaddr *)&srv, sizeof srv) < 0) die("connect 7009");
+    sprintf(line, "infoReq MTU=1500 _=1 %sbarrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
+            "id=%s initState=1 pn=%d startRes=%dx%d:%dx%d state=disconnected tokenSeq=1 type=%s "
+            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", card_in && card_emul ? PAYFLEX_ATR " " : "",
+            !card_in ? SN : card_emul ? "0x0000000000000000" : CARDID, pn, W, H, W, H,
+            !card_in ? "pseudo" : card_emul ? "Asyncunknown" : CARD, FW, HW, SN);
+    tsend(line);
+}
+#ifndef NO_UI
+/* another screen resolution: the DTU "restarts" with a monitor of W x H */
+static void set_resolution(int w, int h)
+{
+    if (w == W && h == H) return;
+    fprintf(stderr, "resolution %dx%d -> %dx%d: reconnect\n", W, H, w, h);
+    W = w; H = h; screen_alloc();
+    memset(conns, 0, sizeof conns); cc = act = 0;
+    ui_layout();
+    connect_7009();
+    ui_status_redraw();
+}
+#endif
+
+#ifndef NO_UI
+#include "srui.c"
+#else
+static void ui_init(int argc, char **argv)
+{
+    XSetWindowAttributes wa;
+    wa.background_pixel = BlackPixel(dpy, DefaultScreen(dpy));
+    wa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | FocusChangeMask | StructureNotifyMask;
+    top = XCreateWindow(dpy, DefaultRootWindow(dpy), 0, 0, W, H, 0, depth, InputOutput, vis,
+                        CWBackPixel | CWEventMask, &wa);
+    wa.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask;
+    win = XCreateWindow(dpy, top, 0, 0, W, H, 0, depth, InputOutput, vis, CWBackPixel | CWEventMask, &wa);
+    title(); gc = XCreateGC(dpy, win, 0, 0);
+    XMapWindow(dpy, win); XMapWindow(dpy, top); XFlush(dpy);
+}
+static void ui_fullscreen(int on) { (void)on; }
+static void ui_menu_key(void) { }
+static void ui_card_changed(void) { }
+static void ui_status_redraw(void) { }
+static int ui_event(XEvent *e) { (void)e; return 0; }
+static int ui_fd(void) { return -1; }
+static void ui_read(void) { }
+static void ui_tick(double t) { (void)t; }
+#endif
+
+/* ---------- debug channel (-D PATH): a Unix socket, one command per line, answer "ok ..." / "err ..."
+   (tools: srctl.py). Input goes to the session as from the window, timed like a person:
+     type TEXT          — typed (as the paste: Latin, Cyrillic via the session layout)
+     key SPEC...        — keys one after another; SPEC: [ctrl+][shift+][alt+][meta+]KEYSYM (Return,
+                          F1, a, Delete ...), e.g. key ctrl+alt+Delete
+     move X Y | click X Y [BUTTON] | dclick X Y | down BUTTON | up BUTTON   — DTU screen coordinates
+     shot FILE          — the DTU screen (frame buffer) as PPM; state — resolution, card, connections
+     card in TYPE.ID | card out;  res WxH;  full 0|1;  usb pass|release SYS;  quit */
+static int dsock = -1, dcl = -1, dn;
+static char dbuf[4096];
+struct dq { double t; int type, a, b; };    /* queued input: 0 mouse move a,b; 1 buttons a; 2 keyboard a=mods b=hid */
+static struct dq dqs[512]; static int ndq;
+static double dq_tail;
+static void dq_add(double delay, int type, int a, int b)
+{
+    double t = now();
+    if (dq_tail < t) dq_tail = t;
+    dq_tail += delay;
+    if (ndq < 512) { dqs[ndq].t = dq_tail; dqs[ndq].type = type; dqs[ndq].a = a; dqs[ndq++].b = b; }
+}
+static void dq_step(void)
+{
+    double t = now();
+    while (ndq && dqs[0].t <= t && act) {
+        struct dq q = dqs[0];
+        memmove(dqs, dqs + 1, --ndq * sizeof *dqs);
+        if (q.type == 0) { mx = q.a; my = q.b; send_mouse(); }
+        else if (q.type == 1) { buttons = q.a; send_mouse(); }
+        else { shiftmask = q.a; nkeys = q.b != 0; keys[0] = q.b; send_kbd(); }
+    }
+}
+static void dreply(const char *f, ...)
+{
+    char b[600]; va_list ap; int n;
+    va_start(ap, f); n = vsnprintf(b, sizeof b - 1, f, ap); va_end(ap);
+    if (n > (int)sizeof b - 2) n = sizeof b - 2;
+    b[n++] = '\n';
+    if (dcl >= 0 && write(dcl, b, n) < 0) { close(dcl); dcl = -1; }
+}
+static int dkey(const char *spec)
+{
+    char b[64], *p, *q; int mods = 0, hid; KeySym k;
+    snprintf(b, sizeof b, "%s", spec);
+    for (p = b; (q = strchr(p, '+')) && q[1]; p = q + 1) {
+        *q = 0;
+        if (!strcasecmp(p, "ctrl")) mods |= 0x01;
+        else if (!strcasecmp(p, "shift")) mods |= 0x02;
+        else if (!strcasecmp(p, "alt")) mods |= 0x04;
+        else if (!strcasecmp(p, "meta")) mods |= 0x08;
+        else if (!strcasecmp(p, "altgr")) mods |= 0x40;
+        else return -1;
+    }
+    if ((k = XStringToKeysym(p)) == NoSymbol || !(hid = hidcode(k))) return -1;
+    if (k >= XK_A && k <= XK_Z) mods |= 0x02;
+    if (mods) dq_add(0.03, 2, mods, 0);
+    dq_add(0.03, 2, mods, hid);
+    dq_add(0.08, 2, mods, 0);
+    if (mods) dq_add(0.03, 2, 0, 0);
+    return 0;
+}
+static void dshot(const char *f)
+{
+    FILE *o = fopen(f, "wb"); int i;
+    if (!o) { dreply("err %s: %s", f, strerror(errno)); return; }
+    fprintf(o, "P6\n%d %d\n255\n", W, H);
+    for (i = 0; i < W * H; i++) { putc(fbuf[3 * i + 2], o); putc(fbuf[3 * i + 1], o); putc(fbuf[3 * i], o); }
+    fclose(o);
+    dreply("ok %dx%d", W, H);
+}
+static void dcmd(char *l)
+{
+    char c[16], a1[300] = "", *rest; int n = 0, x, y, b;
+    if (sscanf(l, "%15s %n", c, &n) < 1) return;
+    rest = l + n;
+    sscanf(rest, "%299s", a1);
+    if (!strcmp(c, "type")) { paste_text((const unsigned char *)rest, strlen(rest)); dreply("ok %d", pqn / 2); }
+    else if (!strcmp(c, "key")) {
+        char *t;
+        for (t = strtok(rest, " "); t; t = strtok(0, " ")) if (dkey(t)) { dreply("err key %s", t); return; }
+        dreply("ok");
+    } else if (!strcmp(c, "move") && sscanf(rest, "%d %d", &x, &y) == 2) { dq_add(0, 0, x, y); dreply("ok"); }
+    else if ((!strcmp(c, "click") || !strcmp(c, "dclick")) && sscanf(rest, "%d %d", &x, &y) == 2) {
+        int bit; b = 1; sscanf(rest, "%*d %*d %d", &b);
+        bit = b == 2 ? 2 : b == 3 ? 4 : 1;
+        dq_add(0, 0, x, y); dq_add(0.1, 1, buttons | bit, 0); dq_add(0.1, 1, buttons & ~bit, 0);
+        if (c[0] == 'd') { dq_add(0.1, 1, buttons | bit, 0); dq_add(0.1, 1, buttons & ~bit, 0); }
+        dreply("ok");
+    } else if ((!strcmp(c, "down") || !strcmp(c, "up")) && sscanf(rest, "%d", &b) == 1) {
+        int bit = b == 2 ? 2 : b == 3 ? 4 : 1;
+        dq_add(0.05, 1, c[0] == 'd' ? buttons | bit : buttons & ~bit, 0); dreply("ok");
+    } else if (!strcmp(c, "shot") && a1[0]) dshot(a1);
+    else if (!strcmp(c, "state"))
+        dreply("ok res=%dx%d server=%s sn=%s card=%s%s%s%s conn=%d queue=%d", W, H, srvname, SN,
+               card_in ? "in:" : "out", card_in ? CARD : "", card_in ? "." : "", card_in ? CARDID : "",
+               act != 0, ndq + pqn - pqi);
+    else if (!strcmp(c, "card") && !strcmp(a1, "out")) { card(0); dreply("ok"); }
+    else if (!strcmp(c, "card") && !strncmp(a1, "in", 2)) {
+        char tok[200] = "", *dot; sscanf(rest, "%*s %199s", tok);
+        if (!(dot = strchr(tok, '.'))) { dreply("err card in TYPE.ID"); return; }
+        if (card_in) card(0);
+        *dot = 0; snprintf(CARD, sizeof CARD, "%s", tok); snprintf(CARDID, sizeof CARDID, "%s", dot + 1);
+        card(1); dreply("ok");
+    }
+#ifndef NO_UI
+    else if (!strcmp(c, "res") && sscanf(rest, "%dx%d", &x, &y) == 2) { set_resolution(x, y); dreply("ok"); }
+    else if (!strcmp(c, "full")) { ui_fullscreen(atoi(a1)); dreply("ok"); }
+    else if (!strcmp(c, "usb")) { char sys[64] = ""; sscanf(rest, "%*s %63s", sys); usb_cmd("%s %s", a1, sys); dreply("ok"); }
+#endif
+    else if (!strcmp(c, "quit")) { dreply("ok"); exit(0); }
+    else dreply("err unknown: %s", l);
+}
+static void dbg_open(const char *path)
+{
+    struct sockaddr_un a;
+    if ((dsock = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) die("socket");
+    memset(&a, 0, sizeof a); a.sun_family = AF_UNIX; snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
+    unlink(path);
+    if (bind(dsock, (struct sockaddr *)&a, sizeof a) < 0 || listen(dsock, 2) < 0) die(path);
+    chmod(path, 0600);
+    fprintf(stderr, "debug channel: %s\n", path);
+}
+static void dbg_io(fd_set *rf)
+{
+    if (dsock >= 0 && FD_ISSET(dsock, rf)) {
+        int fd = accept(dsock, 0, 0);
+        if (fd >= 0) { if (dcl >= 0) close(dcl); dcl = fd; dn = 0; }
+    }
+    if (dcl >= 0 && FD_ISSET(dcl, rf)) {
+        int n = read(dcl, dbuf + dn, sizeof dbuf - 1 - dn); char *nl;
+        if (n <= 0) { close(dcl); dcl = -1; return; }
+        dn += n;
+        while (dcl >= 0 && (nl = memchr(dbuf, '\n', dn))) {
+            *nl = 0; if (nl > dbuf && nl[-1] == '\r') nl[-1] = 0;
+            dcmd(dbuf);
+            if (dcl < 0) break;
+            dn -= nl + 1 - dbuf; memmove(dbuf, nl + 1, dn);
+        }
+        if (dn == (int)sizeof dbuf - 1) dn = 0;
+    }
+}
+
 int main(int argc, char **argv)
 {
     struct sockaddr_in a; socklen_t al; struct hostent *he; int c, xfd;
-    char line[1024], tbuf[8192]; int tn = 0;
+    char line[1024];
     double last_cb = 0, last_ka = 0;
-    XSetWindowAttributes wa; Visual *vis; int depth;
 
-    while ((c = getopt(argc, argv, "g:n:c:C:a:k:eL")) != -1) {
-        if (c == 'g') sscanf(optarg, "%dx%d", &W, &H);
+    int gset = 0;
+    const char *dpath = 0;
+    while ((c = getopt(argc, argv, "g:n:c:C:a:k:eLKD:")) != -1) {
+        if (c == 'g') gset = sscanf(optarg, "%dx%d", &W, &H) == 2;
+        else if (c == 'D') dpath = optarg;
+        else if (c == 'K') kiosk = 1;
         else if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
         else if ((c == 'c' || c == 'C') && strchr(optarg, '.')) {
             strncpy(CARD, optarg, sizeof CARD - 1); *strchr(CARD, '.') = 0;
@@ -724,7 +954,7 @@ int main(int argc, char **argv)
         else optind = argc;
     }
     if (optind >= argc) {
-        fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] [-L] SERVER\n");
+        fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] [-L] [-K] [-D SOCKET] SERVER\n");
         return 2;
     }
     if (getenv("SR_LAYOUT_WAIT")) lay_wait = atof(getenv("SR_LAYOUT_WAIT"));
@@ -732,23 +962,16 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);              /* -a pipe closed: keep running without sound */
     signal(SIGUSR1, on_signal); signal(SIGUSR2, on_signal);
 
-    /* X window */
+    /* X window: the application window with the DTU screen in it */
+    setlocale(LC_CTYPE, "");                  /* the menu: UTF-8 text, input of names */
     if (!(dpy = XOpenDisplay(0))) { fprintf(stderr, "cannot open display\n"); return 1; }
     XSetErrorHandler(xerror);
     vis = DefaultVisual(dpy, DefaultScreen(dpy)); depth = DefaultDepth(dpy, DefaultScreen(dpy));
     if (depth < 24) { fprintf(stderr, "need a 24-bit display\n"); return 1; }
-    wa.background_pixel = BlackPixel(dpy, DefaultScreen(dpy));
-    wa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask |
-                    ButtonReleaseMask | PointerMotionMask | FocusChangeMask;
-    win = XCreateWindow(dpy, DefaultRootWindow(dpy), 0, 0, W, H, 0, depth, InputOutput, vis,
-                        CWBackPixel | CWEventMask, &wa);
-    title();
-    gc = XCreateGC(dpy, win, 0, 0);
-    fbuf = calloc(W * H, 3);
-    img = XCreateImage(dpy, vis, depth, ZPixmap, 0, calloc(W * H, 4), W, H, 32, 0);
-    fast32 = img->bits_per_pixel == 32 && img->byte_order == LSBFirst && img->red_mask == 0xff0000 &&
-             img->green_mask == 0xff00 && img->blue_mask == 0xff;
-    XMapWindow(dpy, win); XFlush(dpy);
+    if (kiosk && !gset) { W = DisplayWidth(dpy, DefaultScreen(dpy)); H = DisplayHeight(dpy, DefaultScreen(dpy)); }
+    screen_alloc();
+    ui_init(argc, argv);
+    if (kiosk) ui_fullscreen(1);
     {   int op, err, maj = XkbMajorVersion, min = XkbMinorVersion; XkbStateRec st;
         if (XkbQueryExtension(dpy, &op, &xkb_ev, &err, &maj, &min)) {
             XkbSelectEventDetails(dpy, XkbUseCoreKbd, XkbStateNotify, XkbGroupStateMask, XkbGroupStateMask);
@@ -767,24 +990,25 @@ int main(int argc, char **argv)
         if (setsockopt(usock, SOL_SOCKET, SO_RCVBUF, (char *)&c, sizeof c) == 0) break;
     al = sizeof a; getsockname(usock, (struct sockaddr *)&a, &al); pn = ntohs(a.sin_port);
     if (!(he = gethostbyname(argv[optind]))) { fprintf(stderr, "unknown host\n"); return 1; }
-    memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(7009);
-    memcpy(&a.sin_addr, he->h_addr, 4);
-    if ((tsock = socket(AF_INET, SOCK_STREAM, 0)) < 0) die("socket");
-    if (connect(tsock, (struct sockaddr *)&a, sizeof a) < 0) die("connect 7009");
-    sprintf(line, "infoReq MTU=1500 _=1 %sbarrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
-            "id=%s initState=1 pn=%d startRes=%dx%d:%dx%d state=disconnected tokenSeq=1 type=%s "
-            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", card_in && card_emul ? PAYFLEX_ATR " " : "",
-            !card_in ? SN : card_emul ? "0x0000000000000000" : CARDID, pn, W, H, W, H,
-            !card_in ? "pseudo" : card_emul ? "Asyncunknown" : CARD, FW, HW, SN);
-    tsend(line);
+    memset(&srv, 0, sizeof srv); srv.sin_family = AF_INET; srv.sin_port = htons(7009);
+    memcpy(&srv.sin_addr, he->h_addr, 4);
+    snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
+    connect_7009();
+    ui_status_redraw();
+    if (dpath) dbg_open(dpath);
 
     for (;;) {
-        fd_set rf; struct timeval tv; int r; double t;
+        fd_set rf; struct timeval tv; int r, mfd, ufd = ui_fd(); double t;
         FD_ZERO(&rf); FD_SET(tsock, &rf); FD_SET(usock, &rf); FD_SET(xfd, &rf);
-        tv.tv_sec = 0; tv.tv_usec = XPending(dpy) ? 0 : pqi < pqn ? 4000 : 50000;
-        r = select((tsock > usock ? (tsock > xfd ? tsock : xfd) : (usock > xfd ? usock : xfd)) + 1,
-                   &rf, 0, 0, &tv);
+        if (ufd >= 0) FD_SET(ufd, &rf);
+        mfd = tsock > usock ? tsock : usock; if (xfd > mfd) mfd = xfd; if (ufd > mfd) mfd = ufd;
+        if (dsock >= 0) { FD_SET(dsock, &rf); if (dsock > mfd) mfd = dsock; }
+        if (dcl >= 0) { FD_SET(dcl, &rf); if (dcl > mfd) mfd = dcl; }
+        tv.tv_sec = 0; tv.tv_usec = XPending(dpy) ? 0 : pqi < pqn || ndq ? 4000 : 50000;
+        r = select(mfd + 1, &rf, 0, 0, &tv);
         if (r < 0 && errno != EINTR) die("select");
+        if (r > 0 && ufd >= 0 && FD_ISSET(ufd, &rf)) ui_read();
+        if (r > 0) dbg_io(&rf);
         if (r > 0 && FD_ISSET(tsock, &rf)) {
             int n = read(tsock, tbuf + tn, sizeof tbuf - 1 - tn); char *nl;
             if (n <= 0) { fprintf(stderr, "server closed the connection\n"); return 1; }
@@ -862,8 +1086,10 @@ int main(int argc, char **argv)
                 if (getenv("SR_DEBUG")) fprintf(stderr, "xkb group %d, session %d\n", hgroup, sgroup);
                 sync_layout(); continue;
             }
+            if (ui_event(&e)) continue;           /* menu, status bar, dialogs */
             switch (e.type) {
-            case Expose: dirty(e.xexpose.x, e.xexpose.y, e.xexpose.width, e.xexpose.height);
+            case Expose: if (e.xexpose.window != win) break;
+                dirty(e.xexpose.x, e.xexpose.y, e.xexpose.width, e.xexpose.height);
                 flush_screen(); break;
             case KeyPress: key(&e.xkey, 1); break;
             case KeyRelease:
@@ -873,8 +1099,10 @@ int main(int argc, char **argv)
                         nx.xkey.keycode == e.xkey.keycode) { XNextEvent(dpy, &nx); break; }
                 }
                 key(&e.xkey, 0); break;
-            case MotionNotify: mx = e.xmotion.x; my = e.xmotion.y; send_mouse(); break;
+            case MotionNotify: if (e.xmotion.window != win) break;
+                mx = e.xmotion.x; my = e.xmotion.y; send_mouse(); break;
             case ButtonPress: case ButtonRelease: {
+                if (e.xbutton.window != win) break;
                 /* c2 button bits: 1, 2, 4 — buttons 1-3; 8, 0x10 — 4, 5 (wheel up/down) */
                 int bit = e.xbutton.button == 1 ? 1 : e.xbutton.button == 2 ? 2 :
                           e.xbutton.button == 3 ? 4 : e.xbutton.button == 4 ? 8 :
@@ -913,7 +1141,8 @@ int main(int argc, char **argv)
                               XInternAtom(dpy, "SRCLIENT_PASTE", False), win, CurrentTime);
             paste_req = 2;
         }
-        pq_step();
+        pq_step(); dq_step();
+        ui_tick(t);
         if (clip_t > 0) { if (t - clip_t > 4) clip_t = 0; else clip_take(); }
         if (sync_pend && !shiftmask && !nkeys) sync_layout();
         if (alen && t - alast > 0.1) { audio_out(); alen = 0; aseqn = 0xffffffff; }   /* end of sound */
