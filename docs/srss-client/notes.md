@@ -222,6 +222,12 @@ tag=… head=<CLA INS P1 P2> command=apduInf [rlen] [tdata]` -> `infoSmartCard a
 **Ctrl+Alt+Shift+C** — вставить/вынуть, SIGUSR1/SIGUSR2 — вставить/вынуть; извлечение — `event=remove
 type=<карта>`, затем `insert type=pseudo` (tokenSeq +1). На `controlSmartCard` srclient отвечает 6a82.
 Проверено на тестовом сервере: вставка — новый сеанс (окно входа), извлечение — прежний сеанс терминала.
+**Эмуляция самой карты** (`-e`, только MicroPayflex): `type=Asyncunknown id=0x0000000000000000
+atr=3b6900002494010301000100a9 atr.hist_len=09 atr.hs=04`, на APDU: SELECT AID (00a40400/0C) — 6a82,
+SELECT FILE 0002 (00a40000) — 9000, READ RECORD (00b20000, 8) — номер; прочее — 6d00. Сценарий сервера —
+`/etc/opt/SUNWut/smartcard/MicroPayflex.cfg` (ATR-история 9 байт, конец 00a9). Проверено на тестовом сервере:
+виртуальная карта `MicroPayflex.0000beef00000002` (зарегистрирована за user2) — сервер прочитал номер
+и вывел «Welcome user2». Ярлык: эта карта по умолчанию, `-e`.
 Извлечения карты в записях DTU нет (карта всегда оставалась вставленной).
 
 ## Требования к настройкам (пользователь, 2026-10-22)

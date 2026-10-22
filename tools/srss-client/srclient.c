@@ -4,14 +4,17 @@
  *   Linux:      cc -O2 -o srclient srclient.c -lX11
  *   Solaris 10: cc -O -o srclient srclient.c -I/usr/openwin/include -L/usr/openwin/lib \
  *               -R/usr/openwin/lib -lX11 -lsocket -lnsl
- * Usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID] [-a AUDIOFILE] [-k LAYOUT] SERVER
+ * Usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] SERVER
  *   -c: emulated smart card, inserted at start; -C: the same card, not inserted. Insert/remove while
- *   running: Ctrl+Alt+Shift+C (toggle), SIGUSR1 (insert), SIGUSR2 (remove); -a: write sound (b1, 48 kHz stereo, signed 16 bit, host byte order;
+ *   running: Ctrl+Alt+Shift+C (toggle), SIGUSR1 (insert), SIGUSR2 (remove). -e: emulate the card
+ *   itself (ATR + APDU, the server reads the ID as from a real card; MicroPayflex only), else the
+ *   token TYPE.ID is stated to the server directly; -a: write sound (b1, 48 kHz stereo, signed 16 bit, host byte order;
  *   /dev/audio on Solaris is set up with AUDIO_SETINFO)
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #include <errno.h>
 #include <sys/types.h>
@@ -41,6 +44,12 @@ static char CARDID[128];
 static int card_in;                   /* card inserted (token CARD.CARDID, else pseudo.SN) */
 static int tokseq = 1;                /* tokenSeq: +1 on every insert */
 static volatile sig_atomic_t card_req; /* from signals: 1 insert, 2 remove */
+static int card_emul;                 /* -e: answer the server's APDUs as the card */
+static int card_sel;                  /* emulated card: file 0002 selected */
+/* MicroPayflex (Schlumberger; Payflex-All.cfg / MicroPayflex.cfg): ATR history ends with 00a9,
+   SELECT FILE 0002, READ RECORD 8 bytes = card ID */
+#define PAYFLEX_ATR "atr=3b6900002494010301000100a9 atr.hist_len=09 atr.hs=04"
+
 static int kbdlayout = 33;           /* -k: keyboard layout, HID country code (33 US, 23 Russia) */
 static Display *dpy;
 static Window win;
@@ -486,11 +495,17 @@ static void card(int insert)
     sprintf(l, "infoReq _=1 event=remove fw=%s hw=%s id=%s namespace=IEEE802 pn=%d sn=%s "
             "state=connected type=%s\n", FW, HW, card_in ? CARDID : SN, pn, SN, card_in ? CARD : "pseudo");
     tsend(l);
-    card_in = insert; tokseq++;
-    sprintf(l, "infoReq MTU=1500 _=1 barrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
-            "fw=%s hw=%s id=%s initState=0 namespace=IEEE802 pn=%d sn=%s startRes=%dx%d:%dx%d "
-            "state=connected tokenSeq=%d type=%s\n", FW, HW, card_in ? CARDID : SN, pn, SN, W, H, W, H,
-            tokseq, card_in ? CARD : "pseudo");
+    card_in = insert; tokseq++; card_sel = 0;
+    if (card_in && card_emul)             /* as a DTU: unknown card, the server reads it */
+        sprintf(l, "infoReq MTU=1500 _=1 %s barrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
+                "fw=%s hw=%s id=0x0000000000000000 initState=0 namespace=IEEE802 pn=%d sn=%s "
+                "startRes=%dx%d:%dx%d state=connected tokenSeq=%d type=Asyncunknown\n",
+                PAYFLEX_ATR, FW, HW, pn, SN, W, H, W, H, tokseq);
+    else
+        sprintf(l, "infoReq MTU=1500 _=1 barrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
+                "fw=%s hw=%s id=%s initState=0 namespace=IEEE802 pn=%d sn=%s startRes=%dx%d:%dx%d "
+                "state=connected tokenSeq=%d type=%s\n", FW, HW, card_in ? CARDID : SN, pn, SN, W, H,
+                W, H, tokseq, card_in ? CARD : "pseudo");
     tsend(l);
     fprintf(stderr, "card %s\n", card_in ? "inserted" : "removed");
     title();
@@ -519,7 +534,7 @@ int main(int argc, char **argv)
     double last_cb = 0, last_ka = 0;
     XSetWindowAttributes wa; Visual *vis; int depth;
 
-    while ((c = getopt(argc, argv, "g:n:c:C:a:k:")) != -1) {
+    while ((c = getopt(argc, argv, "g:n:c:C:a:k:e")) != -1) {
         if (c == 'g') sscanf(optarg, "%dx%d", &W, &H);
         else if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
         else if ((c == 'c' || c == 'C') && strchr(optarg, '.')) {
@@ -528,6 +543,7 @@ int main(int argc, char **argv)
             card_in = c == 'c';
         }
         else if (c == 'k') kbdlayout = atoi(optarg) & 0xff;
+        else if (c == 'e') card_emul = 1;
         else if (c == 'a') {
             if ((afd = open(optarg, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) die(optarg);
 #ifdef __sun
@@ -539,7 +555,7 @@ int main(int argc, char **argv)
         else optind = argc;
     }
     if (optind >= argc) {
-        fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID] [-a AUDIOFILE] [-k LAYOUT] SERVER\n");
+        fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] SERVER\n");
         return 2;
     }
     gettimeofday(&t0, 0);
@@ -578,10 +594,11 @@ int main(int argc, char **argv)
     memcpy(&a.sin_addr, he->h_addr, 4);
     if ((tsock = socket(AF_INET, SOCK_STREAM, 0)) < 0) die("socket");
     if (connect(tsock, (struct sockaddr *)&a, sizeof a) < 0) die("connect 7009");
-    sprintf(line, "infoReq MTU=1500 _=1 barrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
+    sprintf(line, "infoReq MTU=1500 _=1 %sbarrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
             "id=%s initState=1 pn=%d startRes=%dx%d:%dx%d state=disconnected tokenSeq=1 type=%s "
-            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", card_in ? CARDID : SN, pn, W, H, W, H,
-            card_in ? CARD : "pseudo", FW, HW, SN);
+            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", card_in && card_emul ? PAYFLEX_ATR " " : "",
+            !card_in ? SN : card_emul ? "0x0000000000000000" : CARDID, pn, W, H, W, H,
+            !card_in ? "pseudo" : card_emul ? "Asyncunknown" : CARD, FW, HW, SN);
     tsend(line);
 
     for (;;) {
@@ -610,12 +627,28 @@ int main(int argc, char **argv)
                             "state=disconnected\n", FW, HW, pn, SN);
                     tsend(line);
                 } else if (!strncmp(s, "controlSmartCard", 16)) {
-                    /* the server reads an unknown card with APDUs; we have none: "not found" */
-                    char tag[64] = "0", *q = strstr(s, " tag=");
-                    if (q) sscanf(q + 5, "%63s", tag);
-                    sprintf(line, "infoSmartCard _=1 apdu_result=1 fw=%s hw=%s namespace=IEEE802 pn=%d "
-                            "proc_byte=00 rec_len=0000 sn=%s status=6a82 tag=%s\n", FW, HW, pn, SN, tag);
+                    /* the server reads the card with APDUs (head = CLA INS P1 P2, tdata, rlen) */
+                    char tag[64] = "0", head[16] = "", td[600] = "", *q;
+                    const char *st = "6a82", *rec = "";
+                    if ((q = strstr(s, " tag="))) sscanf(q + 5, "%63s", tag);
+                    if ((q = strstr(s, " head="))) sscanf(q + 6, "%15s", head);
+                    if ((q = strstr(s, " tdata="))) sscanf(q + 7, "%599s", td);
+                    if (card_emul && card_in) {
+                        if (!strcasecmp(head, "00a40000"))           /* SELECT FILE */
+                            st = (card_sel = !strcasecmp(td, "0002")) ? "9000" : "6a82";
+                        else if (!strcasecmp(head, "00b20000") && card_sel) { st = "9000"; rec = CARDID; }
+                        else if (strncasecmp(head, "00a4", 4)) st = "6d00";   /* INS not supported */
+                    }
+                    if (*rec)
+                        sprintf(line, "infoSmartCard _=1 apdu_result=1 fw=%s hw=%s namespace=IEEE802 pn=%d "
+                                "proc_byte=00 rec_data=%s rec_len=%04x sn=%s status=%s tag=%s\n", FW, HW,
+                                pn, rec, (unsigned)strlen(rec) / 2, SN, st, tag);
+                    else
+                        sprintf(line, "infoSmartCard _=1 apdu_result=1 fw=%s hw=%s namespace=IEEE802 pn=%d "
+                                "proc_byte=00 rec_len=0000 sn=%s status=%s tag=%s\n", FW, HW, pn, SN, st,
+                                tag);
                     tsend(line);
+                    fprintf(stderr, "APDU %s %s -> %s\n", head, td, st);
                 }
                 tn -= nl + 1 - tbuf; memmove(tbuf, nl + 1, tn);
             }
