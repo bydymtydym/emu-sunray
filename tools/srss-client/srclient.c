@@ -86,6 +86,10 @@ static int shiftmask, nkeys;
 /* layout sync: the session switches layouts with Alt+Shift_L (GKB and the server's layout script); the client keeps the
    session's assumed layout (0 us, 1 ru) and makes it follow the host XKB group (-L: off) */
 static int xkb_ev = -1, lsync = 1, hgroup, sgroup, sync_pend;
+/* GKB runs the layout script (xmodmap of the table) a while after the toggle: keys typed before that come
+   in the old layout — the paste waits this long after any toggle (its own, the sync's, the user's;
+   SR_LAYOUT_WAIT, s) */
+static double lay_t, lay_wait = 2.5;
 static unsigned char keys[6];
 static int buttons, mx, my;
 static int nlost, fast32;
@@ -635,13 +639,11 @@ static void sync_layout(void);
 static void pq_step(void)
 {
     double t = now(); unsigned short v;
-    if (pqi >= pqn || t - pq_last < 0.004 || !act) return;
+    if (pqi >= pqn || t - pq_last < 0.004 || t - lay_t < lay_wait || !act) return;
     v = pq[pqi++]; pq_last = t;
     if (v == 0xff00) {                                /* toggle the session layout (Alt+Shift_L) */
         shiftmask = 0x04; nkeys = 0; send_kbd(); shiftmask = 0x06; send_kbd();
-        shiftmask = 0x04; send_kbd(); shiftmask = 0; send_kbd(); sgroup = !sgroup;
-        pq_last = t + 2.5;            /* GKB runs the layout script (xmodmap of the whole table), the
-                                         applications re-read the table: wait */
+        shiftmask = 0x04; send_kbd(); shiftmask = 0; send_kbd(); sgroup = !sgroup; lay_t = t;
         return;
     }
     shiftmask = v >> 8; nkeys = (v & 0xff) != 0; keys[0] = v & 0xff; send_kbd();
@@ -657,7 +659,7 @@ static void sync_layout(void)
     shiftmask = 0x06; send_kbd();
     shiftmask = 0x04; send_kbd();
     shiftmask = 0; send_kbd();
-    sgroup = !sgroup;
+    sgroup = !sgroup; lay_t = now();
     fprintf(stderr, "layout sync: session -> %s\n", sgroup ? "ru" : "us");
 }
 static void key(XKeyEvent *e, int down)
@@ -668,7 +670,7 @@ static void key(XKeyEvent *e, int down)
     if (m) {
         /* the session's switch: Shift_L pressed while only Alt is held (GKB grabs exactly
            Alt+Shift_L: with Ctrl too it does not switch) */
-        if (down && m == 0x02 && (shiftmask & 0xff) == 0x04) sgroup = !sgroup;
+        if (down && m == 0x02 && (shiftmask & 0xff) == 0x04) { sgroup = !sgroup; lay_t = now(); }
         if (down) shiftmask |= m; else shiftmask &= ~m;
         send_kbd(); return;
     }
@@ -725,6 +727,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] [-L] SERVER\n");
         return 2;
     }
+    if (getenv("SR_LAYOUT_WAIT")) lay_wait = atof(getenv("SR_LAYOUT_WAIT"));
     gettimeofday(&t0, 0);
     signal(SIGPIPE, SIG_IGN);              /* -a pipe closed: keep running without sound */
     signal(SIGUSR1, on_signal); signal(SIGUSR2, on_signal);
