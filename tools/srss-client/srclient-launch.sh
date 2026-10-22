@@ -2,7 +2,8 @@
 # srclient-launch.sh — start the software Sun Ray client (srclient.c) on the host against the test
 # terminal server (terminal network on bridge term_test). Builds the client if the source is
 # newer. Sound goes to paplay. Log: $XDG_RUNTIME_DIR/srclient.log.
-#   SR_SERVER — server (default 192.168.0.1), SR_SN — terminal "MAC" (default 080020fe00a0)
+#   SR_SERVER — server (default 192.168.0.1), SR_SN — terminal "MAC" (default 080020fe00a0),
+#   SR_CARD — emulated smart card TYPE.ID (e.g. MicroPayflex.000031db0000010a), none by default
 SRC_DIR=$(cd "$(dirname "$0")" && pwd)
 BIN_DIR=$SRC_DIR/../../build/srss-client/bin
 BIN=$BIN_DIR/srclient
@@ -28,6 +29,6 @@ Run: sudo ip addr add 192.168.14.250/20 dev term_test"
     exit 1
 fi
 
-echo "=== $(date) srclient -n $SN $SERVER" >>"$LOG"
-"$BIN" -n "$SN" -a /dev/stdout "$SERVER" 2>>"$LOG" |
+echo "=== $(date) srclient -n $SN ${SR_CARD:+-c $SR_CARD }$SERVER" >>"$LOG"
+"$BIN" -n "$SN" ${SR_CARD:+-c "$SR_CARD"} -a /dev/stdout "$SERVER" 2>>"$LOG" |
     paplay --raw --format=s16le --rate=48000 --channels=1 2>>"$LOG"
