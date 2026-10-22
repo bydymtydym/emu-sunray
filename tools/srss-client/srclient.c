@@ -610,8 +610,10 @@ int main(int argc, char **argv)
                 key(&e.xkey, 0); break;
             case MotionNotify: mx = e.xmotion.x; my = e.xmotion.y; send_mouse(); break;
             case ButtonPress: case ButtonRelease: {
+                /* c2 button bits: 1, 2, 4 — buttons 1-3; 8, 0x10 — 4, 5 (wheel up/down) */
                 int bit = e.xbutton.button == 1 ? 1 : e.xbutton.button == 2 ? 2 :
-                          e.xbutton.button == 3 ? 4 : 0;
+                          e.xbutton.button == 3 ? 4 : e.xbutton.button == 4 ? 8 :
+                          e.xbutton.button == 5 ? 0x10 : 0;
                 mx = e.xbutton.x; my = e.xbutton.y;
                 if (bit) { if (e.type == ButtonPress) buttons |= bit; else buttons &= ~bit; }
                 send_mouse(); break; }
