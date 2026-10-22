@@ -31,4 +31,4 @@ fi
 
 echo "=== $(date) srclient -n $SN ${SR_CARD:+-c $SR_CARD }$SERVER" >>"$LOG"
 "$BIN" -n "$SN" ${SR_CARD:+-c "$SR_CARD"} -a /dev/stdout "$SERVER" 2>>"$LOG" |
-    paplay --raw --format=s16le --rate=48000 --channels=2 2>>"$LOG"
+    paplay --raw --format=s16le --rate=48000 --channels=2 --latency-msec=80 2>>"$LOG"
