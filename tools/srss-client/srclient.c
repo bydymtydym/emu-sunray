@@ -28,6 +28,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
+#include <X11/XKBlib.h>
 
 #define FW "4.3_146928-03_2011.10.10.14.05,Boot:MfgPkg_5.01_4.2_2010.03.16.12.44"
 #define HW "SunRayP9"
@@ -41,7 +42,7 @@ static Display *dpy;
 static Window win;
 static GC gc;
 static XImage *img;
-static unsigned char *fbuf;          /* RGB, W*H*3 — model of the DTU screen */
+static unsigned char *fbuf;          /* W*H*3 — model of the DTU screen, bytes as sent: B G R */
 static int dx0, dy0, dx1, dy1;       /* dirty rectangle */
 static int tsock = -1, usock = -1;
 /* one "newt" connection per server port: each Xsun session (a new one after card insert or
@@ -83,6 +84,12 @@ static const unsigned long CAPS[][2] = { {0xa6,0x1e40d5}, {0xa2,0x1cb001}, {0xa5
     {0xa3,0x27d00c}, {0xa4,0x27d003}, {0xaa,0x001001}, {0xb9,0x002040}, {0xd2,0x011fff} };
 
 static void die(const char *m) { perror(m); exit(1); }
+static int xerror(Display *d, XErrorEvent *e)
+{
+    char t[128]; XGetErrorText(d, e->error_code, t, sizeof t);
+    fprintf(stderr, "X error: %s (request %d)\n", t, e->request_code);
+    return 0;
+}
 static unsigned int g16(const unsigned char *p) { return p[0] << 8 | p[1]; }
 static void p16(unsigned char *p, unsigned int v) { p[0] = v >> 8; p[1] = v; }
 static void p32(unsigned char *p, unsigned long v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
@@ -161,6 +168,12 @@ static void pixels(int x, int y, int w, int h, const unsigned char *d)
 static void cursor(int hx, int hy, int w, int h, const unsigned char *d)
 {
     Pixmap src, msk; XColor fg, bg; Cursor cur; int st = rup(w, 8) / 8, i, j;
+    if (w <= 0 || h <= 0) {             /* hidden cursor (e.g. at logout) */
+        static char z[1];
+        src = XCreateBitmapFromData(dpy, win, z, 1, 1); fg.red = fg.green = fg.blue = 0;
+        cur = XCreatePixmapCursor(dpy, src, src, &fg, &fg, 0, 0);
+        XDefineCursor(dpy, win, cur); XFreePixmap(dpy, src); return;
+    }
     char *a = calloc(st * h, 1), *b = calloc(st * h, 1);
     /* Sun bitmaps: MSB first; X bitmaps: LSB first */
     for (j = 0; j < st * h; j++) for (i = 0; i < 8; i++) {
@@ -169,8 +182,8 @@ static void cursor(int hx, int hy, int w, int h, const unsigned char *d)
     }
     src = XCreateBitmapFromData(dpy, win, a, st * 8, h);
     msk = XCreateBitmapFromData(dpy, win, b, st * 8, h);
-    fg.red = d[1] << 8; fg.green = d[2] << 8; fg.blue = d[3] << 8;
-    bg.red = d[5] << 8; bg.green = d[6] << 8; bg.blue = d[7] << 8;
+    fg.red = d[3] << 8; fg.green = d[2] << 8; fg.blue = d[1] << 8;     /* colors: x B G R */
+    bg.red = d[7] << 8; bg.green = d[6] << 8; bg.blue = d[5] << 8;
     cur = XCreatePixmapCursor(dpy, src, msk, &fg, &bg, hx < w ? hx : 0, hy < h ? hy : 0);
     XDefineCursor(dpy, win, cur);
     XFreePixmap(dpy, src); XFreePixmap(dpy, msk); free(a); free(b);
@@ -184,16 +197,16 @@ static void flush_screen(void)
     if (w <= 0 || h <= 0) return;
     {
         int i, j;
-        if (fast32) {   /* 32 bpp, 0x00RRGGBB, LSB first: bytes B G R x */
+        if (fast32) {   /* 32 bpp, 0x00RRGGBB, LSB first: bytes B G R x — as in fbuf */
             for (j = y; j < y + h; j++) {
                 unsigned char *q = (unsigned char *)img->data + j * img->bytes_per_line + x * 4;
                 p = fbuf + (j * W + x) * 3;
-                for (i = 0; i < w; i++, p += 3, q += 4) { q[0] = p[2]; q[1] = p[1]; q[2] = p[0]; }
+                for (i = 0; i < w; i++, p += 3, q += 4) { q[0] = p[0]; q[1] = p[1]; q[2] = p[2]; }
             }
         } else
             for (j = y; j < y + h; j++) for (i = x; i < x + w; i++) {
                 p = fbuf + (j * W + i) * 3;
-                XPutPixel(img, i, j, (unsigned long)p[0] << 16 | p[1] << 8 | p[2]);
+                XPutPixel(img, i, j, (unsigned long)p[2] << 16 | p[1] << 8 | p[0]);
             }
     }
     XPutImage(dpy, win, gc, img, x, y, x, y, w, h);
@@ -396,7 +409,8 @@ static int modbit(KeySym k)
 }
 static void key(XKeyEvent *e, int down)
 {
-    KeySym k = XLookupKeysym(e, 0); int m = modbit(k), c, i;
+    /* first (Latin) group: the key, not the local layout — layouts are switched in the session */
+    KeySym k = XkbKeycodeToKeysym(dpy, e->keycode, 0, 0); int m = modbit(k), c, i;
     if (m) { if (down) shiftmask |= m; else shiftmask &= ~m; send_kbd(); return; }
     if (!(c = hidcode(k))) return;
     for (i = 0; i < nkeys && keys[i] != c; i++) ;
@@ -433,6 +447,7 @@ int main(int argc, char **argv)
 
     /* X window */
     if (!(dpy = XOpenDisplay(0))) { fprintf(stderr, "cannot open display\n"); return 1; }
+    XSetErrorHandler(xerror);
     vis = DefaultVisual(dpy, DefaultScreen(dpy)); depth = DefaultDepth(dpy, DefaultScreen(dpy));
     if (depth < 24) { fprintf(stderr, "need a 24-bit display\n"); return 1; }
     wa.background_pixel = BlackPixel(dpy, DefaultScreen(dpy));

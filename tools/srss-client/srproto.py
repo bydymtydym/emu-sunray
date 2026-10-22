@@ -54,7 +54,9 @@ class Frame:
 
     def ppm(self, path):
         with open(path, "wb") as f:
-            f.write(b"P6 %d %d 255\n" % (self.w, self.h)); f.write(self.fb)
+            f.write(b"P6 %d %d 255\n" % (self.w, self.h))
+            fb = bytearray(self.fb); fb[0::3], fb[2::3] = self.fb[2::3], self.fb[0::3]   # wire order B G R
+            f.write(fb)
 
 def rgb(c):  # 4 bytes: [flags] R G B
     return bytes(c[1:4])
