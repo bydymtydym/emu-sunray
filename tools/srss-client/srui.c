@@ -207,22 +207,30 @@ static void card_set(const char *tok)
     if (!(dot = strchr(t, '.'))) return;
     *dot = 0; snprintf(CARD, sizeof CARD, "%s", t); snprintf(CARDID, sizeof CARDID, "%s", dot + 1);
 }
+/* insert the card TOK: at once, or (another card in) after the current one is out */
+static void card_put(const char *tok)
+{
+    if (card_in && !mock) {
+        card(0);
+        snprintf(card_swap_tok, sizeof card_swap_tok, "%s", tok); card_swap_t = now() + 2;
+        return;
+    }
+    if (card_in) card(0);
+    card_set(tok); card(1);
+}
 static void card_insert(int i)
 {
     if (i < 0 || i >= ncd || i == card_cur()) return;
-    if (card_in) card(0);
-    card_rdr = -1; card_set(cds[i].tok);
-    card(1);
+    card_rdr = -1; card_put(cds[i].tok);
     ui_msg(TR("Card inserted: %s", "Карта вставлена: %s"), card_label(i));
 }
 static void card_from_reader(int r)
 {
     char tok[200];
     if (r < 0 || r >= nrd || !rds[r].present) return;
-    if (card_in) card(0);
     card_rdr = r;
     snprintf(tok, sizeof tok, "%s.%s", rds[r].type[0] ? rds[r].type : "Asyncunknown", rds[r].id[0] ? rds[r].id : "0");
-    card_set(tok); card(1);
+    card_put(tok);
     ui_msg(TR("The card of %s: in the session", "Карта из ридера %s — в сеансе"), rds[r].name);
 }
 static void card_add(const char *tok, const char *name)

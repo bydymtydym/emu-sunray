@@ -605,6 +605,10 @@ static void card(int insert)
     title(); ui_card_changed();
 }
 static void on_signal(int sig) { card_req = sig == SIGUSR1 ? 1 : 2; signal(sig, on_signal); }
+/* another card while one is in: out now, the new one in 2 s later (as a person does; at once the
+   server dropped TCP 7009 while it read the new card, 2026-10-23) */
+static double card_swap_t;
+static char card_swap_tok[120];
 static void pq_add(int mods, int hid)
 {
     if (pqn + 2 > pqcap) { pqcap = pqcap ? pqcap * 2 : 1024; pq = realloc(pq, pqcap * sizeof *pq); }
@@ -752,14 +756,19 @@ static void mock_screen(void)
     if (f) fclose(f);
     dirty(0, 0, W, H); flush_screen();
 }
-/* TCP 7009: (re)connect as a DTU after power on — the server gives the session again */
+/* TCP 7009: (re)connect as a DTU after power on — the server gives the session again. A failed
+   connection is tried again every 3 s (reconnect_t), as a DTU does */
+static double reconnect_t;
 static void connect_7009(void)
 {
     char line[1024];
     if (tsock >= 0) close(tsock);
-    tn = 0; tokseq = 1;
+    tn = 0; tokseq = 1; reconnect_t = 0;
     if ((tsock = socket(AF_INET, SOCK_STREAM, 0)) < 0) die("socket");
-    if (connect(tsock, (struct sockaddr *)&srv, sizeof srv) < 0) die("connect 7009");
+    if (connect(tsock, (struct sockaddr *)&srv, sizeof srv) < 0) {
+        fprintf(stderr, "connect %s:7009: %s, again in 3 s\n", inet_ntoa(srv.sin_addr), strerror(errno));
+        close(tsock); tsock = -1; reconnect_t = now() + 3; return;
+    }
     sprintf(line, "infoReq MTU=1500 _=1 %sbarrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
             "id=%s initState=1 pn=%d startRes=%dx%d:%dx%d state=disconnected tokenSeq=1 type=%s "
             "fw=%s hw=%s namespace=IEEE802 sn=%s\n", card_in && card_emul ? PAYFLEX_ATR " " : "",
@@ -906,7 +915,10 @@ static void dcmd(char *l)
     else if (!strcmp(c, "card") && !strncmp(a1, "in", 2)) {
         char tok[200] = "", *dot; sscanf(rest, "%*s %199s", tok);
         if (!(dot = strchr(tok, '.'))) { dreply("err card in TYPE.ID"); return; }
-        if (card_in) card(0);
+        if (card_in) {                         /* another card: out now, in 2 s later */
+            card(0); snprintf(card_swap_tok, sizeof card_swap_tok, "%s", tok); card_swap_t = now() + 2;
+            dreply("ok swap"); return;
+        }
         *dot = 0; snprintf(CARD, sizeof CARD, "%s", tok); snprintf(CARDID, sizeof CARDID, "%s", dot + 1);
         card(1); dreply("ok");
     }
@@ -1044,7 +1056,12 @@ int main(int argc, char **argv)
         if (r > 0) dbg_io(&rf);
         if (r > 0 && tsock >= 0 && FD_ISSET(tsock, &rf)) {
             int n = read(tsock, tbuf + tn, sizeof tbuf - 1 - tn); char *nl;
-            if (n <= 0) { fprintf(stderr, "server closed the connection\n"); return 1; }
+            if (n <= 0) {                          /* as a DTU: connect again */
+                fprintf(stderr, "server closed the connection: reconnect in 2 s\n");
+                close(tsock); tsock = -1; memset(conns, 0, sizeof conns); cc = act = 0;
+                reconnect_t = now() + 2;
+                continue;
+            }
             tn += n; tbuf[tn] = 0;
             while ((nl = memchr(tbuf, '\n', tn))) {
                 char *s = tbuf; int l = nl - tbuf;
@@ -1165,6 +1182,15 @@ int main(int argc, char **argv)
             }
         }
         if (card_req) { card(card_req == 1); card_req = 0; }
+        if (card_swap_t > 0 && now() >= card_swap_t) {
+            char *dot = strchr(card_swap_tok, '.');
+            card_swap_t = 0;
+            if (dot && !card_in) {
+                *dot = 0; snprintf(CARD, sizeof CARD, "%s", card_swap_tok); snprintf(CARDID, sizeof CARDID, "%s", dot + 1);
+                card(1);
+            }
+        }
+        if (reconnect_t > 0 && now() >= reconnect_t && !mock) connect_7009();
         t = now();
         /* a held key: repeat the keyboard state every 0.5 s, as a DTU does (dtu-s6.pcap) — without
            it Xsun does not autorepeat */
