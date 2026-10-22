@@ -177,12 +177,13 @@ static void cards_save(void)
 }
 static void cards_load(void)
 {
-    FILE *f; char l[400], t[300];
+    FILE *f; char l[400], t[300]; int first = 0;
     const char *h = getenv("HOME");
     if (mock) return;
     snprintf(cards_file, sizeof cards_file, "%s/.config/srclient/cards.tsv", h ? h : ".");
     ncd = 0;
-    if ((f = fopen(cards_file, "r"))) {
+    if (!(f = fopen(cards_file, "r"))) first = 1;
+    else {
         while (fgets(l, sizeof l, f) && ncd < 64) {
             char *tab, *e = l + strcspn(l, "\r\n");
             *e = 0;
@@ -195,7 +196,8 @@ static void cards_load(void)
         }
         fclose(f);
     }
-    if (*CARD && card_rdr < 0) {            /* the card of -c/-C: in the list */
+    if (first && *CARD && card_rdr < 0) {   /* no list yet: it starts with the card of -c/-C (later the
+                                               list is the user's: a deleted card does not come back) */
         int i;
         snprintf(t, sizeof t, "%s.%s", CARD, CARDID);
         for (i = 0; i < ncd && strcmp(cds[i].tok, t); i++) ;

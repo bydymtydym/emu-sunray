@@ -3,9 +3,9 @@
 # terminal server (terminal network on bridge term_test). Builds the client if the source is
 # newer. Sound goes to paplay. Log: $XDG_RUNTIME_DIR/srclient.log.
 #   SR_SERVER — server (default 192.168.0.1), SR_SN — terminal "MAC" (default 080020fe00a0),
-#   SR_CARD — smart card TYPE.ID (default MicroPayflex.0000beef00000002 — virtual card of user2 on
-#   the test server), not inserted: Ctrl+Alt+Shift+C in the window inserts/removes it;
-#   SR_CARD_IN=1 — inserted at start. The card is emulated (ATR + APDU: the server reads its ID as
+#   SR_CARD — smart card TYPE.ID (default none: cards are chosen in the window, menu Cards, the
+#   list is ~/.config/srclient/cards.tsv), not inserted: Ctrl+Alt+Shift+C in the window
+#   inserts/removes it (also the last card chosen in the menu); SR_CARD_IN=1 — inserted at start. The card is emulated (ATR + APDU: the server reads its ID as
 #   from a real one); SR_CARD_EMUL=0 — the token is stated to the server directly.
 #   The window runs srusb (USB drives of the host -> the session; usbfs access: udev rule
 #   70-srusb.rules, no root); SR_USB=0 — off. Debug channel: srctl.py ($XDG_RUNTIME_DIR/srclient.ctl)
@@ -40,10 +40,10 @@ Run: sudo ip addr add 192.168.14.250/20 dev term_test"
     exit 1
 fi
 
-CARD=${SR_CARD:-MicroPayflex.0000beef00000002}
-[ "$SR_CARD_IN" = 1 ] && CO=-c || CO=-C
+CO=
+if [ -n "$SR_CARD" ]; then [ "$SR_CARD_IN" = 1 ] && CO="-c $SR_CARD" || CO="-C $SR_CARD"; fi
 EMUL=-e
 [ "$SR_CARD_EMUL" = 0 ] && EMUL=
-echo "=== $(date) srclient -n $SN $CO $CARD $EMUL $SERVER" >>"$LOG"
-"$BIN" -n "$SN" $CO "$CARD" $EMUL -D "${XDG_RUNTIME_DIR:-/tmp}/srclient.ctl" -a /dev/stdout "$SERVER" 2>>"$LOG" |
+echo "=== $(date) srclient -n $SN $CO $EMUL $SERVER" >>"$LOG"
+"$BIN" -n "$SN" $CO $EMUL -D "${XDG_RUNTIME_DIR:-/tmp}/srclient.ctl" -a /dev/stdout "$SERVER" 2>>"$LOG" |
     paplay --raw --format=s16le --rate=48000 --channels=2 --latency-msec=80 2>>"$LOG"
