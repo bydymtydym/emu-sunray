@@ -29,7 +29,7 @@ static XftDraw *tdraw;
 static XftColor c_text, c_dim, c_hl, c_msg, c_white;
 static GC ugc;
 static unsigned long px_bar, px_line, px_hlbg, px_menu, px_blue, px_green, px_grey, px_gold,
-    px_white, px_dark, px_tip, px_red;
+    px_white, px_dark, px_tip, px_red, px_goldd;
 static Atom a_state, a_fs, a_del, a_proto;
 static double msg_t; static char msg[400];  /* the status bar message, shown for 10 s */
 static int fs_res = 1;                      /* full screen: the resolution of the screen */
@@ -62,7 +62,7 @@ static const char *CTYPES[] = { "MicroPayflex" };
 enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_RES, M_DEL, M_SRV, M_DRIVES, M_NEWTYPE };
 enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_CARD, A_CARD_OUT,
        A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_FS_RES, A_SRV, A_SRV_OTHER,
-       A_RDR, A_RDR_COPY };
+       A_RDR, A_RDR_COPY, A_GET };
 #define F_SEP 1
 #define F_DIS 2
 #define F_CHK 4                             /* check box */
@@ -446,7 +446,7 @@ static void ui_mock(void)
     ncd = 3;
     strcpy(rds[0].name, "Gemalto PC Twin Reader"); rds[0].present = 1;
     strcpy(rds[0].atr, "3b6900002494010301000100a9"); strcpy(rds[0].type, "MicroPayflex"); strcpy(rds[0].id, "000031db0000010a");
-    strcpy(rds[1].name, "ACS ACR38U"); rds[1].present = 0;
+    strcpy(rds[1].name, "HID Global OMNIKEY 3x21"); rds[1].present = 0;
     nrd = 2;
     card_set(cds[0].tok); card_in = 1;
 }
@@ -513,8 +513,8 @@ static int menu_build(int m, int arg, struct mi *it)
         n = servers_items(it, n);
         break;
     case M_KBD:
-        n = add(it, n, A_PASTE, 0, 0, "Ctrl+Alt+Shift+V", "%s", TR("Type the clipboard into the session", "Набрать буфер обмена в сеансе"));
-        n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("From the session: the command srcopy there", "Из сеанса: команда srcopy в сеансе"));
+        n = add(it, n, A_PASTE, 0, 0, "Ctrl+Alt+Shift+V", "%s", TR("Pass the clipboard to the session", "Передать содержимое буфера в сеанс"));
+        n = add(it, n, A_GET, 0, 0, TR("srcopy in the session", "srcopy в сеансе"), "%s", TR("Get the clipboard of the session…", "Получить содержимое буфера из сеанса…"));
         n = SEP(n);
         n = add(it, n, A_LSYNC, 0, F_CHK | (lsync ? F_ON : 0), 0, "%s", TR("Session layout follows this computer", "Раскладка сеанса следует за этим компьютером"));
         n = add(it, n, A_LFLIP, 0, lsync ? 0 : F_DIS, "Ctrl+Alt+Shift+K", "%s", TR("The session layout is the other one (fix)", "Раскладка сеанса — другая (поправить)"));
@@ -577,10 +577,17 @@ static void icon_flash(Drawable d, int x, int y, unsigned long c)    /* 22 x 12 
     XSetForeground(dpy, ugc, px_white); XFillRectangle(dpy, d, ugc, x + 17, y + 5, 2, 1);
     XFillRectangle(dpy, d, ugc, x + 17, y + 7, 2, 1);
 }
-static void icon_card(Drawable d, int x, int y, unsigned long c)     /* 20 x 13 */
+/* a card: white with gold contacts, the border grey (no card: dashed, light) or c (blue: physical) */
+static void icon_card(Drawable d, int x, int y, unsigned long c, int in)   /* 20 x 13 */
 {
-    XSetForeground(dpy, ugc, c); XFillRectangle(dpy, d, ugc, x, y, 20, 13);
-    XSetForeground(dpy, ugc, px_gold); XFillRectangle(dpy, d, ugc, x + 3, y + 4, 6, 5);
+    XSetForeground(dpy, ugc, in ? px_white : px_bar); XFillRectangle(dpy, d, ugc, x, y, 20, 13);
+    XSetForeground(dpy, ugc, c);
+    if (!in) XSetLineAttributes(dpy, ugc, 1, LineOnOffDash, CapButt, JoinMiter);
+    XDrawRectangle(dpy, d, ugc, x, y, 19, 12);
+    XSetLineAttributes(dpy, ugc, 0, LineSolid, CapButt, JoinMiter);
+    XSetForeground(dpy, ugc, in ? px_gold : px_line); XFillRectangle(dpy, d, ugc, x + 3, y + 4, 6, 5);
+    XSetForeground(dpy, ugc, in ? px_goldd : px_bar);                     /* contact lines */
+    XDrawLine(dpy, d, ugc, x + 3, y + 6, x + 8, y + 6); XDrawLine(dpy, d, ugc, x + 6, y + 4, x + 6, y + 8);
 }
 static void icon_server(Drawable d, int x, int y, unsigned long led) /* 12 x 15 */
 {
@@ -590,26 +597,13 @@ static void icon_server(Drawable d, int x, int y, unsigned long led) /* 12 x 15 
     for (i = 0; i < 3; i++) XFillRectangle(dpy, d, ugc, x + 2, y + 2 + i * 4, 8, 2);
     XSetForeground(dpy, ugc, led); XFillRectangle(dpy, d, ugc, x + 8, y + 12, 2, 2);
 }
-/* the window icon (_NET_WM_ICON): a DTU — a dark box with a card slot and a blue LED */
+/* the window icon (_NET_WM_ICON): the one of the desktop launcher (sricon.h, mkicon.py) */
+#include "sricon.h"
 static void wm_icon(void)
 {
-    static const int sizes[2] = { 32, 16 };
-    unsigned long *d; int n = 0, k, x, y, len = 2 + 32 * 32 + 2 + 16 * 16;
-    d = malloc(len * sizeof *d);
-    for (k = 0; k < 2; k++) {
-        int s = sizes[k];
-        d[n++] = s; d[n++] = s;
-        for (y = 0; y < s; y++) for (x = 0; x < s; x++) {
-            double fx = (x + 0.5) / s, fy = (y + 0.5) / s; unsigned long c = 0;
-            if (fx > 0.12 && fx < 0.88 && fy > 0.06 && fy < 0.94) {
-                c = 0xff2b2e33UL;                                         /* body */
-                if (fx > 0.16 && fx < 0.84 && fy > 0.10 && fy < 0.26) c = 0xff3d434cUL;   /* top */
-                if (fy > 0.52 && fy < 0.58 && fx > 0.24 && fx < 0.76) c = 0xff0c0d0fUL;   /* card slot */
-                if (fy > 0.74 && fy < 0.84 && fx > 0.64 && fx < 0.76) c = 0xff3a8ef0UL;   /* LED */
-            }
-            d[n++] = c;
-        }
-    }
+    int i, n = sizeof sricon / sizeof sricon[0];
+    unsigned long *d = malloc(n * sizeof *d);   /* format 32: longs */
+    for (i = 0; i < n; i++) d[i] = sricon[i];
     XChangeProperty(dpy, top, XInternAtom(dpy, "_NET_WM_ICON", False), XA_CARDINAL, 32, PropModeReplace,
                     (unsigned char *)d, n);
     free(d);
@@ -679,7 +673,7 @@ static void ui_status_redraw(void)
              c >= 0 && cds[c].name[0] ? cds[c].name : CARDID;
         w = 6 + 20 + 6 + textw(cs) + 6;
         sb_item_bg(r - w, r, H_CARD);
-        icon_card(top, r - w + 6, y + (SH - 13) / 2, !card_in ? px_grey : card_rdr >= 0 ? px_blue : px_green);
+        icon_card(top, r - w + 6, y + (SH - 13) / 2, !card_in ? px_grey : card_rdr >= 0 ? px_blue : px_grey, card_in);
         text(tdraw, card_in ? &c_text : &c_dim, r - w + 6 + 26, ty, cs);
         sb_hit(r - w, r, H_CARD);
         r -= w + 6;
@@ -1037,6 +1031,13 @@ static void do_action(int a, int arg)
                  TR("Address or name (TCP 7009):", "Адрес или имя (TCP 7009):"), 0);
         break;
     case A_PASTE: paste_req = 1; break;
+    case A_GET:                              /* the session sends it itself: srcopy draws it as pixels */
+        dlg_open(D_INFO, 0, TR("The clipboard of the session comes here by itself, when in the session:",
+                               "Буфер сеанса приходит сюда сам, когда в сеансе выполнить:"),
+                 TR("  srcopy — the selection,  srcopy -c — the clipboard,  command | srcopy",
+                    "  srcopy — выделенное,  srcopy -c — буфер обмена,  команда | srcopy"),
+                 TR("Then paste it here as usual (Ctrl+V, the middle button).", "Затем вставляйте здесь как обычно (Ctrl+V, средняя кнопка)."));
+        break;
     case A_LSYNC: lsync = !lsync; if (lsync) sync_layout(); break;
     case A_LFLIP: sgroup = !sgroup; sync_layout(); break;
     case A_USB: if (arg < nud) usb_cmd("%s %s", uds[arg].passed ? "release" : "pass", uds[arg].sys); break;
@@ -1122,7 +1123,7 @@ static void ui_init(int argc, char **argv)
     MH = fh + 10; SH = fh + 10; IH = fh + 9;
     px_bar = pix(0xeeeeec); px_line = pix(0xb8b8b4); px_hlbg = pix(0x3874d8); px_menu = pix(0xfafaf8);
     px_blue = pix(0x2f6fd0); px_green = pix(0x3a9a40); px_grey = pix(0x8c8c88); px_gold = pix(0xd8b040);
-    px_white = pix(0xffffff); px_dark = pix(0x3c4048); px_tip = pix(0xfffff0); px_red = pix(0xc83c32);
+    px_white = pix(0xffffff); px_dark = pix(0x3c4048); px_tip = pix(0xfffff0); px_red = pix(0xc83c32); px_goldd = pix(0xa88420);
     xcol(&c_text, 0x202020); xcol(&c_dim, 0x707070); xcol(&c_hl, 0xffffff); xcol(&c_msg, 0x1d5fb0); xcol(&c_white, 0xffffff);
     a_state = XInternAtom(dpy, "_NET_WM_STATE", False); a_fs = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
     a_del = XInternAtom(dpy, "WM_DELETE_WINDOW", False); a_proto = XInternAtom(dpy, "WM_PROTOCOLS", False);
