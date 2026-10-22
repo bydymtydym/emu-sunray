@@ -4,8 +4,9 @@
  *   Linux:      cc -O2 -o srclient srclient.c -lX11
  *   Solaris 10: cc -O -o srclient srclient.c -I/usr/openwin/include -L/usr/openwin/lib \
  *               -R/usr/openwin/lib -lX11 -lsocket -lnsl
- * Usage: srclient [-g WxH] [-n SN] [-c CARDTYPE.ID] [-a AUDIOFILE] [-k LAYOUT] SERVER
- *   -c: emulated smart card token; -a: write sound (b1, 48 kHz stereo, signed 16 bit, host byte order;
+ * Usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID] [-a AUDIOFILE] [-k LAYOUT] SERVER
+ *   -c: emulated smart card, inserted at start; -C: the same card, not inserted. Insert/remove while
+ *   running: Ctrl+Alt+Shift+C (toggle), SIGUSR1 (insert), SIGUSR2 (remove); -a: write sound (b1, 48 kHz stereo, signed 16 bit, host byte order;
  *   /dev/audio on Solaris is set up with AUDIO_SETINFO)
  */
 #include <stdio.h>
@@ -35,8 +36,11 @@
 
 static int W = 1024, H = 768;
 static char SN[32] = "080020fe0002";
-static char CARD[128] = "pseudo";     /* token type; -c TYPE.ID — emulated smart card */
+static char CARD[128];                /* emulated smart card (-c/-C TYPE.ID): type, id */
 static char CARDID[128];
+static int card_in;                   /* card inserted (token CARD.CARDID, else pseudo.SN) */
+static int tokseq = 1;                /* tokenSeq: +1 on every insert */
+static volatile sig_atomic_t card_req; /* from signals: 1 insert, 2 remove */
 static int kbdlayout = 33;           /* -k: keyboard layout, HID country code (33 US, 23 Russia) */
 static Display *dpy;
 static Window win;
@@ -467,11 +471,40 @@ static int modbit(KeySym k)
     }
     return 0;
 }
+static void title(void)
+{
+    char t[300];
+    if (!*CARD) strcpy(t, "Sun Ray");
+    else sprintf(t, "Sun Ray - card %s.%s %s (Ctrl+Alt+Shift+C)", CARD, CARDID, card_in ? "IN" : "out");
+    XStoreName(dpy, win, t);
+}
+/* token events on TCP 7009, as a DTU does (dtu-s1.pcap): remove the current token, insert the new */
+static void card(int insert)
+{
+    char l[1024];
+    if (!*CARD || insert == card_in) return;
+    sprintf(l, "infoReq _=1 event=remove fw=%s hw=%s id=%s namespace=IEEE802 pn=%d sn=%s "
+            "state=connected type=%s\n", FW, HW, card_in ? CARDID : SN, pn, SN, card_in ? CARD : "pseudo");
+    tsend(l);
+    card_in = insert; tokseq++;
+    sprintf(l, "infoReq MTU=1500 _=1 barrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
+            "fw=%s hw=%s id=%s initState=0 namespace=IEEE802 pn=%d sn=%s startRes=%dx%d:%dx%d "
+            "state=connected tokenSeq=%d type=%s\n", FW, HW, card_in ? CARDID : SN, pn, SN, W, H, W, H,
+            tokseq, card_in ? CARD : "pseudo");
+    tsend(l);
+    fprintf(stderr, "card %s\n", card_in ? "inserted" : "removed");
+    title();
+}
+static void on_signal(int sig) { card_req = sig == SIGUSR1 ? 1 : 2; signal(sig, on_signal); }
 static void key(XKeyEvent *e, int down)
 {
     /* first (Latin) group: the key, not the local layout — layouts are switched in the session */
     KeySym k = XkbKeycodeToKeysym(dpy, e->keycode, 0, 0); int m = modbit(k), c, i;
     if (m) { if (down) shiftmask |= m; else shiftmask &= ~m; send_kbd(); return; }
+    if (k == XK_c && (shiftmask & 0x01) && (shiftmask & 0x44) && (shiftmask & 0x22)) {
+        if (down) card(!card_in);         /* Ctrl+Alt+Shift+C: card in/out, not sent */
+        return;
+    }
     if (!(c = hidcode(k))) return;
     for (i = 0; i < nkeys && keys[i] != c; i++) ;
     if (down && i == nkeys && nkeys < 6) keys[nkeys++] = c;
@@ -486,12 +519,13 @@ int main(int argc, char **argv)
     double last_cb = 0, last_ka = 0;
     XSetWindowAttributes wa; Visual *vis; int depth;
 
-    while ((c = getopt(argc, argv, "g:n:c:a:k:")) != -1) {
+    while ((c = getopt(argc, argv, "g:n:c:C:a:k:")) != -1) {
         if (c == 'g') sscanf(optarg, "%dx%d", &W, &H);
         else if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
-        else if (c == 'c' && strchr(optarg, '.')) {
+        else if ((c == 'c' || c == 'C') && strchr(optarg, '.')) {
             strncpy(CARD, optarg, sizeof CARD - 1); *strchr(CARD, '.') = 0;
             strncpy(CARDID, strchr(optarg, '.') + 1, sizeof CARDID - 1);
+            card_in = c == 'c';
         }
         else if (c == 'k') kbdlayout = atoi(optarg) & 0xff;
         else if (c == 'a') {
@@ -504,13 +538,13 @@ int main(int argc, char **argv)
         }
         else optind = argc;
     }
-    if (!*CARDID) strcpy(CARDID, SN);
     if (optind >= argc) {
-        fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c CARDTYPE.ID] [-a AUDIOFILE] [-k LAYOUT] SERVER\n");
+        fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID] [-a AUDIOFILE] [-k LAYOUT] SERVER\n");
         return 2;
     }
     gettimeofday(&t0, 0);
     signal(SIGPIPE, SIG_IGN);              /* -a pipe closed: keep running without sound */
+    signal(SIGUSR1, on_signal); signal(SIGUSR2, on_signal);
 
     /* X window */
     if (!(dpy = XOpenDisplay(0))) { fprintf(stderr, "cannot open display\n"); return 1; }
@@ -522,7 +556,7 @@ int main(int argc, char **argv)
                     ButtonReleaseMask | PointerMotionMask | FocusChangeMask;
     win = XCreateWindow(dpy, DefaultRootWindow(dpy), 0, 0, W, H, 0, depth, InputOutput, vis,
                         CWBackPixel | CWEventMask, &wa);
-    XStoreName(dpy, win, "Sun Ray");
+    title();
     gc = XCreateGC(dpy, win, 0, 0);
     fbuf = calloc(W * H, 3);
     img = XCreateImage(dpy, vis, depth, ZPixmap, 0, calloc(W * H, 4), W, H, 32, 0);
@@ -546,7 +580,8 @@ int main(int argc, char **argv)
     if (connect(tsock, (struct sockaddr *)&a, sizeof a) < 0) die("connect 7009");
     sprintf(line, "infoReq MTU=1500 _=1 barrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
             "id=%s initState=1 pn=%d startRes=%dx%d:%dx%d state=disconnected tokenSeq=1 type=%s "
-            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", CARDID, pn, W, H, W, H, CARD, FW, HW, SN);
+            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", card_in ? CARDID : SN, pn, W, H, W, H,
+            card_in ? CARD : "pseudo", FW, HW, SN);
     tsend(line);
 
     for (;;) {
@@ -565,8 +600,21 @@ int main(int argc, char **argv)
                 *nl = 0; while (l > 0 && !*s) { s++; l--; }
                 if (*s) fprintf(stderr, "S> %s\n", s);
                 if (!strncmp(s, "connInf", 7)) {
-                    sprintf(line, "connRsp _=1 access=allowed pn=%d state=connected tokenSeq=1 "
-                            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", pn, FW, HW, SN);
+                    char *q = strstr(s, " tokenSeq=");
+                    sprintf(line, "connRsp _=1 access=allowed pn=%d state=connected tokenSeq=%d "
+                            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", pn, q ? atoi(q + 10) : tokseq,
+                            FW, HW, SN);
+                    tsend(line);
+                } else if (!strncmp(s, "discInf", 7)) {
+                    sprintf(line, "discRsp _=1 fw=%s hw=%s namespace=IEEE802 pn=%d sn=%s "
+                            "state=disconnected\n", FW, HW, pn, SN);
+                    tsend(line);
+                } else if (!strncmp(s, "controlSmartCard", 16)) {
+                    /* the server reads an unknown card with APDUs; we have none: "not found" */
+                    char tag[64] = "0", *q = strstr(s, " tag=");
+                    if (q) sscanf(q + 5, "%63s", tag);
+                    sprintf(line, "infoSmartCard _=1 apdu_result=1 fw=%s hw=%s namespace=IEEE802 pn=%d "
+                            "proc_byte=00 rec_len=0000 sn=%s status=6a82 tag=%s\n", FW, HW, pn, SN, tag);
                     tsend(line);
                 }
                 tn -= nl + 1 - tbuf; memmove(tbuf, nl + 1, tn);
@@ -622,6 +670,7 @@ int main(int argc, char **argv)
             case FocusOut: if (nkeys || shiftmask) { nkeys = 0; shiftmask = 0; send_kbd(); } break;
             }
         }
+        if (card_req) { card(card_req == 1); card_req = 0; }
         t = now();
         if (alen && t - alast > 0.1) { audio_out(); alen = 0; aseqn = 0xffffffff; }   /* end of sound */
         if (act && t - last_cb > 0.5) {

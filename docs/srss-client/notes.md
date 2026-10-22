@@ -209,6 +209,21 @@ srclient пишет всегда стерео (моно — в оба канал
   Теперь пустой курсор и обработчик ошибок X; после выхода сервер сам подключает новый Xsun (окно
   входа в том же окне).
 
+## Смарт-карта (2026-10-22, запись `dtu-s1.pcap`, `Terminal.java`, `SmartCardID.java`)
+Вставка на работающем DTU (TCP 7009): `infoReq _=1 event=remove type=pseudo id=<sn> pn state=connected`,
+затем `infoReq … event=insert type=Asyncunknown id=0x0000000000000000 atr=<ATR> atr.hs atr.hist_len
+initState=0 tokenSeq=2 realIP …`; по 7011 — `device … bus=sc sc.props=sc.status:in_sc.atr:…`. Сервер:
+`discInf access=denied` ×2 (DTU: `discRsp state=disconnected`), затем сам читает карту — `controlSmartCard
+tag=… head=<CLA INS P1 P2> command=apduInf [rlen] [tdata]` -> `infoSmartCard apdu_result=1 status=<SW>
+[rec_data rec_len] tag=…` (Payflex: SELECT AID -> 6a82, SELECT 0002 -> 9000, READ RECORD 8 байт ->
+номер карты), и `connInf token=MicroPayflex.000031db0000010a tokenSeq=2` -> `connRsp` (новый pn).
+Если DTU сразу называет тип и номер (`type=MicroPayflex id=…`), сервер принимает их без APDU — так
+делает srclient: `-c ТИП.ID` (вставлена с начала), `-C ТИП.ID` (не вставлена), в окне
+**Ctrl+Alt+Shift+C** — вставить/вынуть, SIGUSR1/SIGUSR2 — вставить/вынуть; извлечение — `event=remove
+type=<карта>`, затем `insert type=pseudo` (tokenSeq +1). На `controlSmartCard` srclient отвечает 6a82.
+Проверено на тестовом сервере: вставка — новый сеанс (окно входа), извлечение — прежний сеанс терминала.
+Извлечения карты в записях DTU нет (карта всегда оставалась вставленной).
+
 ## Требования к настройкам (пользователь, 2026-10-22)
 - У аппаратного DTU есть особые сочетания клавиш, открывающие окна настройки самого терминала (IP
   адрес, адрес сервера и прочее). По документации Sun Ray (на нашем DTU не проверено): Stop+M (на
