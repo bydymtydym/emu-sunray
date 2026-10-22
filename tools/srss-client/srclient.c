@@ -224,7 +224,9 @@ static void usend(const unsigned char *payload, int n, int newround)
     unsigned char b[2048];
     if (!cc) return;
     cc->seq++; if (newround) cc->rnd++;
-    p16(b, cc->seq); p16(b + 2, 0); p16(b + 4, cc->rnd); p16(b + 6, 0x07d0); p16(b + 8, 0x0100);
+    /* [8] bandwidth grant (x 8 KB/s): Xsun reads it with ntohs, libutmedia (mproxy video, utaudio)
+       raw on x86 — 0x0100 gave libutmedia 8 KB/s and mproxy broke; 0x0404 reads the same both ways */
+    p16(b, cc->seq); p16(b + 2, 0); p16(b + 4, cc->rnd); p16(b + 6, 0x07d0); p16(b + 8, 0x0404);
     p16(b + 10, 0x00ff); p16(b + 12, cc->ack); p16(b + 14, 0x0900);   /* 0x0908 = LZ wanted */
     if (!payload) { b[16] = b[17] = 0; n = 2; } else memcpy(b + 16, payload, n);
     sendto(usock, (char *)b, 16 + n, 0, (struct sockaddr *)&cc->a, sizeof cc->a);

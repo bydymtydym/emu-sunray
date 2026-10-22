@@ -112,7 +112,7 @@ def parse(buf, frame, log=None):
     return i, pad, None
 
 # ---- DTU -> server ----
-def header(seq, rnd, ack, bw=0x0100):
+def header(seq, rnd, ack, bw=0x0404):   # bw: same value in both byte orders (see srclient.c)
     return struct.pack(">8H", seq & 0xffff, 0, rnd & 0xffff, 0x07d0, bw, 0x00ff, ack & 0xffff, 0x0900)
 
 # USB HID keyboard usage codes for a text: list of (shift, code)

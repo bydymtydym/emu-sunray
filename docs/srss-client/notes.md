@@ -129,9 +129,16 @@ ad/bf — сжатые изображения (`newtOutputLC`). Порядок �
 bb, ba, затем ad/bf. Проверка — `replay_server.py` на потоке Xsun 40018 из `dtu-s5.pcap` (там DTU
 объявил всё): клиент должен воспроизвести экран.
 
-**Видео a7** (libutmedia `nv_send_frame`, `nv_compress`, `qtables_init`; шлёт сам mplayer:
-обёртка mplayer = `mplayer.bin -vo x11:tsrt` с `LD_LIBRARY_PATH=/opt/SUNWut/lib` — своё
-соединение с DTU, как utaudio; перед каждой a7 — `ac`). x,y,w,h — куда (с масштабированием); данные:
+**Видео a7** (libutmedia `nv_send_frame`, `nv_compress`, `qtables_init`). Путь: `mplayer.bin -vo
+x11:tsrt` (обёртка mplayer) шлёт кадры YUV по TCP на `имя_хоста:6100+дисплей`
+(`PORT_SHIFT`; функция `config`) — там **`mproxy.bin`** (запускается на сеанс
+`utaction` из Xsession), он через `ut_sessionTarget` узнаёт адрес DTU и шлёт
+a7 своим соединением (перед каждой a7 — `ac`). mproxy читает TCP без разбора на сообщения (каждый
+`recv` — целое сообщение `длина u32 + данные`): короткое чтение -> `Exit with code = -2`. Так было с
+srclient: в заголовке DTU [8] — полоса (×8 КБ/с); Xsun читает её ntohs, а libutmedia
+(`handleBackChannel`) — как есть (x86): наше `0x0100` давало mproxy 8 КБ/с, он отставал, данные
+mplayer шли кусками. Настоящий DTU шлёт `00 01`…`00 0d` (libutmedia: 2–27 МБ/с). srclient теперь
+`0x0404` (одинаково в обоих порядках, ~8 МБ/с). x,y,w,h — куда (с масштабированием); данные:
 `src_w, src_h u16`, `00`, флаги `dpcm<<6 | subx<<3 | suby` (sub 3 = 4), затем `src_h` строк яркости
 (dpcm: 4-битные коды, старший полубайт первым, `pred = clamp(pred + qtab[код])`, pred = 0x80 в
 начале строки, `qtab = -100 -80 -60 -40 -20 -10 -4 -1 1 4 10 20 40 60 80 100`; иначе байт на пиксель),
