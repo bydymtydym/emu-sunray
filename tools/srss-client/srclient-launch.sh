@@ -9,6 +9,7 @@
 #   from a real one); SR_CARD_EMUL=0 — the token is stated to the server directly.
 #   The window runs srusb (USB drives of the host -> the session; usbfs access: udev rule
 #   70-srusb.rules, no root); SR_USB=0 — off. Debug channel: srctl.py ($XDG_RUNTIME_DIR/srclient.ctl)
+#   SR_DESKTOP=N — open the window on virtual desktop N (1..)
 SRC_DIR=$(cd "$(dirname "$0")" && pwd)
 BIN_DIR=$SRC_DIR/../../build/srss-client/bin
 BIN=$BIN_DIR/srclient
@@ -21,7 +22,8 @@ msg() {
     zenity --error --title="Sun Ray" --text="$1" 2>/dev/null || xmessage -center "$1"
 }
 
-if [ ! -x "$BIN" ] || [ "$SRC_DIR/srclient.c" -nt "$BIN" ]; then
+if [ ! -x "$BIN" ] || [ "$SRC_DIR/srclient.c" -nt "$BIN" ] || [ "$SRC_DIR/srui.c" -nt "$BIN" ] ||
+   [ "$SRC_DIR/sricon.h" -nt "$BIN" ]; then
     mkdir -p "$BIN_DIR"
     if ! cc -O2 -o "$BIN" "$SRC_DIR/srclient.c" $(pkg-config --cflags --libs xft) -lX11 2>"$LOG"; then
         msg "srclient build failed, see $LOG"; exit 1

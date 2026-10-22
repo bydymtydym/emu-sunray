@@ -923,7 +923,7 @@ static void dcmd(char *l)
         card(1); dreply("ok");
     }
 #ifndef NO_UI
-    else if (!strcmp(c, "res") && sscanf(rest, "%dx%d", &x, &y) == 2) { set_resolution(x, y); dreply("ok"); }
+    else if (!strcmp(c, "res") && sscanf(rest, "%dx%d", &x, &y) == 2) { res_choose(x, y); dreply("ok"); }
     else if (!strcmp(c, "full")) { ui_fullscreen(atoi(a1)); dreply("ok"); }
     else if (!strcmp(c, "usb")) { char sys[64] = ""; sscanf(rest, "%*s %63s", sys); usb_cmd("%s %s", a1, sys); dreply("ok"); }
 #endif
@@ -1009,6 +1009,9 @@ int main(int argc, char **argv)
     vis = DefaultVisual(dpy, DefaultScreen(dpy)); depth = DefaultDepth(dpy, DefaultScreen(dpy));
     if (depth < 24) { fprintf(stderr, "need a 24-bit display\n"); return 1; }
     if (kiosk && !gset) { W = DisplayWidth(dpy, DefaultScreen(dpy)); H = DisplayHeight(dpy, DefaultScreen(dpy)); }
+#ifndef NO_UI
+    else if (!gset) ui_start_res(&W, &H);    /* saved, else 1680x1050 if it fits */
+#endif
     screen_alloc();
     ui_init(argc, argv);
     if (kiosk) ui_fullscreen(1);
@@ -1037,6 +1040,7 @@ int main(int argc, char **argv)
         snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
         connect_7009();
     }
+    title();                                  /* with the server */
     if (mock) mock_screen();
     ui_status_redraw();
     if (dpath) dbg_open(dpath);

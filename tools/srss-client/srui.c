@@ -18,6 +18,8 @@
 #include <sys/stat.h>
 #include <stdarg.h>
 #include <time.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 
 static int ui;                              /* menu and status bar shown (not -K, not full screen) */
 static int ru;                              /* Russian text */
@@ -200,6 +202,60 @@ static void cards_load(void)
         if (i == ncd && ncd < 64) { snprintf(cds[ncd].tok, sizeof cds[ncd].tok, "%s", t); cds[ncd++].name[0] = 0; cards_save(); }
     }
 }
+/* settings: ~/.config/srclient/srclient.conf, KEY=VALUE (resolution=WxH — chosen in the menu) */
+static void conf_path(char *p, int sz)
+{
+    const char *h = getenv("HOME");
+    snprintf(p, sz, "%s/.config/srclient/srclient.conf", h ? h : ".");
+}
+static int conf_get(const char *k, char *v, int sz)
+{
+    char p[512], l[300]; FILE *f; int kl = strlen(k), r = 0;
+    conf_path(p, sizeof p);
+    if (!(f = fopen(p, "r"))) return 0;
+    while (fgets(l, sizeof l, f))
+        if (!strncmp(l, k, kl) && l[kl] == '=') { l[strcspn(l, "\r\n")] = 0; snprintf(v, sz, "%s", l + kl + 1); r = 1; }
+    fclose(f);
+    return r;
+}
+static void conf_set(const char *k, const char *v)
+{
+    char p[512], t[520], d[512], l[300]; FILE *f, *o; int kl = strlen(k);
+    if (mock) return;
+    conf_path(p, sizeof p); snprintf(t, sizeof t, "%s.new", p);
+    snprintf(d, sizeof d, "%s", p); *strrchr(d, '/') = 0; mkdir(d, 0755);
+    if (!(o = fopen(t, "w"))) return;
+    if ((f = fopen(p, "r"))) {
+        while (fgets(l, sizeof l, f)) if (strncmp(l, k, kl) || l[kl] != '=') fputs(l, o);
+        fclose(f);
+    } else fprintf(o, "# srclient settings (the window menu writes them)\n");
+    fprintf(o, "%s=%s\n", k, v);
+    fclose(o); rename(t, p);
+}
+/* the resolution at start (no -g): the saved one, else 1680x1050 if the window fits the work area
+   of the desktop (with the title bar, the menu and status bars), else the largest that fits */
+static void ui_start_res(int *w, int *h)
+{
+    char v[64]; int i, aw = DisplayWidth(dpy, DefaultScreen(dpy)), ah = DisplayHeight(dpy, DefaultScreen(dpy)), bars;
+    Atom t; int fmt; unsigned long n, rest; unsigned char *d = 0;
+    if (conf_get("resolution", v, sizeof v) && sscanf(v, "%dx%d", w, h) == 2 && *w >= 640 && *h >= 480) return;
+    if (XGetWindowProperty(dpy, DefaultRootWindow(dpy), XInternAtom(dpy, "_NET_WORKAREA", False), 0, 4, False,
+                           XA_CARDINAL, &t, &fmt, &n, &rest, &d) == Success && d && n >= 4) {
+        aw = ((long *)d)[2]; ah = ((long *)d)[3];
+    }
+    if (d) XFree(d);
+    bars = 2 * (12 + 10) + 36;               /* menu and status bars (Sans-10), the title bar and borders */
+    if (1680 + 8 <= aw && 1050 + bars <= ah) { *w = 1680; *h = 1050; return; }
+    for (i = NRES - 1; i >= 0; i--)
+        if (RES[i][0] + 8 <= aw && RES[i][1] + bars <= ah) { *w = RES[i][0]; *h = RES[i][1]; return; }
+    *w = 1024; *h = 768;
+}
+static void res_choose(int w, int h)      /* a resolution chosen by the user: kept for the next start */
+{
+    char v[32];
+    set_resolution(w, h);
+    snprintf(v, sizeof v, "%dx%d", W, H); conf_set("resolution", v);
+}
 static void card_set(const char *tok)
 {
     char t[200], *dot;
@@ -370,8 +426,20 @@ static void sv_open(void)
     setsockopt(msock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(7009);
     if (bind(msock, (struct sockaddr *)&a, sizeof a) < 0) { close(msock); msock = -1; return; }
-    m.imr_multiaddr.s_addr = inet_addr("224.101.101.101"); m.imr_interface.s_addr = htonl(INADDR_ANY);
-    if (setsockopt(msock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m) < 0) fprintf(stderr, "multicast: %s\n", strerror(errno));
+    /* the group on every IPv4 interface: with INADDR_ANY only the one of the default route (the
+       terminal network is another one) */
+    m.imr_multiaddr.s_addr = inet_addr("224.101.101.101");
+    {   struct ifaddrs *ifs, *i;
+        if (getifaddrs(&ifs) == 0) {
+            for (i = ifs; i; i = i->ifa_next)
+                if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && !(i->ifa_flags & IFF_LOOPBACK) &&
+                    (i->ifa_flags & IFF_MULTICAST)) {
+                    m.imr_interface = ((struct sockaddr_in *)i->ifa_addr)->sin_addr;
+                    setsockopt(msock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m);
+                }
+            freeifaddrs(ifs);
+        }
+    }
 }
 static const char *hexip(const char *h)
 {
@@ -407,6 +475,7 @@ static void sv_read(void)
         } else if (!strncmp(l, "sessions=", 9)) sscanf(l, "sessions=%d idles=%d", &s->sessions, &s->idles);
     }
     (void)v;
+    if (s == sv_cur()) ui_title();           /* the server's name in the title */
     menus_refresh();
     if (tip_kind == H_SRV) tip_kind = -2;     /* the tooltip: redraw with the new values */
 }
@@ -1070,9 +1139,9 @@ static void do_action(int a, int arg)
         break;
     case A_FULL: ui_fullscreen(!fullscr); break;
     case A_FS_RES: fs_res = !fs_res; break;
-    case A_RES: if (arg < NRES) set_resolution(RES[arg][0], RES[arg][1]); break;
-    case A_RES_SCREEN: set_resolution(DisplayWidth(dpy, DefaultScreen(dpy)), DisplayHeight(dpy, DefaultScreen(dpy))); break;
-    case A_RES_WIN: if (!fullscr) set_resolution(tw & ~7, (th - (ui ? MH + SH : 0)) & ~1); break;
+    case A_RES: if (arg < NRES) res_choose(RES[arg][0], RES[arg][1]); break;
+    case A_RES_SCREEN: res_choose(DisplayWidth(dpy, DefaultScreen(dpy)), DisplayHeight(dpy, DefaultScreen(dpy))); break;
+    case A_RES_WIN: if (!fullscr) res_choose(tw & ~7, (th - (ui ? MH + SH : 0)) & ~1); break;
     }
     ui_status_redraw();
 }
@@ -1143,6 +1212,11 @@ static void ui_init(int argc, char **argv)
     top = XCreateWindow(dpy, DefaultRootWindow(dpy), 0, 0, tw, th, 0, depth, InputOutput, vis,
                         CWBackPixel | CWEventMask, &wa);
     if (kiosk) XChangeProperty(dpy, top, a_state, XA_ATOM, 32, PropModeReplace, (unsigned char *)&a_fs, 1);
+    if (getenv("SR_DESKTOP") && atoi(getenv("SR_DESKTOP")) > 0) {   /* the virtual desktop (1..): before mapping */
+        long dsk = atoi(getenv("SR_DESKTOP")) - 1;
+        XChangeProperty(dpy, top, XInternAtom(dpy, "_NET_WM_DESKTOP", False), XA_CARDINAL, 32, PropModeReplace,
+                        (unsigned char *)&dsk, 1);
+    }
     XSetWMProtocols(dpy, top, &a_del, 1);
     {   XClassHint ch; ch.res_name = "srclient"; ch.res_class = "SunRay"; XSetClassHint(dpy, top, &ch); }
     wm_icon();
