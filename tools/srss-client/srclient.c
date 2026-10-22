@@ -4,11 +4,15 @@
  *   Linux:      cc -O2 -o srclient srclient.c -lX11
  *   Solaris 10: cc -O -o srclient srclient.c -I/usr/openwin/include -L/usr/openwin/lib \
  *               -R/usr/openwin/lib -lX11 -lsocket -lnsl
- * Usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] SERVER
+ * Usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] [-L] SERVER
  *   -c: emulated smart card, inserted at start; -C: the same card, not inserted. Insert/remove while
  *   running: Ctrl+Alt+Shift+C (toggle), SIGUSR1 (insert), SIGUSR2 (remove). -e: emulate the card
  *   itself (ATR + APDU, the server reads the ID as from a real card; MicroPayflex only), else the
- *   token TYPE.ID is stated to the server directly; -a: write sound (b1, 48 kHz stereo, signed 16 bit, host byte order;
+ *   token TYPE.ID is stated to the server directly; -L: no layout sync (by default the session's
+ *   layout, switched with Alt+Shift_L, follows the local XKB group: us = group 0, ru = other).
+ *   Ctrl+Alt+Shift+K: the session's layout is the other one (fix after a reconnect).
+ *   Ctrl+Alt+Shift+V: type the local clipboard (CLIPBOARD, else PRIMARY) into the session (Latin,
+ *   ASCII symbols, Cyrillic via ЙЦУКЕН); -a: write sound (b1, 48 kHz stereo, signed 16 bit, host byte order;
  *   /dev/audio on Solaris is set up with AUDIO_SETINFO)
  */
 #include <stdio.h>
@@ -33,6 +37,7 @@
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 #include <X11/XKBlib.h>
+#include <X11/Xatom.h>
 
 #define FW "4.3_146928-03_2011.10.10.14.05,Boot:MfgPkg_5.01_4.2_2010.03.16.12.44"
 #define HW "SunRayP9"
@@ -45,6 +50,10 @@ static int card_in;                   /* card inserted (token CARD.CARDID, else 
 static int tokseq = 1;                /* tokenSeq: +1 on every insert */
 static volatile sig_atomic_t card_req; /* from signals: 1 insert, 2 remove */
 static int card_emul;                 /* -e: answer the server's APDUs as the card */
+/* paste (Ctrl+Alt+Shift+V): the local CLIPBOARD (else PRIMARY) is typed into the session — queue of
+   keyboard states (modifiers, HID; 0xff00 = toggle the session layout), sent one per 4 ms */
+static int paste_req;                 /* 1: wait for modifiers released, 2: selection requested */
+static unsigned short *pq; static int pqn, pqi, pqcap; static double pq_last;
 static int card_sel;                  /* emulated card: file 0002 selected */
 /* MicroPayflex (Schlumberger; Payflex-All.cfg / MicroPayflex.cfg): ATR history ends with 00a9,
    SELECT FILE 0002, READ RECORD 8 bytes = card ID */
@@ -73,6 +82,9 @@ static struct conn conns[NCONN], *cc, *act;   /* cc: being served, act: gets inp
 static int pn;
 static struct timeval t0;
 static int shiftmask, nkeys;
+/* layout sync: the session switches layouts with Alt+Shift_L (GKB and the server's layout script); the client keeps the
+   session's assumed layout (0 us, 1 ru) and makes it follow the host XKB group (-L: off) */
+static int xkb_ev = -1, lsync = 1, hgroup, sgroup, sync_pend;
 static unsigned char keys[6];
 static int buttons, mx, my;
 static int nlost, fast32;
@@ -513,11 +525,115 @@ static void card(int insert)
     title();
 }
 static void on_signal(int sig) { card_req = sig == SIGUSR1 ? 1 : 2; signal(sig, on_signal); }
+static void pq_add(int mods, int hid)
+{
+    if (pqn + 2 > pqcap) { pqcap = pqcap ? pqcap * 2 : 1024; pq = realloc(pq, pqcap * sizeof *pq); }
+    pq[pqn++] = mods << 8 | hid;
+}
+/* character -> US key (HID, shift) */
+static int us_key(unsigned c, int *sh)
+{
+    /* sym, ssym and symhid go in step (backslash and bar twice: one key) */
+    static const char *sym = "-=[]\\\\;'`,./", *ssym = "_+{}||:\"~<>?";
+    static const unsigned char symhid[] = { 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38 };
+    static const char *sdig = ")!@#$%^&*(";
+    const char *p;
+    *sh = 0;
+    if (c > 127) return 0;                           /* strchr below takes a byte: U+0440 would be '@' */
+    if (c >= 'a' && c <= 'z') return 4 + c - 'a';
+    if (c >= 'A' && c <= 'Z') { *sh = 1; return 4 + c - 'A'; }
+    if (c >= '1' && c <= '9') return 0x1e + c - '1';
+    if (c == '0') return 0x27;
+    if (c == '\n' || c == '\r') return 0x28;
+    if (c == '\t') return 0x2b;
+    if (c == ' ') return 0x2c;
+    if (c && (p = strchr(sdig, c))) { *sh = 1; return p == sdig ? 0x27 : 0x1e + (p - sdig) - 1; }
+    if (c && (p = strchr(sym, c))) return symhid[p - sym];
+    if (c && (p = strchr(ssym, c))) { *sh = 1; return symhid[p - ssym]; }
+    return 0;
+}
+/* Cyrillic (U+0401..U+0451) -> US key of the ЙЦУКЕН layout (the server's ru table), shift for capitals */
+static int ru_key(unsigned c, int *sh)
+{
+    static const char *lat = "f,dult;pbqrkvyjghcnea[wxio]sm'.z";   /* а..я */
+    unsigned l = c; int s2;
+    *sh = 0;
+    if (c == 0x401) { *sh = 1; return 0x35; }       /* Ё */
+    if (c == 0x451) return 0x35;                     /* ё */
+    if (c >= 0x410 && c <= 0x42f) { *sh = 1; l = c + 0x20; }
+    if (l < 0x430 || l > 0x44f) return 0;
+    return us_key((unsigned char)lat[l - 0x430], &s2);
+}
+static void paste_text(const unsigned char *t, int n)
+{
+    int i = 0, lay = sgroup, k, sh;
+    pqn = pqi = 0;
+    while (i < n) {
+        unsigned c = t[i++];
+        if (c >= 0xc0 && i < n) {                     /* UTF-8, 2 or 3 bytes */
+            if (c < 0xe0) { c = (c & 0x1f) << 6 | (t[i++] & 0x3f); }
+            else if (i + 1 < n) { c = (c & 0x0f) << 12 | (t[i] & 0x3f) << 6 | (t[i + 1] & 0x3f); i += 2; }
+        }
+        if (c == '\r' && i < n && t[i] == '\n') continue;
+        /* the same in both layouts (the server's ru table keeps them): no switch for these */
+        if ((k = us_key(c, &sh))) { if (lay != 0 && !strchr("\n\t 0123456789-=!%*()_+", (int)c)) { pq_add(0xff, 0); lay = 0; } }
+        else if ((k = ru_key(c, &sh))) { if (lay != 1) { pq_add(0xff, 0); lay = 1; } }
+        else continue;                               /* not typeable */
+        pq_add(sh ? 0x02 : 0, k); pq_add(0, 0);
+    }
+    fprintf(stderr, "paste: %d characters queued\n", pqn / 2);
+}
+static void sync_layout(void);
+static void pq_step(void)
+{
+    double t = now(); unsigned short v;
+    if (pqi >= pqn || t - pq_last < 0.004 || !act) return;
+    v = pq[pqi++]; pq_last = t;
+    if (v == 0xff00) {                                /* toggle the session layout (Alt+Shift_L) */
+        shiftmask = 0x04; nkeys = 0; send_kbd(); shiftmask = 0x06; send_kbd();
+        shiftmask = 0x04; send_kbd(); shiftmask = 0; send_kbd(); sgroup = !sgroup;
+        pq_last = t + 2.5;            /* GKB runs the layout script (xmodmap of the whole table), the
+                                         applications re-read the table: wait */
+        return;
+    }
+    shiftmask = v >> 8; nkeys = (v & 0xff) != 0; keys[0] = v & 0xff; send_kbd();
+    if (pqi >= pqn) { pqn = pqi = 0; nkeys = 0; shiftmask = 0; sync_layout(); }
+}
+static void sync_layout(void)
+{
+    if (!lsync || xkb_ev < 0 || !act || (hgroup ? 1 : 0) == sgroup) { sync_pend = 0; return; }
+    /* GKB grabs exactly Alt+Shift_L: wait until the user's keys are released */
+    if (shiftmask || nkeys || pqi < pqn) { sync_pend = 1; return; }
+    sync_pend = 0;
+    shiftmask = 0x04; send_kbd();                /* Alt_L, Shift_L down, up: GKB toggles */
+    shiftmask = 0x06; send_kbd();
+    shiftmask = 0x04; send_kbd();
+    shiftmask = 0; send_kbd();
+    sgroup = !sgroup;
+    fprintf(stderr, "layout sync: session -> %s\n", sgroup ? "ru" : "us");
+}
 static void key(XKeyEvent *e, int down)
 {
     /* first (Latin) group: the key, not the local layout — layouts are switched in the session */
     KeySym k = XkbKeycodeToKeysym(dpy, e->keycode, 0, 0); int m = modbit(k), c, i;
-    if (m) { if (down) shiftmask |= m; else shiftmask &= ~m; send_kbd(); return; }
+    if (getenv("SR_DEBUG")) fprintf(stderr, "key %s %s mods %02x\n", XKeysymToString(k), down ? "down" : "up", shiftmask);
+    if (m) {
+        /* the session's switch: Shift_L pressed while only Alt is held (GKB grabs exactly
+           Alt+Shift_L: with Ctrl too it does not switch) */
+        if (down && m == 0x02 && (shiftmask & 0xff) == 0x04) sgroup = !sgroup;
+        if (down) shiftmask |= m; else shiftmask &= ~m;
+        send_kbd(); return;
+    }
+    if (k == XK_k && (shiftmask & 0x01) && (shiftmask & 0x44) && (shiftmask & 0x22)) {
+        /* Ctrl+Alt+Shift+K: the session's layout is not the assumed one (reconnect to a session
+           left in ru): flip the assumption, then make the session follow the local layout */
+        if (down) { sgroup = !sgroup; sync_layout(); }
+        return;
+    }
+    if (k == XK_v && (shiftmask & 0x01) && (shiftmask & 0x44) && (shiftmask & 0x22)) {
+        if (down) paste_req = 1;          /* Ctrl+Alt+Shift+V: paste, once the keys are released */
+        return;
+    }
     if (k == XK_c && (shiftmask & 0x01) && (shiftmask & 0x44) && (shiftmask & 0x22)) {
         if (down) card(!card_in);         /* Ctrl+Alt+Shift+C: card in/out, not sent */
         return;
@@ -536,7 +652,7 @@ int main(int argc, char **argv)
     double last_cb = 0, last_ka = 0;
     XSetWindowAttributes wa; Visual *vis; int depth;
 
-    while ((c = getopt(argc, argv, "g:n:c:C:a:k:e")) != -1) {
+    while ((c = getopt(argc, argv, "g:n:c:C:a:k:eL")) != -1) {
         if (c == 'g') sscanf(optarg, "%dx%d", &W, &H);
         else if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
         else if ((c == 'c' || c == 'C') && strchr(optarg, '.')) {
@@ -546,6 +662,7 @@ int main(int argc, char **argv)
         }
         else if (c == 'k') kbdlayout = atoi(optarg) & 0xff;
         else if (c == 'e') card_emul = 1;
+        else if (c == 'L') lsync = 0;
         else if (c == 'a') {
             if ((afd = open(optarg, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) die(optarg);
 #ifdef __sun
@@ -557,7 +674,7 @@ int main(int argc, char **argv)
         else optind = argc;
     }
     if (optind >= argc) {
-        fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] SERVER\n");
+        fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] [-L] SERVER\n");
         return 2;
     }
     gettimeofday(&t0, 0);
@@ -581,6 +698,13 @@ int main(int argc, char **argv)
     fast32 = img->bits_per_pixel == 32 && img->byte_order == LSBFirst && img->red_mask == 0xff0000 &&
              img->green_mask == 0xff00 && img->blue_mask == 0xff;
     XMapWindow(dpy, win); XFlush(dpy);
+    {   int op, err, maj = XkbMajorVersion, min = XkbMinorVersion; XkbStateRec st;
+        if (XkbQueryExtension(dpy, &op, &xkb_ev, &err, &maj, &min)) {
+            XkbSelectEventDetails(dpy, XkbUseCoreKbd, XkbStateNotify, XkbGroupStateMask, XkbGroupStateMask);
+            if (XkbGetState(dpy, XkbUseCoreKbd, &st) == Success) hgroup = st.group;
+        } else xkb_ev = -1;
+        if (getenv("SR_DEBUG")) fprintf(stderr, "xkb event base %d, group %d\n", xkb_ev, hgroup);
+    }
     xfd = ConnectionNumber(dpy);
 
     /* UDP socket, TCP auth */
@@ -606,7 +730,7 @@ int main(int argc, char **argv)
     for (;;) {
         fd_set rf; struct timeval tv; int r; double t;
         FD_ZERO(&rf); FD_SET(tsock, &rf); FD_SET(usock, &rf); FD_SET(xfd, &rf);
-        tv.tv_sec = 0; tv.tv_usec = XPending(dpy) ? 0 : 50000;
+        tv.tv_sec = 0; tv.tv_usec = XPending(dpy) ? 0 : pqi < pqn ? 4000 : 50000;
         r = select((tsock > usock ? (tsock > xfd ? tsock : xfd) : (usock > xfd ? usock : xfd)) + 1,
                    &rf, 0, 0, &tv);
         if (r < 0 && errno != EINTR) die("select");
@@ -682,6 +806,11 @@ int main(int argc, char **argv)
         }
         while (XPending(dpy)) {
             XEvent e; XNextEvent(dpy, &e);
+            if (xkb_ev >= 0 && e.type == xkb_ev && ((XkbEvent *)&e)->any.xkb_type == XkbStateNotify) {
+                hgroup = ((XkbEvent *)&e)->state.group;
+                if (getenv("SR_DEBUG")) fprintf(stderr, "xkb group %d, session %d\n", hgroup, sgroup);
+                sync_layout(); continue;
+            }
             switch (e.type) {
             case Expose: dirty(e.xexpose.x, e.xexpose.y, e.xexpose.width, e.xexpose.height);
                 flush_screen(); break;
@@ -703,13 +832,37 @@ int main(int argc, char **argv)
                 if (bit) { if (e.type == ButtonPress) buttons |= bit; else buttons &= ~bit; }
                 send_mouse(); break; }
             case FocusOut: if (nkeys || shiftmask) { nkeys = 0; shiftmask = 0; send_kbd(); } break;
+            case FocusIn: sync_layout(); break;
+            case SelectionNotify:
+                if (paste_req == 2) {
+                    Atom ty; int fmt; unsigned long nit, rest; unsigned char *data = 0;
+                    paste_req = 0;
+                    if (e.xselection.property != None &&
+                        XGetWindowProperty(dpy, win, e.xselection.property, 0, 1 << 20, True,
+                                           AnyPropertyType, &ty, &fmt, &nit, &rest, &data) == Success &&
+                        data && fmt == 8 && nit) paste_text(data, nit);
+                    else if (e.xselection.selection != XA_PRIMARY) {   /* CLIPBOARD empty: PRIMARY */
+                        XConvertSelection(dpy, XA_PRIMARY, XInternAtom(dpy, "UTF8_STRING", False),
+                                          XInternAtom(dpy, "SRCLIENT_PASTE", False), win, CurrentTime);
+                        paste_req = 2;
+                    } else fprintf(stderr, "paste: clipboard empty\n");
+                    if (data) XFree(data);
+                }
+                break;
             }
         }
         if (card_req) { card(card_req == 1); card_req = 0; }
         t = now();
         /* a held key: repeat the keyboard state every 0.5 s, as a DTU does (dtu-s6.pcap) — without
            it Xsun does not autorepeat */
-        if (nkeys && act && t - last_kbd > 0.5) send_kbd();
+        if (nkeys && act && t - last_kbd > 0.5 && pqi >= pqn) send_kbd();
+        if (paste_req == 1 && !shiftmask && !nkeys) {
+            XConvertSelection(dpy, XInternAtom(dpy, "CLIPBOARD", False), XInternAtom(dpy, "UTF8_STRING", False),
+                              XInternAtom(dpy, "SRCLIENT_PASTE", False), win, CurrentTime);
+            paste_req = 2;
+        }
+        pq_step();
+        if (sync_pend && !shiftmask && !nkeys) sync_layout();
         if (alen && t - alast > 0.1) { audio_out(); alen = 0; aseqn = 0xffffffff; }   /* end of sound */
         if (act && t - last_cb > 0.5) {
             unsigned char b[32]; int n = word(b, 0xcb); memcpy(b + n, CB, sizeof CB);

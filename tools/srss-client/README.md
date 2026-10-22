@@ -12,7 +12,8 @@
     Solaris: `-a /dev/audio`)
 - `srclient-launch.sh` — запуск на хосте против тестового сервера (ярлык «Sun Ray» на рабочем столе):
   собирает клиент при изменении исходника, звук — в paplay, журнал — `$XDG_RUNTIME_DIR/srclient.log`;
-  нужен адрес в терминальной сети: `sudo ip addr add 192.168.14.250/20 dev term_test`
+  в окне: Ctrl+Alt+Shift+C — карта, Ctrl+Alt+Shift+V — вставить буфер хоста (набором), Ctrl+Alt+Shift+K —
+  поправить раскладку сеанса (она следует за раскладкой хоста); нужен адрес в терминальной сети: `sudo ip addr add 192.168.14.250/20 dev term_test`
 - `sr_client.py`, `srproto.py` — прототип на Python (кадр в PPM, ввод по сценарию `SR_SCRIPT`).
 - `replay_server.py` — имитатор сервера: аутентификация на 127.0.0.1:7009 и потоки из записи
   (`replay_server.py ЗАПИСЬ ПОРТ[,ПОРТ] [СКОРОСТЬ] [С_СЕКУНДЫ]`, клиент — `srclient 127.0.0.1`).
