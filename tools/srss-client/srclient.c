@@ -182,8 +182,9 @@ static void cursor(int hx, int hy, int w, int h, const unsigned char *d)
     }
     src = XCreateBitmapFromData(dpy, win, a, st * 8, h);
     msk = XCreateBitmapFromData(dpy, win, b, st * 8, h);
-    fg.red = d[3] << 8; fg.green = d[2] << 8; fg.blue = d[1] << 8;     /* colors: x B G R */
-    bg.red = d[7] << 8; bg.green = d[6] << 8; bg.blue = d[5] << 8;
+    /* colors x B G R: background first, then foreground (newtLoadCursor) */
+    bg.red = d[3] << 8; bg.green = d[2] << 8; bg.blue = d[1] << 8;
+    fg.red = d[7] << 8; fg.green = d[6] << 8; fg.blue = d[5] << 8;
     cur = XCreatePixmapCursor(dpy, src, msk, &fg, &bg, hx < w ? hx : 0, hy < h ? hy : 0);
     XDefineCursor(dpy, win, cur);
     XFreePixmap(dpy, src); XFreePixmap(dpy, msk); free(a); free(b);
