@@ -55,4 +55,5 @@ def main():
             n -= 1
             if n <= 0: break
 
-main()
+if __name__ == "__main__":
+    main()

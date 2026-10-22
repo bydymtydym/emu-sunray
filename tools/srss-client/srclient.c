@@ -5,7 +5,7 @@
  *   Solaris 10: cc -O -o srclient srclient.c -I/usr/openwin/include -L/usr/openwin/lib \
  *               -R/usr/openwin/lib -lX11 -lsocket -lnsl
  * Usage: srclient [-g WxH] [-n SN] [-c CARDTYPE.ID] [-a AUDIOFILE] [-k LAYOUT] SERVER
- *   -c: emulated smart card token; -a: write sound (b1, 48 kHz, signed 16 bit, host byte order;
+ *   -c: emulated smart card token; -a: write sound (b1, 48 kHz stereo, signed 16 bit, host byte order;
  *   /dev/audio on Solaris is set up with AUDIO_SETINFO)
  */
 #include <stdio.h>
@@ -55,7 +55,7 @@ struct conn {
     double last;
     unsigned char pend[65536];
 };
-#define NCONN 4
+#define NCONN 8
 static struct conn conns[NCONN], *cc, *act;   /* cc: being served, act: gets input (last drawing) */
 static int pn;
 static struct timeval t0;
@@ -63,7 +63,7 @@ static int shiftmask, nkeys;
 static unsigned char keys[6];
 static int buttons, mx, my;
 static int nlost, fast32;
-static int afd = -1, anch;                    /* sound output */
+static int afd = -1;                          /* sound output: 48 kHz stereo */
 static unsigned long aseqn = 0xffffffff;
 static int alen;
 static double alast;
@@ -81,7 +81,8 @@ static const unsigned char CB[] = { 0x00,0x18,0x00,0x80,0x00,0x06,0x02,0x80,0xff
     0xdc,0xd6,0x00,0x03,0x00,0x03,0xa2,0x4b };
 /* drawing commands we announce (c5): op, parameter as sent by a Sun Ray 3 */
 static const unsigned long CAPS[][2] = { {0xa6,0x1e40d5}, {0xa2,0x1cb001}, {0xa5,0x25e00c},
-    {0xa3,0x27d00c}, {0xa4,0x27d003}, {0xaa,0x001001}, {0xb9,0x002040}, {0xd2,0x011fff} };
+    {0xa3,0x27d00c}, {0xa4,0x27d003}, {0xaa,0x001001}, {0xb9,0x002040}, {0xd2,0x011fff},
+    {0xa7,0x2ce069} };                /* a7: video (YUV) — mplayer -vo x11:tsrt */
 
 static void die(const char *m) { perror(m); exit(1); }
 static int xerror(Display *d, XErrorEvent *e)
@@ -262,13 +263,16 @@ static void startup(void)
     usend(b, n, 1);
 }
 /* length of command data after the 12-byte header; -1 incomplete; -2 unknown */
+static int a7len(const unsigned char *d, int avail);
 static int cmdlen(int op, int y, int w, int h, const unsigned char *d, int avail)
 {
     switch (op) {
     case 0xb9: case 0xd1: return 0;
     case 0xd8: return 8 * y;
     case 0xa1: return 4 * w * h;
-    case 0xa2: case 0xa4: case 0xaa: case 0xab: return 4;
+    case 0xa2: case 0xa4: case 0xab: return 4;
+    case 0xaa: return avail < 2 ? -1 : d[1] >> 6 == 3 ? 12 : 4;
+    case 0xa7: return a7len(d, avail);
     case 0xa8: case 0xac: return 8;
     case 0xaf: return 12;
     case 0xa3: return 4 + bmlen(w, h);
@@ -280,40 +284,87 @@ static int cmdlen(int op, int y, int w, int h, const unsigned char *d, int avail
     }
     return -2;
 }
+/* video a7 (libutmedia nv_send_frame; mplayer -vo x11:tsrt): x,y,w,h — destination; data:
+   src_w u16, src_h u16, 00, flags (dpcm<<6 | subx<<3 | suby; sub 3 means 4), then src_h luma rows
+   (dpcm: 4-bit codes, high nibble first, pred = clamp(pred + QT[code]) from 0x80 at each row start,
+   (w+1)/2 bytes; else w bytes), then U and V planes ceil(w/subx) x ceil(h/suby) (none if subx 0) */
+static const int QT[16] = { -100, -80, -60, -40, -20, -10, -4, -1, 1, 4, 10, 20, 40, 60, 80, 100 };
+static int a7sub(int v) { return v == 3 ? 4 : v; }
+static int a7len(const unsigned char *d, int avail)
+{
+    int sw, sh, sx, sy, n;
+    if (avail < 6) return -1;
+    sw = g16(d); sh = g16(d + 2); sx = a7sub(d[5] >> 3 & 7); sy = a7sub(d[5] & 7);
+    n = (d[5] >> 6 & 1 ? (sw + 1) / 2 : sw) * sh;
+    if (sx && sy) n += 2 * ((sw + sx - 1) / sx) * ((sh + sy - 1) / sy);
+    return rup(n + 6, 4);
+}
+static int clamp255(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+static void video(int x, int y, int w, int h, const unsigned char *d)
+{
+    int sw = g16(d), sh = g16(d + 2), dpcm = d[5] >> 6 & 1;
+    int sx = a7sub(d[5] >> 3 & 7), sy = a7sub(d[5] & 7), cw, ch, r, c, yb;
+    const unsigned char *u, *v; unsigned char *lum;
+    if (sw <= 0 || sh <= 0 || w <= 0 || h <= 0) return;
+    lum = malloc(sw * sh);
+    d += 6;
+    for (r = 0; r < sh; r++) {             /* luma */
+        unsigned char *o = lum + r * sw;
+        if (dpcm) {
+            int pred = 0x80;
+            for (c = 0; c < sw; c++) {
+                int nib = c & 1 ? d[c / 2] & 15 : d[c / 2] >> 4;
+                o[c] = pred = clamp255(pred + QT[nib]);
+            }
+            d += (sw + 1) / 2;
+        } else { memcpy(o, d, sw); d += sw; }
+    }
+    cw = sx ? (sw + sx - 1) / sx : 0; ch = sy ? (sh + sy - 1) / sy : 0;
+    u = d; v = d + cw * ch;
+    for (r = 0; r < h; r++) {
+        int yy = y + r, sr = r * sh / h; unsigned char *p;
+        if (yy < 0 || yy >= H) continue;
+        for (c = 0; c < w; c++) {
+            int xx = x + c, sc = c * sw / w, U = 0, V = 0;
+            if (xx < 0 || xx >= W) continue;
+            yb = lum[sr * sw + sc] * 1024;
+            if (cw) { U = u[sr / sy * cw + sc / sx] - 128; V = v[sr / sy * cw + sc / sx] - 128; }
+            p = fbuf + (yy * W + xx) * 3;   /* B G R */
+            p[2] = clamp255((yb + 1436 * V) >> 10);
+            p[1] = clamp255((yb - 352 * U - 731 * V) >> 10);
+            p[0] = clamp255((yb + 1815 * U) >> 10);
+        }
+    }
+    free(lum); dirty(x, y, w, h);
+}
+
 /* sound: b1 (iseq as usual) x = aseq<<12 | phase (aseq: block number), y = samples per block - 1, w = nch<<12 | count,
    h = (nch-1)<<12 | interleave-1; data = count*nch 16-bit big-endian samples taken every
    interleave-th position of the block starting at phase (a lost packet thins the block out) */
 static void audio_out(void)
 {
-    int i, j, n = alen * anch;
+    int i, j;
     if (afd < 0 || alen <= 0) return;
     for (i = 0; i < alen; i++) if (!ahave[i])      /* hole: repeat the previous sample */
-        for (j = 0; j < anch; j++) ablk[i * anch + j] = i ? ablk[(i - 1) * anch + j] : 0;
-    if (write(afd, (char *)ablk, n * 2) < 0) { perror("audio write"); close(afd); afd = -1; }
+        for (j = 0; j < 2; j++) ablk[i * 2 + j] = i ? ablk[(i - 1) * 2 + j] : 0;
+    if (write(afd, (char *)ablk, alen * 4) < 0) { perror("audio write"); close(afd); afd = -1; }
 }
-static void audio(const unsigned char *c, const unsigned char *d)
+static void audio(const unsigned char *c, const unsigned char *d, int avail)
 {
     unsigned long sn = g16(c + 4) >> 12;
     int ph = g16(c + 4) & 0x3f, len = g16(c + 6) + 1, nch = (g16(c + 10) >> 12) + 1;
     int cnt = g16(c + 8) & 0xfff, il = (g16(c + 10) & 0x3f) + 1, k, j, pos;
     if (afd < 0) return;
     if (len > 16384 || nch > 2) return;
+    if (cnt > avail / (2 * nch)) cnt = avail / (2 * nch);   /* cut at the packet end */
     if (sn != aseqn) {
         audio_out();
         aseqn = sn; alen = len; memset(ahave, 0, sizeof ahave); alast = now();
-        if (nch != anch) {
-            anch = nch;
-#ifdef __sun
-            {   audio_info_t ai; AUDIO_INITINFO(&ai);
-                ai.play.sample_rate = 48000; ai.play.channels = nch; ai.play.precision = 16;
-                ai.play.encoding = AUDIO_ENCODING_LINEAR; ioctl(afd, AUDIO_SETINFO, &ai); }
-#endif
-        }
     }
     for (k = 0; k < cnt; k++) {
         pos = ph + k * il;
         if (pos >= alen) break;
-        for (j = 0; j < nch; j++) ablk[pos * nch + j] = (short)g16(d + (k * nch + j) * 2);
+        for (j = 0; j < 2; j++) ablk[pos * 2 + j] = (short)g16(d + (k * nch + (nch > 1 ? j : 0)) * 2);
         ahave[pos] = 1;
     }
 }
@@ -331,6 +382,11 @@ static void packet(const unsigned char *p, int n)
         nlost++; k->npend = 0; k->resync = 1;
     }
     k->ack = g16(p); k->npk++;
+    if (!k->resync && k->npend && !g16(p + 2)) {
+        /* nothing continues the pending command: it was cut at the packet end (utaudio b1) */
+        if (k->npend >= 12 && k->pend[0] == 0xb1) audio(k->pend, k->pend + 12, k->npend - 12);
+        k->npend = 0;
+    }
     skip = k->resync ? g16(p + 2) : 0;
     if (16 + skip > n) return;
     if (k->npend + n - 16 - skip > (int)sizeof k->pend) k->npend = 0;
@@ -358,7 +414,7 @@ static void packet(const unsigned char *p, int n)
         }
         if (op != 0xaf) k->liseq = g16(c + 2);
         lop = op; lw = w; lh = h;
-        if (op >= 0xa2 && op <= 0xa9) act = k;
+        if (op >= 0xa2 && op <= 0xa9 && op != 0xa7) act = k;   /* a7: video from a player */
         switch (op) {
         case 0xa2: fill(x, y, w, h, d + 1); break;
         case 0xa3: bitmap(x, y, w, h, d + 4, d + 1, 0); break;
@@ -367,7 +423,8 @@ static void packet(const unsigned char *p, int n)
         case 0xa6: pixels(x, y, w, h, d); break;
         case 0xa9: cursor(x, y, w, h, d); break;
         case 0xaf: pad = 1; break;
-        case 0xb1: audio(c, d); break;
+        case 0xb1: audio(c, d, len); break;
+        case 0xa7: video(x, y, w, h, d); break;
         }
         i += 12 + len;
     }
@@ -435,7 +492,14 @@ int main(int argc, char **argv)
             strncpy(CARDID, strchr(optarg, '.') + 1, sizeof CARDID - 1);
         }
         else if (c == 'k') kbdlayout = atoi(optarg) & 0xff;
-        else if (c == 'a') { if ((afd = open(optarg, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) die(optarg); }
+        else if (c == 'a') {
+            if ((afd = open(optarg, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) die(optarg);
+#ifdef __sun
+            {   audio_info_t ai; AUDIO_INITINFO(&ai);   /* fails harmlessly on a plain file */
+                ai.play.sample_rate = 48000; ai.play.channels = 2; ai.play.precision = 16;
+                ai.play.encoding = AUDIO_ENCODING_LINEAR; ioctl(afd, AUDIO_SETINFO, &ai); }
+#endif
+        }
         else optind = argc;
     }
     if (!*CARDID) strcpy(CARDID, SN);

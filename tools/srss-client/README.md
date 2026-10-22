@@ -14,4 +14,6 @@
   собирает клиент при изменении исходника, звук — в paplay, журнал — `$XDG_RUNTIME_DIR/srclient.log`;
   нужен адрес в терминальной сети: `sudo ip addr add 192.168.14.250/20 dev term_test`
 - `sr_client.py`, `srproto.py` — прототип на Python (кадр в PPM, ввод по сценарию `SR_SCRIPT`).
+- `replay_server.py` — имитатор сервера: аутентификация на 127.0.0.1:7009 и потоки из записи
+  (`replay_server.py ЗАПИСЬ ПОРТ[,ПОРТ] [СКОРОСТЬ] [С_СЕКУНДЫ]`, клиент — `srclient 127.0.0.1`).
 - `probe_auth.py` — только аутентификация; `pcapdump.py`, `replay.py` — разбор записей tcpdump.
