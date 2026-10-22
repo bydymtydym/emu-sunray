@@ -9,7 +9,8 @@
 #   from a real one); SR_CARD_EMUL=0 — the token is stated to the server directly.
 #   The window runs srusb (USB drives of the host -> the session; usbfs access: udev rule
 #   70-srusb.rules, no root); SR_USB=0 — off. Debug channel: srctl.py ($XDG_RUNTIME_DIR/srclient.ctl)
-#   SR_DESKTOP=N — open the window on virtual desktop N (1..)
+#   SR_DESKTOP=N — open the window on virtual desktop N (1..); SR_USB_PORT — TCP port of srusb
+#   (default 7777; another client on this host needs another one)
 SRC_DIR=$(cd "$(dirname "$0")" && pwd)
 BIN_DIR=$SRC_DIR/../../build/srss-client/bin
 BIN=$BIN_DIR/srclient
@@ -29,7 +30,7 @@ if [ ! -x "$BIN" ] || [ "$SRC_DIR/srclient.c" -nt "$BIN" ] || [ "$SRC_DIR/srui.c
         msg "srclient build failed, see $LOG"; exit 1
     fi
 fi
-if [ "$SR_USB" != 0 ] && { [ ! -x "$USB" ] || [ "$SRC_DIR/srusb.c" -nt "$USB" ]; }; then
+if [ "$SR_USB" != 0 ] && { [ ! -x "$USB" ] || [ "$SRC_DIR/srusb.c" -nt "$USB" ] || [ "$SRC_DIR/vdisk.c" -nt "$USB" ]; }; then
     cc -O2 -o "$USB" "$SRC_DIR/srusb.c" 2>>"$LOG" || { echo "srusb build failed" >>"$LOG"; SR_USB=0; }
 fi
 # the terminal network must be reached directly (an address of 192.168.0.0/20 on term_test,

@@ -38,7 +38,7 @@ static int fs_res = 1;                      /* full screen: the resolution of th
 static int prev_w, prev_h;                  /* before full screen */
 
 /* ---------- drives of this host (srusb -c) ---------- */
-struct ud { char sys[64], kind[8], vp[16], serial[128], name[160], model[160]; int passed; unsigned long long size; };
+struct ud { char sys[64], kind[8], vp[16], serial[128], name[160], model[160], path[600]; int passed; unsigned long long size; };   /* kind dir: a folder (srusb vdisk.c), path */
 static struct ud uds[32]; static int nud, usb_in = -1, usb_out = -1, usb_auto = 1;
 static char usb_buf[4096]; static int usb_n;
 static pid_t usb_pid; static const char *argv0; static int usb_tried;
@@ -62,7 +62,7 @@ static const char *CTYPES[] = { "MicroPayflex" };
 
 /* ---------- menus ---------- */
 enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_RES, M_DEL, M_SRV, M_DRIVES, M_NEWTYPE };
-enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_CARD, A_CARD_OUT,
+enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_DIR, A_CARD, A_CARD_OUT,
        A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_RES_SESS, A_FS_RES, A_SRV, A_SRV_OTHER,
        A_RDR, A_RDR_COPY, A_GET };
 #define F_SEP 1
@@ -89,7 +89,7 @@ static double hover_t;
 static Window tip; static XftDraw *tipd; static int tip_kind = -1;
 
 /* ---------- dialog ---------- */
-enum { D_NEWCARD, D_DELCARD, D_INFO, D_SERVER, D_COPYCARD };
+enum { D_NEWCARD, D_DELCARD, D_INFO, D_SERVER, D_COPYCARD, D_DIR };
 static struct { Window w; XftDraw *d; XIC ic; int open, kind, arg, wd, ht, bx[2]; char text[200], line[3][300]; } dlg;
 static XIM xim;
 
@@ -363,6 +363,8 @@ static void usb_start(const char *a0)
     if (!(usb_pid = fork())) {
         dup2(po[0], 0); dup2(pi[1], 1); close(pi[0]); close(po[1]);
         if (ConnectionNumber(dpy) > 2) close(ConnectionNumber(dpy));
+        if (getenv("SR_USB_PORT"))                       /* another client on this host has 7777 */
+            execlp(path, "srusb", "-c", "-n", SN, "-p", getenv("SR_USB_PORT"), srvname, (char *)0);
         execlp(path, "srusb", "-c", "-n", SN, srvname, (char *)0);
         perror(path); _exit(127);
     }
@@ -393,11 +395,15 @@ static void usb_line(char *l)
         snprintf(u->serial, sizeof u->serial, "%s", strcmp(ser, "-") ? ser : "");
         snprintf(u->name, sizeof u->name, "%s", l + off); u->size = sz;
         u->passed = !strcmp(st, "passed");
-        if (u->passed && was != 1) ui_msg(TR("%s: passed to the session", "%s: передан в сеанс"), u->name);
+        if (!strcmp(kind, "dir") && was == -1) ui_msg(TR("Folder %s: in the session as a flash drive", "Каталог %s — в сеансе как флешка"), u->name);
+        else if (u->passed && was != 1) ui_msg(TR("%s: passed to the session", "%s: передан в сеанс"), u->name);
         else if (!u->passed && was == 1) ui_msg(TR("%s: given back to this computer", "%s: возвращён этому компьютеру"), u->name);
         else if (was == -1) ui_msg(TR("%s: on this computer (the drives icon: pass to the session)", "%s: на этом компьютере (значок накопителей — передать в сеанс)"), u->name);
+    } else if (sscanf(l, "path %63s %n", sys, &off) == 1 && off && (u = ud_find(sys))) {
+        snprintf(u->path, sizeof u->path, "%s", l + off);
     } else if (sscanf(l, "del %63s", sys) == 1 && (u = ud_find(sys))) {
-        ui_msg(TR("%s: unplugged", "%s: вынут"), u->name);
+        if (!strcmp(u->kind, "dir")) ui_msg(TR("%s: given back (the changes are in the folder)", "%s: возвращён (изменения — в каталоге)"), u->name);
+        else ui_msg(TR("%s: unplugged", "%s: вынут"), u->name);
         *u = uds[--nud];
     } else if (!strncmp(l, "msg ", 4)) ui_msg("%s", l + 4);
     menus_refresh(); ui_status_redraw();
@@ -565,7 +571,7 @@ static int drives_items(struct mi *it, int n)
     for (i = 0; i < nud; i++) {
         fmt_size(uds[i].size, sz, sizeof sz);
         n = add(it, n, A_USB, i, F_CHK | (uds[i].passed ? F_ON : 0), sz, "%s%s", uds[i].name,
-                !strcmp(uds[i].kind, "cd") ? " (CD/DVD)" : "");
+                !strcmp(uds[i].kind, "cd") ? " (CD/DVD)" : !strcmp(uds[i].kind, "dir") ? TR(" (folder)", " (каталог)") : "");
     }
     return n;
 }
@@ -600,6 +606,8 @@ static int menu_build(int m, int arg, struct mi *it)
         break;
     case M_USB:
         n = drives_items(it, n);
+        n = SEP(n);
+        n = add(it, n, A_DIR, 0, usb_in < 0 && !mock ? F_DIS : 0, 0, "%s", TR("Pass a folder…", "Передать каталог…"));
         n = SEP(n);
         n = add(it, n, A_USB_AUTO, 0, F_CHK | (usb_auto ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), 0, "%s",
                 TR("Pass drives plugged in to the session", "Передавать вставленные накопители в сеанс"));
@@ -811,6 +819,12 @@ static int tip_lines(int kind, char l[][200], int *bold)
         if (!nud) { snprintf(l[n++], 200, "%s", TR("No USB drives on this computer", "На этом компьютере нет USB-накопителей")); *bold = 0; }
         for (i = 0; i < nud && n < 18; i++) {
             fmt_size(uds[i].size, sz, sizeof sz);
+            if (!strcmp(uds[i].kind, "dir")) {
+                snprintf(l[n++], 200, TR("%s (folder) — in the session", "%s (каталог) — в сеансе"), uds[i].name);
+                snprintf(l[n++], 200, "    %s", uds[i].path[0] ? uds[i].path : uds[i].name);
+                snprintf(l[n++], 200, TR("    serial %s  ·  volume %s", "    серийный %s  ·  том %s"), uds[i].serial, sz);
+                continue;
+            }
             snprintf(l[n++], 200, "%s%s — %s", uds[i].name, !strcmp(uds[i].kind, "cd") ? " (CD/DVD)" : "",
                      uds[i].passed ? TR("in the session", "в сеансе") : TR("on this computer", "на этом компьютере"));
             snprintf(l[n++], 200, "    %s, %s", uds[i].model[0] ? uds[i].model : uds[i].vp, sz);
@@ -1014,17 +1028,20 @@ static void dlg_draw(void)
     XSetForeground(dpy, ugc, px_menu); XFillRectangle(dpy, dlg.w, ugc, 0, 0, dlg.wd, dlg.ht);
     XSetForeground(dpy, ugc, px_line); XDrawRectangle(dpy, dlg.w, ugc, 0, 0, dlg.wd - 1, dlg.ht - 1);
     for (i = 0; i < 3; i++) if (dlg.line[i][0]) { text(dlg.d, &c_text, 16, y, dlg.line[i]); y += fh + 4; }
-    if (dlg.kind == D_NEWCARD || dlg.kind == D_SERVER || dlg.kind == D_COPYCARD) {
+    if (dlg.kind == D_NEWCARD || dlg.kind == D_SERVER || dlg.kind == D_COPYCARD || dlg.kind == D_DIR) {
+        const char *vt = dlg.text;                       /* a long text: its end */
+        while (*vt && textw(vt) > dlg.wd - 44) { vt++; while ((*vt & 0xc0) == 0x80) vt++; }
         y += 4;
         XSetForeground(dpy, ugc, px_white); XFillRectangle(dpy, dlg.w, ugc, 16, y, dlg.wd - 32, fh + 8);
         XSetForeground(dpy, ugc, px_blue); XDrawRectangle(dpy, dlg.w, ugc, 16, y, dlg.wd - 33, fh + 7);
-        text(dlg.d, &c_text, 21, y + 4, dlg.text);
-        XFillRectangle(dpy, dlg.w, ugc, 22 + textw(dlg.text), y + 4, 1, fh);
+        text(dlg.d, &c_text, 21, y + 4, vt);
+        XFillRectangle(dpy, dlg.w, ugc, 22 + textw(vt), y + 4, 1, fh);
     }
     for (i = 0; i < (dlg.kind == D_INFO ? 1 : 2); i++) {
         const char *s = i == 0 ? (dlg.kind == D_DELCARD ? TR("Delete", "Удалить") :
                                   dlg.kind == D_NEWCARD || dlg.kind == D_COPYCARD ? TR("Create", "Создать") :
-                                  dlg.kind == D_SERVER ? TR("Connect", "Подключить") : "OK")
+                                  dlg.kind == D_SERVER ? TR("Connect", "Подключить") :
+                                  dlg.kind == D_DIR ? TR("Pass", "Передать") : "OK")
                                : TR("Cancel", "Отмена");
         int x = dlg.wd - 16 - (i + 1) * bw - i * 8, yb = dlg.ht - 14 - (fh + 10);
         dlg.bx[i] = x;
@@ -1059,6 +1076,62 @@ static void dlg_open(int kind, int arg, const char *l1, const char *l2, const ch
     if (dlg.ic) XSetICFocus(dlg.ic);
     dlg.open = 1;
 }
+/* a folder as a flash drive of the session (srusb: dir PATH) */
+static void dir_pass(const char *t)
+{
+    char p[600]; const char *h = getenv("HOME");
+    if (t[0] == '~' && (t[1] == '/' || !t[1]) && h) snprintf(p, sizeof p, "%s%s", h, t + 1);
+    else snprintf(p, sizeof p, "%s", t);
+    conf_set("folder", p);
+    if (mock) {
+        struct ud *u = &uds[nud < 32 ? nud++ : 31]; const char *b = strrchr(p, '/');
+        memset(u, 0, sizeof *u); snprintf(u->sys, sizeof u->sys, "dir%d", nud); strcpy(u->kind, "dir");
+        strcpy(u->vp, "folder"); strcpy(u->serial, "SRDIR0123456789ABCDE"); u->passed = 1; u->size = 2164293632ULL;
+        snprintf(u->name, sizeof u->name, "%s", b && b[1] ? b + 1 : p); snprintf(u->path, sizeof u->path, "%s", p);
+        ui_msg(TR("Folder %s: in the session as a flash drive", "Каталог %s — в сеансе как флешка"), u->name);
+        menus_refresh();
+    } else usb_cmd("dir %s", p);
+}
+/* the folder is chosen in the dialog of zenity (a child: the window keeps working); without
+   zenity — the path is typed (D_DIR) */
+static int pick_fd = -1; static pid_t pick_pid; static char pick_buf[1024]; static int pick_n;
+static void dir_dialog(void)
+{
+    char v[600], start[620]; int po[2];
+    if (pick_fd >= 0) return;
+    if (!conf_get("folder", v, sizeof v)) snprintf(v, sizeof v, "%s", getenv("HOME") ? getenv("HOME") : "/");
+    snprintf(start, sizeof start, "%s/", v);
+    if (pipe(po)) return;
+    if (!(pick_pid = fork())) {
+        dup2(po[1], 1); close(po[0]); close(po[1]);
+        if (ConnectionNumber(dpy) > 2) close(ConnectionNumber(dpy));
+        /* its own dialog on our DISPLAY: through xdg-desktop-portal (GTK4) it would be shown by the
+           portal of the desktop session, on another display or desktop */
+        setenv("GDK_DEBUG", "no-portals", 1); setenv("GTK_USE_PORTAL", "0", 1);
+        execlp("zenity", "zenity", "--file-selection", "--directory", "--filename", start, "--title",
+               TR("A folder as a flash drive of the session", "Каталог — как флешка в сеансе"), (char *)0);
+        _exit(127);
+    }
+    close(po[1]);
+    if (pick_pid < 0) { close(po[0]); return; }
+    pick_fd = po[0]; pick_n = 0;
+    fcntl(pick_fd, F_SETFD, FD_CLOEXEC);
+}
+static void dir_pick_read(void)
+{
+    int n = read(pick_fd, pick_buf + pick_n, sizeof pick_buf - 1 - pick_n), st = 0;
+    if (n > 0) { pick_n += n; return; }
+    close(pick_fd); pick_fd = -1;
+    waitpid(pick_pid, &st, 0);
+    pick_buf[pick_n] = 0; pick_buf[strcspn(pick_buf, "\n")] = 0;
+    if (WIFEXITED(st) && WEXITSTATUS(st) == 127) {            /* no zenity: type the path */
+        char v[200];
+        dlg_open(D_DIR, 0, TR("A folder of this computer as a flash drive of the session.", "Каталог этого компьютера — как флешка в сеансе."),
+                 TR("Changes in the session come back to the folder. Path:", "Изменения в сеансе возвращаются в каталог. Путь:"), 0);
+        if (!conf_get("folder", v, sizeof v)) strcpy(v, "~/");
+        snprintf(dlg.text, sizeof dlg.text, "%s", v);
+    } else if (WIFEXITED(st) && !WEXITSTATUS(st) && pick_buf[0]) dir_pass(pick_buf);
+}
 static void dlg_close(int ok)
 {
     int kind = dlg.kind, arg = dlg.arg; char t[200];
@@ -1078,6 +1151,7 @@ static void dlg_close(int ok)
         dlg_open(D_INFO, 0, l1, TR("The token is in the clipboard. Register it for a user:", "Токен — в буфере обмена. Зарегистрируйте карту за пользователем:"), l3);
     } else if (kind == D_DELCARD) card_delete(arg);
     else if (kind == D_SERVER && t[0]) server_switch(t);
+    else if (kind == D_DIR && t[0]) dir_pass(t);
     ui_status_redraw();
 }
 static void dlg_key(XKeyEvent *e)
@@ -1093,7 +1167,7 @@ static void dlg_key(XKeyEvent *e)
         while (l > 0 && (dlg.text[l - 1] & 0xc0) == 0x80) l--;          /* UTF-8 continuation */
         if (l > 0) l--;
         dlg.text[l] = 0;
-    } else if (n > 0 && (unsigned char)b[0] >= ' ' && b[0] != 127 && strlen(dlg.text) + n < 60) {
+    } else if (n > 0 && (unsigned char)b[0] >= ' ' && b[0] != 127 && strlen(dlg.text) + n < (dlg.kind == D_DIR ? 190 : 60)) {
         b[n] = 0;
         if (!strchr(b, '\t')) strcat(dlg.text, b);
     }
@@ -1126,6 +1200,7 @@ static void do_action(int a, int arg)
     case A_LSYNC: lsync = !lsync; if (lsync) sync_layout(); break;
     case A_LFLIP: sgroup = !sgroup; sync_layout(); break;
     case A_USB: if (arg < nud) usb_cmd("%s %s", uds[arg].passed ? "release" : "pass", uds[arg].sys); break;
+    case A_DIR: dir_dialog(); break;
     case A_USB_AUTO: usb_auto = !usb_auto; usb_cmd("auto %d", usb_auto); break;
     case A_CARD: card_insert(arg); break;
     case A_RDR: card_from_reader(arg); break;
@@ -1373,11 +1448,13 @@ static void ui_fds(fd_set *rf, int *mx)
 {
     if (usb_in >= 0) { FD_SET(usb_in, rf); if (usb_in > *mx) *mx = usb_in; }
     if (msock >= 0) { FD_SET(msock, rf); if (msock > *mx) *mx = msock; }
+    if (pick_fd >= 0) { FD_SET(pick_fd, rf); if (pick_fd > *mx) *mx = pick_fd; }
 }
 static void ui_io(fd_set *rf)
 {
     if (usb_in >= 0 && FD_ISSET(usb_in, rf)) usb_read();
     if (msock >= 0 && FD_ISSET(msock, rf)) sv_read();
+    if (pick_fd >= 0 && FD_ISSET(pick_fd, rf)) dir_pick_read();
 }
 /* the session repainted less than the screen: it started with another resolution (srclient.c) */
 static void ui_session_size(void)

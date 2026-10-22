@@ -18,7 +18,11 @@
  *   -c: run by the window (srclient): events on stdout — "dev SYS host|passed disk|cd VID:PID SERIAL
  *   BYTES NAME", "del SYS", "msg TEXT"; commands on stdin — "pass SYS", "release SYS", "auto 0|1"
  *   (pass new devices when plugged in); exits when stdin is closed.
+ *   Folders as drives (vdisk.c): -f DIR (repeated), "dir PATH" on stdin ("release dirN"); the
+ *   changes made on the server come back to the folder. Tests without a server: -T DIR IMG (the
+ *   volume into a file), -S DIR IMG (IMG changed by mtools as the server's writes -> DIR).
  */
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -52,8 +56,10 @@
 #define E_FAIL  0xfff0fffbUL
 #define E_GONE  0xfff0fffeUL
 
+struct vdisk;
 struct dev {
-    int used, fd, n, devid, conf, nif, ifno[32];
+    int used, fd, n, devid, conf, nif, ifno[32], hidden;   /* hidden: a folder being plugged in again */
+    struct vdisk *v; time_t replug;                         /* v: a folder (vdisk.c), not a device */
     char sys[64], manuf[128], prod[128], serial[128], owner[64];
     unsigned char dd[18], cd[4096]; int cdlen;
 };
@@ -208,7 +214,7 @@ static int kv(const char *l, const char *k, char *v, int sz)
 static struct dev *dev_by_n(int n)
 {
     int i;
-    for (i = 0; i < NDEV; i++) if (devs[i].used && devs[i].n == n) return &devs[i];
+    for (i = 0; i < NDEV; i++) if (devs[i].used && !devs[i].hidden && devs[i].n == n) return &devs[i];
     return 0;
 }
 static void dm_line(char *l)
@@ -367,9 +373,11 @@ static void conf_filter(struct dev *d, const unsigned char *c, int n)
     if (d->cdlen >= 4) { d->cd[2] = d->cdlen; d->cd[3] = d->cdlen >> 8; }
 }
 
+static void vd_free(struct vdisk *v);
 static void dev_release(struct dev *d)
 {
     int i;
+    if (d->v) { vd_free(d->v); d->v = 0; d->used = 0; return; }
     for (i = 0; i < d->nif; i++) {
         struct usbdevfs_ioctl ic; unsigned ifn = d->ifno[i];
         ioctl(d->fd, USBDEVFS_RELEASEINTERFACE, &ifn);
@@ -469,6 +477,8 @@ static void hd_release(struct hd *h, const char *why)
     for (j = 0; j < NDEV; j++) if (devs[j].used && !strcmp(devs[j].sys, h->sys)) dev_gone(&devs[j], why);
     if (h->st == 2) h->st = 1;
 }
+#include "vdisk.c"
+
 static void scan(int first)
 {
     DIR *dd = opendir(SYS); struct dirent *e; char present[256][64]; int np = 0, i, j; time_t t = time(0);
@@ -509,12 +519,19 @@ static void scan(int first)
         else if (h->first) logm("%s: present at start, not passed (-a, -d)", h->sys);
     }
 }
-/* commands of the window (-c): pass SYS, release SYS, auto 0|1 */
+/* commands of the window (-c): pass SYS, release SYS, auto 0|1, dir PATH */
 static void command(char *l)
 {
-    char c[16], sys[64]; struct hd *h;
+    char c[16], sys[64]; struct hd *h; int i;
+    if (!strncmp(l, "dir ", 4)) { vd_add(l + 4); return; }
     if (sscanf(l, "%15s %63s", c, sys) < 2) return;
     if (!strcmp(c, "auto")) { autop = atoi(sys); return; }
+    if (!strcmp(c, "replug")) { vd_replug = atoi(sys); return; }
+    for (i = 0; i < NDEV; i++)
+        if (devs[i].used && devs[i].v && !strcmp(devs[i].sys, sys)) {
+            if (!strcmp(c, "release")) vd_release(&devs[i], "released");
+            return;
+        }
     if (!(h = hd_find(sys)) || !h->storage || !h->st) { event("msg %s: no such device", sys); return; }
     if (!strcmp(c, "pass")) hd_pass(h);
     else if (!strcmp(c, "release") && h->st == 2) { hd_release(h, "released"); hd_event(h); }
@@ -542,6 +559,12 @@ static void message(struct cl *c, unsigned char *m, int n)
     if (op == 0x34) { csend(c, m, n < 16 ? n : 16); return; }       /* heartbeat: echo */
     memcpy(o, m, 16);
     if (!d) st = E_GONE;
+    else if (d->v && op == 0xb4 && n >= 24) {                         /* a folder (vdisk.c) */
+        memcpy(o + 16, m + 16, 8); hl = 24;
+        st = vd_control(d, m + 16, m + 24, o + 24, &dl);
+    }
+    else if (d->v && op == 0x87) st = vd_bulk_out(d->v, m + 16, n - 16 < len ? n - 16 : len);
+    else if (d->v && op == 0x96) st = vd_bulk_in(d->v, o + 16, len > (int)sizeof o - 16 ? (int)sizeof o - 16 : len, &dl);
     else if (op == 0x61 || op == 0x62 || op == 0x36) {                /* open/close pipe, release */
         st = 0;
         if (op == 0x36) d->owner[0] = 0;
@@ -633,8 +656,10 @@ static void list(void)
 int main(int argc, char **argv)
 {
     int c, i, one = 1; struct sockaddr_in a; time_t last_try = 0, last_beat = 0;
-    char cb[1024]; int cn = 0;
-    while ((c = getopt(argc, argv, "n:p:ad:lvc")) != -1) {
+    char cb[1024]; int cn = 0, nf = 0; char *fdirs[8];
+    if (argc == 4 && !strcmp(argv[1], "-T")) return vd_test_dump(argv[2], argv[3]);
+    if (argc == 4 && !strcmp(argv[1], "-S")) return vd_test_sync(argv[2], argv[3]);
+    while ((c = getopt(argc, argv, "n:p:ad:lvcf:")) != -1) {
         if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
         else if (c == 'p') port = atoi(optarg);
         else if (c == 'a') all = 1;
@@ -642,10 +667,12 @@ int main(int argc, char **argv)
         else if (c == 'l') { list(); return 0; }
         else if (c == 'v') verbose = 1;
         else if (c == 'c') ctl = 1;
+        else if (c == 'f' && nf < 8) fdirs[nf++] = optarg;
         else optind = argc;
     }
     if (optind >= argc) {
-        fprintf(stderr, "usage: srusb [-n SN] [-p PORT] [-a] [-d VID:PID|SERIAL|BUS-PORT]... [-v] [-c] SERVER | srusb -l\n");
+        fprintf(stderr, "usage: srusb [-n SN] [-p PORT] [-a] [-d VID:PID|SERIAL|BUS-PORT]... [-f DIR]... [-v] [-c] SERVER\n"
+                        "       srusb -l | -T DIR IMG | -S DIR IMG\n");
         return 2;
     }
     server = argv[optind]; t0 = time(0);
@@ -658,6 +685,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "srusb: port %d: %s\n", port, strerror(errno)); return 1;
     }
     scan(1);
+    for (i = 0; i < nf; i++) vd_add(fdirs[i]);
     while (!quit) {
         struct pollfd pf[3 + NCL]; int np = 0; time_t t = time(0);
         if (dm < 0 && t - last_try >= 5) { last_try = t; dm_connect(); }
@@ -690,8 +718,11 @@ int main(int argc, char **argv)
         for (i = 0; i < NCL; i++)
             if (cls[i].fd >= 0 && pf[2 + i].revents & (POLLIN | POLLHUP | POLLERR)) cl_read(&cls[i]);
         scan(0);
+        vd_ticks();
     }
     logm("exit (signal %d): devices given back", quit);
-    for (i = 0; i < NDEV; i++) if (devs[i].used) dev_gone(&devs[i], "released");
+    for (i = 0; i < NDEV; i++)
+        if (devs[i].used && devs[i].v) vd_release(&devs[i], "released");
+        else if (devs[i].used) dev_gone(&devs[i], "released");
     return 0;
 }
