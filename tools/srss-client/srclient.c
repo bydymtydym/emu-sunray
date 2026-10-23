@@ -876,7 +876,7 @@ static int sn_lock(void)
     else snprintf(p, sizeof p, "/tmp/srclient-%s-%d.lock", SN, (int)getuid());
     if ((fd = open(p, O_RDWR | O_CREAT, 0600)) < 0) return 0;          /* cannot tell: go on */
     fcntl(fd, F_SETFD, FD_CLOEXEC);
-    if (flock(fd, LOCK_EX | LOCK_NB) < 0) { close(fd); return -1; }
+    if (lockf(fd, F_TLOCK, 0) < 0) { close(fd); return -1; }   /* POSIX: Solaris 10 has no flock */
     return 0;                                                          /* held while running */
 }
 static void connect_7009(void)
