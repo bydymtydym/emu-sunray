@@ -65,19 +65,17 @@ static struct sv svs[16]; static int nsv, msock = -1;
 struct cd { char tok[160], name[100]; };
 static struct cd cds[64]; static int ncd;
 static char cards_file[512];
-/* card readers of this host (PC/SC); card_rdr: the card in the session comes from reader N */
-struct rd { char name[128], atr[80], type[40], id[40]; int present; };
-static struct rd rds[8]; static int nrd, card_rdr = -1;
-/* emulated card types: only cards without a crypto processor (the server reads just the number);
-   each needs its ATR and answers in srclient.c (dcmd: controlSmartCard) */
-static const char *CTYPES[] = { "MicroPayflex" };
+/* card readers of this host: rds[], nrd, card_rdr, rdr_auto — srpcsc.c */
+/* emulated card types: the server reads just the number (its scripts use no crypto processor);
+   each needs its ATR and answers — srclient.c EMU */
+static const char *CTYPES[] = { "MicroPayflex", "acos3_16k" };
 #define NCTYPES (int)(sizeof CTYPES / sizeof CTYPES[0])
 
 /* ---------- menus ---------- */
 enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_HELP, M_RES, M_DEL, M_SRV, M_DRIVES, M_NEWTYPE, M_FDEL, M_LANG };
 enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_USB_SINK, A_DIR, A_FOLDER, A_FDEL, A_CARD, A_CARD_OUT,
        A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_RES_SESS, A_FS_RES, A_SRV, A_SRV_OTHER,
-       A_RDR, A_RDR_COPY, A_GET, A_ABOUT, A_CODES, A_LANG };
+       A_RDR, A_RDR_COPY, A_RDR_AUTO, A_RDR_MODE, A_GET, A_ABOUT, A_CODES, A_LANG };
 #define F_SEP 1
 #define F_DIS 2
 #define F_CHK 4                             /* check box */
@@ -408,7 +406,26 @@ static void card_from_reader(int r)
     card_rdr = r;
     snprintf(tok, sizeof tok, "%s.%s", rds[r].type[0] ? rds[r].type : "Asyncunknown", rds[r].id[0] ? rds[r].id : "0");
     card_put(tok);
-    ui_msg(TR("The card of %s: in the session", "Карта из ридера %s — в сеансе"), rds[r].name);
+    if (card_in || card_swap_t > 0 || mock)
+        ui_msg(TR("The card of %s: in the session", "Карта из ридера %s — в сеансе"), rds[r].name);
+    else ui_warn(TR("The card of %s: no connection to it (another program has it?)",
+                    "Карта из ридера %s: нет связи с ней (её заняла другая программа?)"), rds[r].name);
+}
+/* srpcsc.c: a card put into reader R — into the session (as into the slot of a DTU), or a note */
+static void rdr_inserted(int r)
+{
+    if (rdr_auto) card_from_reader(r);
+    else ui_msg(TR("A card in %s: Cards — to put it into the session", "Карта в ридере %s — в сеанс: меню Карты"), rds[r].name);
+}
+/* ... taken out of reader R: out of the session too, if it was there */
+static void rdr_removed(int r)
+{
+    if (card_rdr != r) return;
+    if (card_swap_t > 0) { card_swap_t = 0; card_rdr = -1; }      /* it was to go in after the other */
+    if (card_in) {
+        card(0);
+        ui_msg(TR("The card is out of %s: out of the session too", "Карта вынута из ридера %s — и из сеанса"), rds[r].name);
+    }
 }
 static void card_add(const char *tok, const char *name)
 {
@@ -917,6 +934,16 @@ static int menu_build(int m, int arg, struct mi *it)
         }
         for (i = 0; i < nrd; i++) if (rds[i].present && rds[i].id[0])
             n = add(it, n, A_RDR_COPY, i, 0, 0, TR("Copy the card of %s…", "Скопировать карту из %s…"), rds[i].name);
+        if (nrd) {
+            n = add(it, n, A_RDR_AUTO, 0, F_CHK | (rdr_auto ? F_ON : 0), 0, "%s",
+                    TR("A card put into a reader: into the session", "Карту, вставленную в ридер, — сразу в сеанс"));
+            /* adapted: the number read here, the server gets an old card of the type it knows (the card
+               stays free for this computer); as is: the server reads the card itself */
+            n = add(it, n, A_RDR_MODE, 0, F_RAD | (!rdr_asis ? F_ON : 0), 0, "%s",
+                    TR("Pass an adapted card (by its number)", "Передавать адаптированную карту (по номеру)"));
+            n = add(it, n, A_RDR_MODE, 1, F_RAD | (rdr_asis ? F_ON : 0), 0, "%s",
+                    TR("Pass the card as is", "Передавать карту как есть"));
+        }
         n = SEP(n);
         n = add(it, n, A_CARD_OUT, 0, card_in ? 0 : F_DIS, "Ctrl+Alt+Shift+C", "%s", TR("Remove the card", "Вынуть карту"));
         n = add(it, n, A_NONE, M_NEWTYPE, F_SUB, 0, "%s", TR("Create a card", "Создать карту"));
@@ -1206,6 +1233,8 @@ static int tip_lines(int kind, char l[][200], int *bold)
             snprintf(l[n++], 200, TR("Physical card: %s", "Физическая карта: %s"), rds[card_rdr].name);
             snprintf(l[n++], 200, "%s.%s", CARD, CARDID);
             snprintf(l[n++], 200, "ATR %s", rds[card_rdr].atr);
+            snprintf(l[n++], 200, "%s", rdr_pass() ? TR("as is: the server reads the card itself", "как есть: сервер читает карту сам")
+                                                   : TR("adapted: the number read here, the card stays free", "адаптированная: номер прочитан здесь, карта свободна"));
         } else {
             snprintf(l[n++], 200, TR("Virtual card%s%s", "Виртуальная карта%s%s"), c >= 0 && cds[c].name[0] ? ": " : "", c >= 0 ? cds[c].name : "");
             snprintf(l[n++], 200, "%s.%s", CARD, CARDID);
@@ -1632,6 +1661,12 @@ static void do_action(int a, int arg)
         break;
     case A_CARD: card_insert(arg); break;
     case A_RDR: card_from_reader(arg); break;
+    case A_RDR_AUTO: rdr_auto = !rdr_auto; conf_set("reader", rdr_auto ? 0 : "manual"); break;
+    case A_RDR_MODE:
+        if (rdr_asis == arg) break;
+        rdr_asis = arg; conf_set("reader_mode", arg ? "asis" : 0);
+        if (card_in && card_rdr >= 0) card_from_reader(card_rdr);   /* again, the other way */
+        break;
     case A_RDR_COPY:
         snprintf(l, sizeof l, TR("A virtual copy of the card in %s:", "Виртуальная копия карты из %s:"), rds[arg].name);
         snprintf(l2, sizeof l2, TR("%s.%s — name (for this list):", "%s.%s — название (для этого списка):"), rds[arg].type, rds[arg].id);
@@ -1772,6 +1807,8 @@ static void ui_init(int argc, char **argv)
         char v[16];
         cards_load(); folders_load(); sv_open();
         usb_sink = conf_get("unplug", v, sizeof v) && !strcmp(v, "answer");
+        rdr_auto = !(conf_get("reader", v, sizeof v) && !strcmp(v, "manual"));
+        rdr_asis = conf_get("reader_mode", v, sizeof v) && !strcmp(v, "asis");
     }
     ui_title();
     XMapWindow(dpy, win); XMapWindow(dpy, top); XFlush(dpy);

@@ -16,7 +16,7 @@
  *   selection) there — the text comes as pixels (srcopy.c) and goes to the local clipboard; -a: write sound (b1, 48 kHz stereo, signed 16 bit, host byte order;
  *   /dev/audio on Solaris is set up with AUDIO_SETINFO)
  *   Window (srui.c): menu bar and status bar — clipboard, layout, USB drives of this host (srusb),
- *   smart cards, full screen (Ctrl+Alt+Shift+F), resolution; Ctrl+Alt+Shift+M: the menu. -K: kiosk
+ *   smart cards (virtual, and the card readers of this host — srpcsc.c, PC/SC), full screen (Ctrl+Alt+Shift+F), resolution; Ctrl+Alt+Shift+M: the menu. -K: kiosk
  *   (full screen at the screen's resolution, no menu). -D SOCKET: debug channel (see dcmd, srctl.py).
  */
 #include <stdio.h>
@@ -63,10 +63,26 @@ static int card_emul;                 /* -e: answer the server's APDUs as the ca
    keyboard states (modifiers, HID; 0xff00 = toggle the session layout), sent one per 4 ms */
 static int paste_req;                 /* 1: wait for modifiers released, 2: selection requested */
 static unsigned short *pq; static int pqn, pqi, pqcap; static double pq_last;
-static int card_sel;                  /* emulated card: file 0002 selected */
+static int card_sel;                  /* emulated card: its file with the number selected */
 /* MicroPayflex (Schlumberger; Payflex-All.cfg / MicroPayflex.cfg): ATR history ends with 00a9,
    SELECT FILE 0002, READ RECORD 8 bytes = card ID */
 #define PAYFLEX_ATR "atr=3b6900002494010301000100a9 atr.hist_len=09 atr.hs=04"
+/* ACS ACOS3 (Acos3_16K.cfg, 2011: history of 14 bytes, 410138..., the issuer tag at 7): SELECT
+   FILE FF00 (MCU ID), READ RECORD 8 bytes = serial (CLA 80; CLA 00 — 6e00). Newer cards
+   have the tag one byte further — the script does not take them; emulated with this ATR */
+#define ACOS3_ATR "atr=3bbe11000041013806000c8053574d4c009000 atr.hist_len=0e atr.hs=05"
+/* emulated card types: the server's script reads the number — SELECT FILE fid, READ RECORD 8 */
+static const struct { const char *type, *atr, *sel, *fid, *rd; } EMU[] = {
+    { "MicroPayflex", PAYFLEX_ATR, "00a40000", "0002", "00b20000" },
+    { "acos3_16k", ACOS3_ATR, "80a40000", "ff00", "80b20000" },
+};
+#define NEMU (int)(sizeof EMU / sizeof EMU[0])
+static int emu_of(const char *type)    /* the emulation of a card type (others: as MicroPayflex) */
+{
+    int i;
+    for (i = 0; i < NEMU; i++) if (!strcmp(EMU[i].type, type)) return i;
+    return 0;
+}
 
 static int kbdlayout = 33;           /* -k: keyboard layout, HID country code (33 US, 23 Russia) */
 static Display *dpy;
@@ -602,21 +618,44 @@ static void ui_menu_key(void);
 enum { PC_QUEUED, PC_KEY, PC_CARD, PC_SESSION, PC_CONN };
 static void ui_paste(int why, int n);
 static void paste_cancel(int why);
+static void card(int insert);
+#include "srpcsc.c"
+/* the card of a reader goes to the server as is (its APDUs to the card): chosen so (menu Cards), or
+   no number of it known here (an unknown card: the server may know it); else adapted — emulated */
+static int rdr_pass(void) { return card_rdr >= 0 && (!rds[card_rdr].id[0] || rdr_asis); }
+/* the server reads the card (ATR + APDU): a card of a reader, or the emulated one (-e) — the ATR
+   fields; else 0 (the token TYPE.ID is stated directly). A reader's card with a number known here
+   is emulated (the card itself is not touched: programs of this host keep using it): a Payflex —
+   with its own ATR, others — as the old card of their type (EMU) */
+static const char *card_atr(char *b, int sz)
+{
+    if (!card_in) return 0;
+    if (card_rdr >= 0 && (rdr_pass() || rds[card_rdr].own)) {
+        atr_fields(rds[card_rdr].ab, rds[card_rdr].al, b, sz); return b;
+    }
+    if (card_rdr >= 0 || card_emul) return EMU[emu_of(CARD)].atr;
+    return 0;
+}
 static void card(int insert)
 {
-    char l[1024];
+    char l[1024], ab[160]; const char *atr;
     if (!*CARD || insert == card_in) return;
+    if (insert && rdr_pass() && sc_take(card_rdr) < 0) {
+        fprintf(stderr, "card: reader %s: cannot connect to the card\n", rds[card_rdr].name);
+        card_rdr = -1; return;
+    }
     paste_cancel(PC_CARD);
     /* removal of a card: "type=card id=0", as a DTU sends (dtu-s6.pcap) */
     sprintf(l, "infoReq _=1 event=remove fw=%s hw=%s id=%s namespace=IEEE802 pn=%d sn=%s "
             "state=connected type=%s\n", FW, HW, card_in ? "0" : SN, pn, SN, card_in ? "card" : "pseudo");
     tsend(l);
+    if (!insert) sc_drop();
     card_in = insert; tokseq++; card_sel = 0;
-    if (card_in && card_emul)             /* as a DTU: unknown card, the server reads it */
+    if ((atr = card_atr(ab, sizeof ab)))  /* as a DTU: unknown card, the server reads it */
         sprintf(l, "infoReq MTU=1500 _=1 %s barrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
                 "fw=%s hw=%s id=0x0000000000000000 initState=0 namespace=IEEE802 pn=%d sn=%s "
                 "startRes=%dx%d:%dx%d state=connected tokenSeq=%d type=Asyncunknown\n",
-                PAYFLEX_ATR, FW, HW, pn, SN, W, H, W, H, tokseq);
+                atr, FW, HW, pn, SN, W, H, W, H, tokseq);
     else
         sprintf(l, "infoReq MTU=1500 _=1 barrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
                 "fw=%s hw=%s id=%s initState=0 namespace=IEEE802 pn=%d sn=%s startRes=%dx%d:%dx%d "
@@ -814,16 +853,17 @@ static void connect_fail(const char *why, int code)
 }
 static void connect_done(void)
 {
-    char line[1024]; int e = 0; socklen_t el = sizeof e;
+    char line[1024], ab[160]; const char *atr; int e = 0; socklen_t el = sizeof e;
     if (getsockopt(tsock, SOL_SOCKET, SO_ERROR, (char *)&e, &el) < 0) e = errno;
     if (e) { connect_fail(strerror(e), e == ECONNREFUSED ? 22 : 27); return; }
     tconnecting = 0; dtu_fail = 0;
     fcntl(tsock, F_SETFL, fcntl(tsock, F_GETFL) & ~O_NONBLOCK);
-    sprintf(line, "infoReq MTU=1500 _=1 %sbarrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
+    atr = card_atr(ab, sizeof ab);
+    sprintf(line, "infoReq MTU=1500 _=1 %s%sbarrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
             "id=%s initState=1 pn=%d startRes=%dx%d:%dx%d state=disconnected tokenSeq=1 type=%s "
-            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", card_in && card_emul ? PAYFLEX_ATR " " : "",
-            !card_in ? SN : card_emul ? "0x0000000000000000" : CARDID, pn, W, H, W, H,
-            !card_in ? "pseudo" : card_emul ? "Asyncunknown" : CARD, FW, HW, SN);
+            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", atr ? atr : "", atr ? " " : "",
+            !card_in ? SN : atr ? "0x0000000000000000" : CARDID, pn, W, H, W, H,
+            !card_in ? "pseudo" : atr ? "Asyncunknown" : CARD, FW, HW, SN);
     tsend(line);
 }
 /* one SN, one client on this host: two with the same SN take the terminal from each other on the
@@ -892,6 +932,16 @@ static void ui_init(int argc, char **argv)
 static void ui_fullscreen(int on) { (void)on; }
 static void ui_menu_key(void) { }
 static void ui_card_changed(void) { }
+/* a card put into a reader: into the session, if none is there (the window: srui.c) */
+static void rdr_inserted(int r)
+{
+    if (card_in || !rdr_auto) return;
+    card_rdr = r;
+    snprintf(CARD, sizeof CARD, "%s", rds[r].type[0] ? rds[r].type : "Asyncunknown");
+    snprintf(CARDID, sizeof CARDID, "%s", rds[r].id[0] ? rds[r].id : "0");
+    card(1);
+}
+static void rdr_removed(int r) { if (card_in && card_rdr == r) card(0); }
 static void ui_status_redraw(void) { }
 static int ui_event(XEvent *e) { (void)e; return 0; }
 static void ui_fds(fd_set *rf, int *mx) { (void)rf; (void)mx; }
@@ -909,7 +959,8 @@ static void ui_paste(int why, int n) { (void)why; (void)n; }
      move X Y | click X Y [BUTTON] | dclick X Y | down BUTTON | up BUTTON   — DTU screen coordinates
      shot FILE          — the DTU screen (frame buffer) as PPM; state — resolution, session size, card,
                           connections
-     card in TYPE.ID | card out;  res WxH;  full 0|1;  usb pass|release SYS;  quit */
+     card in TYPE.ID | card out | card reader N (the card of reader N);  readers — the card readers;
+     res WxH;  full 0|1;  usb pass|release SYS;  quit */
 static int dsock = -1, dcl = -1, dn;
 static char dbuf[4096];
 struct dq { double t; int type, a, b; };    /* queued input: 0 mouse move a,b; 1 buttons a; 2 keyboard a=mods b=hid */
@@ -1001,12 +1052,27 @@ static void dcmd(char *l)
     else if (!strcmp(c, "card") && !strncmp(a1, "in", 2)) {
         char tok[200] = "", *dot; sscanf(rest, "%*s %199s", tok);
         if (!(dot = strchr(tok, '.'))) { dreply("err card in TYPE.ID"); return; }
+        card_rdr = -1;
         if (card_in) {                         /* another card: out now, in 2 s later */
             card(0); snprintf(card_swap_tok, sizeof card_swap_tok, "%s", tok); card_swap_t = now() + 2;
             dreply("ok swap"); return;
         }
         *dot = 0; snprintf(CARD, sizeof CARD, "%s", tok); snprintf(CARDID, sizeof CARDID, "%s", dot + 1);
         card(1); dreply("ok");
+    }
+    else if (!strcmp(c, "card") && !strcmp(a1, "reader") && sscanf(rest, "%*s %d", &x) == 1) {
+        if (x < 0 || x >= nrd || !rds[x].present) { dreply("err no card in reader %d", x); return; }
+        if (card_in) card(0);
+        card_rdr = x;
+        snprintf(CARD, sizeof CARD, "%s", rds[x].type[0] ? rds[x].type : "Asyncunknown");
+        snprintf(CARDID, sizeof CARDID, "%s", rds[x].id[0] ? rds[x].id : "0");
+        card(1); dreply(card_in ? "ok" : "err cannot connect to the card");
+    } else if (!strcmp(c, "readers")) {
+        char o[1200]; int k = 0, i;
+        for (i = 0; i < nrd && k < (int)sizeof o - 300; i++)
+            k += snprintf(o + k, sizeof o - k, " [%d|%s|%s|%s%s%s|%s]", i, rds[i].name, rds[i].present ? "in" : "empty",
+                          rds[i].type, rds[i].id[0] ? "." : "", rds[i].id, rds[i].atr);
+        dreply("ok %d%s", nrd, o);
     }
 #ifndef NO_UI
     else if (!strcmp(c, "res") && sscanf(rest, "%dx%d", &x, &y) == 2) { res_choose(x, y); dreply("ok"); }
@@ -1174,8 +1240,16 @@ int main(int argc, char **argv)
                 *nl = 0; while (l > 0 && !*s) { s++; l--; }
                 if (*s) fprintf(stderr, "S> %s\n", s);
                 if (!strncmp(s, "connInf", 7)) {
-                    char *q = strstr(s, " tokenSeq=");
+                    char *q = strstr(s, " tokenSeq="), *tq = strstr(s, " token=");
                     paste_cancel(PC_SESSION); dtu_denied = strstr(s, "access=denied") != 0;
+                    if (card_in && card_rdr >= 0 && tq && strncmp(tq + 7, "pseudo.", 7)) {
+                        char tk[200], *dot;                /* the card of a reader: its token, as the server read it */
+                        sscanf(tq + 7, "%199s", tk);
+                        if ((dot = strchr(tk, '.'))) {
+                            *dot = 0; snprintf(CARD, sizeof CARD, "%s", tk); snprintf(CARDID, sizeof CARDID, "%s", dot + 1);
+                            title(); ui_card_changed();
+                        }
+                    }
                     /* another session: clear the screen (a session started with a smaller resolution
                        repaints only its part), measure it by the repaint */
                     memset(fbuf, 0, (size_t)W * H * 3); dirty(0, 0, W, H); flush_screen();
@@ -1196,11 +1270,22 @@ int main(int argc, char **argv)
                     if ((q = strstr(s, " tag="))) sscanf(q + 5, "%63s", tag);
                     if ((q = strstr(s, " head="))) sscanf(q + 6, "%15s", head);
                     if ((q = strstr(s, " tdata="))) sscanf(q + 7, "%599s", td);
-                    if (card_emul && card_in) {
-                        if (!strcasecmp(head, "00a40000"))           /* SELECT FILE */
-                            st = (card_sel = !strcasecmp(td, "0002")) ? "9000" : "6a82";
-                        else if (!strcasecmp(head, "00b20000") && card_sel) { st = "9000"; rec = CARDID; }
-                        else if (strncasecmp(head, "00a4", 4)) st = "6d00";   /* INS not supported */
+                    if (card_in && rdr_pass()) {          /* the card of a reader: it answers */
+                        char r[700];
+                        if (!sc_control(s, r, sizeof r)) snprintf(r, sizeof r, "apdu_result=0 proc_byte=00 rec_len=0000 status=6f00");
+                        snprintf(line, sizeof line, "infoSmartCard _=1 %s fw=%s hw=%s namespace=IEEE802 pn=%d sn=%s tag=%s\n",
+                                 r, FW, HW, pn, SN, tag);
+                        tsend(line);
+                        tn -= nl + 1 - tbuf; memmove(tbuf, nl + 1, tn);
+                        continue;
+                    }
+                    if (card_in && (card_emul || card_rdr >= 0)) {
+                        int k = emu_of(CARD);
+                        if (!strcasecmp(head, EMU[k].sel))           /* SELECT FILE */
+                            st = (card_sel = !strcasecmp(td, EMU[k].fid)) ? "9000" : "6a82";
+                        else if (!strcasecmp(head, EMU[k].rd) && card_sel) { st = "9000"; rec = CARDID; }
+                        else if (strncasecmp(head, EMU[k].sel, 2)) st = "6e00";   /* CLA not supported */
+                        else if (strncasecmp(head + 2, "a4", 2)) st = "6d00";     /* INS not supported */
                     }
                     if (*rec)
                         sprintf(line, "infoSmartCard _=1 apdu_result=1 fw=%s hw=%s namespace=IEEE802 pn=%d "
@@ -1320,6 +1405,7 @@ int main(int argc, char **argv)
         }
         pq_step(); dq_step();
         ui_tick(t);
+        sc_poll(t);
         if (clip_t > 0) { if (t - clip_t > 4) clip_t = 0; else clip_take(); }
         if (sync_pend && !shiftmask && !nkeys) sync_layout();
         if (alen && t - alast > 0.1) { audio_out(); alen = 0; aseqn = 0xffffffff; }   /* end of sound */
