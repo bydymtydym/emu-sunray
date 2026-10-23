@@ -37,6 +37,7 @@
 #include <stdarg.h>
 #include <sys/un.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #ifdef __sun
 #include <sys/ioctl.h>
 #include <sys/audioio.h>
@@ -84,6 +85,8 @@ static int dx0, dy0, dx1, dy1;       /* dirty rectangle */
 static int sess_w, sess_h;           /* a session smaller than the screen (started with another resolution) */
 static double sess_t;                /* measuring it: the extent of the repaint after connInf, until then */
 static int tsock = -1, usock = -1;
+static int tconnecting; static double tconn_t;     /* 7009: connect() in progress (non-blocking), since */
+static double reconnect_t;
 /* one "newt" connection per server port: each Xsun session (a new one after card insert or
    logout) and utaudiod talk to the same DTU port, each with its own sequence numbers */
 struct conn {
@@ -310,8 +313,11 @@ static void flush_screen(void)
 /* ---------- protocol ---------- */
 static void tsend(const char *s)
 {
-    if (tsock < 0) return;                    /* -M */
-    if (write(tsock, s, strlen(s)) < 0) die("tcp write");
+    if (tsock < 0 || tconnecting) return;    /* -M; not yet connected: infoReq on connecting tells all */
+    if (write(tsock, s, strlen(s)) < 0) {   /* the server has gone (reset): connect again, as on EOF */
+        fprintf(stderr, "tcp write: %s: reconnect in 2 s\n", strerror(errno));
+        close(tsock); tsock = -1; memset(conns, 0, sizeof conns); cc = act = 0; reconnect_t = now() + 2;
+    }
 }
 static void usend(const unsigned char *payload, int n, int newround)
 {
@@ -587,10 +593,15 @@ static void ui_status_redraw(void);
 static void ui_fullscreen(int on);
 static void ui_menu_key(void);
 /* token events on TCP 7009, as a DTU does (dtu-s1.pcap): remove the current token, insert the new */
+/* the window's note on the paste: queued N characters (why 0), cancelled with N left (why: PC_*) */
+enum { PC_QUEUED, PC_KEY, PC_CARD, PC_SESSION, PC_CONN };
+static void ui_paste(int why, int n);
+static void paste_cancel(int why);
 static void card(int insert)
 {
     char l[1024];
     if (!*CARD || insert == card_in) return;
+    paste_cancel(PC_CARD);
     /* removal of a card: "type=card id=0", as a DTU sends (dtu-s6.pcap) */
     sprintf(l, "infoReq _=1 event=remove fw=%s hw=%s id=%s namespace=IEEE802 pn=%d sn=%s "
             "state=connected type=%s\n", FW, HW, card_in ? "0" : SN, pn, SN, card_in ? "card" : "pseudo");
@@ -654,6 +665,12 @@ static int ru_key(unsigned c, int *sh)
     if (l < 0x430 || l > 0x44f) return 0;
     return us_key((unsigned char)lat[l - 0x430], &s2);
 }
+static int pq_chars(int from)              /* characters queued from entry FROM (a key down each) */
+{
+    int i, n = 0;
+    for (i = from; i < pqn; i++) n += pq[i] != 0xff00 && (pq[i] & 0xff);
+    return n;
+}
 static void paste_text(const unsigned char *t, int n)
 {
     int i = 0, lay = sgroup, k, sh;
@@ -671,9 +688,22 @@ static void paste_text(const unsigned char *t, int n)
         else continue;                               /* not typeable */
         pq_add(sh ? 0x02 : 0, k); pq_add(0, 0);
     }
-    fprintf(stderr, "paste: %d characters queued\n", pqn / 2);
+    fprintf(stderr, "paste: %d characters queued\n", pq_chars(0));
+    if (pqn) ui_paste(PC_QUEUED, pq_chars(0));
 }
 static void sync_layout(void);
+/* the paste stops: a key of the user, the card out or in, another session, the connection lost —
+   the rest is not typed into what is there now (a login window, another user's session) */
+static void paste_cancel(int why)
+{
+    int left = pq_chars(pqi);
+    if (pqi >= pqn) return;
+    fprintf(stderr, "paste cancelled (%s): %d characters not typed\n",
+            why == PC_KEY ? "a key" : why == PC_CARD ? "card" : why == PC_SESSION ? "another session" : "connection lost", left);
+    pqn = pqi = 0; nkeys = 0; shiftmask = 0;
+    if (act) send_kbd();
+    ui_paste(why, left);
+}
 static void pq_step(void)
 {
     double t = now(); unsigned short v;
@@ -705,6 +735,10 @@ static void key(XKeyEvent *e, int down)
     /* first (Latin) group: the key, not the local layout — layouts are switched in the session */
     KeySym k = XkbKeycodeToKeysym(dpy, e->keycode, 0, 0); int m = modbit(k), c, i;
     if (getenv("SR_DEBUG")) fprintf(stderr, "key %s %s mods %02x\n", XKeysymToString(k), down ? "down" : "up", shiftmask);
+    if (pqi < pqn) {                          /* pasting: a key (Esc) stops it and is not sent */
+        if (down && !m) paste_cancel(PC_KEY);
+        return;
+    }
     if (m) {
         /* the session's switch: Shift_L pressed while only Alt is held (GKB grabs exactly
            Alt+Shift_L: with Ctrl too it does not switch) */
@@ -763,24 +797,61 @@ static void mock_screen(void)
     dirty(0, 0, W, H); flush_screen();
 }
 /* TCP 7009: (re)connect as a DTU after power on — the server gives the session again. A failed
-   connection is tried again every 3 s (reconnect_t), as a DTU does */
-static double reconnect_t;
-static void connect_7009(void)
+   connection is tried again every 3 s (reconnect_t), as a DTU does. connect() does not block the
+   window: in progress (tconnecting) until the socket is writable (connect_done) or 10 s (connect_check) */
+static char srvarg[128];             /* the server as given: a name not resolved yet - again on each try */
+static void connect_fail(const char *why)
 {
-    char line[1024];
+    fprintf(stderr, "connect %s:7009: %s, again in 3 s\n", srvname, why);
     if (tsock >= 0) close(tsock);
-    tn = 0; tokseq = 1; reconnect_t = 0;
-    if ((tsock = socket(AF_INET, SOCK_STREAM, 0)) < 0) die("socket");
-    if (connect(tsock, (struct sockaddr *)&srv, sizeof srv) < 0) {
-        fprintf(stderr, "connect %s:7009: %s, again in 3 s\n", inet_ntoa(srv.sin_addr), strerror(errno));
-        close(tsock); tsock = -1; reconnect_t = now() + 3; return;
-    }
+    tsock = -1; tconnecting = 0; reconnect_t = now() + 3;
+}
+static void connect_done(void)
+{
+    char line[1024]; int e = 0; socklen_t el = sizeof e;
+    if (getsockopt(tsock, SOL_SOCKET, SO_ERROR, (char *)&e, &el) < 0) e = errno;
+    if (e) { connect_fail(strerror(e)); return; }
+    tconnecting = 0;
+    fcntl(tsock, F_SETFL, fcntl(tsock, F_GETFL) & ~O_NONBLOCK);
     sprintf(line, "infoReq MTU=1500 _=1 %sbarrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
             "id=%s initState=1 pn=%d startRes=%dx%d:%dx%d state=disconnected tokenSeq=1 type=%s "
             "fw=%s hw=%s namespace=IEEE802 sn=%s\n", card_in && card_emul ? PAYFLEX_ATR " " : "",
             !card_in ? SN : card_emul ? "0x0000000000000000" : CARDID, pn, W, H, W, H,
             !card_in ? "pseudo" : card_emul ? "Asyncunknown" : CARD, FW, HW, SN);
     tsend(line);
+}
+/* one SN, one client on this host: two with the same SN take the terminal from each other on the
+   server without end (each connection drops the other's) and their srusb fight for the port */
+static int sn_busy;
+static int sn_lock(void)
+{
+    char p[256]; const char *d = getenv("XDG_RUNTIME_DIR"); int fd;
+    if (d && *d) snprintf(p, sizeof p, "%s/srclient-%s.lock", d, SN);
+    else snprintf(p, sizeof p, "/tmp/srclient-%s-%d.lock", SN, (int)getuid());
+    if ((fd = open(p, O_RDWR | O_CREAT, 0600)) < 0) return 0;          /* cannot tell: go on */
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    if (flock(fd, LOCK_EX | LOCK_NB) < 0) { close(fd); return -1; }
+    return 0;                                                          /* held while running */
+}
+static void connect_7009(void)
+{
+    if (sn_busy) return;
+    if (tsock >= 0) close(tsock);
+    tsock = -1; tn = 0; tokseq = 1; reconnect_t = 0; tconnecting = 0;
+    if (srvarg[0]) {                          /* a name: the resolver may answer now */
+        struct hostent *he = gethostbyname(srvarg);
+        if (!he) { connect_fail("unknown host"); return; }
+        memcpy(&srv.sin_addr, he->h_addr, 4); srvarg[0] = 0;
+        snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
+        title();
+    }
+    if ((tsock = socket(AF_INET, SOCK_STREAM, 0)) < 0) die("socket");
+    fcntl(tsock, F_SETFL, fcntl(tsock, F_GETFL) | O_NONBLOCK);
+    if (connect(tsock, (struct sockaddr *)&srv, sizeof srv) < 0) {
+        if (errno != EINPROGRESS) { connect_fail(strerror(errno)); return; }
+        tconnecting = 1; tconn_t = now(); return;
+    }
+    connect_done();
 }
 #ifndef NO_UI
 /* another screen resolution: the DTU "restarts" with a monitor of W x H */
@@ -821,6 +892,7 @@ static void ui_fds(fd_set *rf, int *mx) { (void)rf; (void)mx; }
 static void ui_io(fd_set *rf) { (void)rf; }
 static void ui_tick(double t) { (void)t; }
 static void ui_session_size(void) { }
+static void ui_paste(int why, int n) { (void)why; (void)n; }
 #endif
 
 /* ---------- debug channel (-D PATH): a Unix socket, one command per line, answer "ok ..." / "err ..."
@@ -933,7 +1005,10 @@ static void dcmd(char *l)
 #ifndef NO_UI
     else if (!strcmp(c, "res") && sscanf(rest, "%dx%d", &x, &y) == 2) { res_choose(x, y); dreply("ok"); }
     else if (!strcmp(c, "full")) { ui_fullscreen(atoi(a1)); dreply("ok"); }
-    else if (!strcmp(c, "usb")) { char sys[64] = ""; sscanf(rest, "%*s %63s", sys); usb_cmd("%s %s", a1, sys); dreply("ok"); }
+    else if (!strcmp(c, "usb")) {              /* usb CMD ARG: ARG to the end of the line (a path with spaces) */
+        const char *arg = rest + strspn(rest, " "); arg += strcspn(arg, " "); arg += strspn(arg, " ");
+        usb_cmd("%s %s", a1, arg); dreply("ok");
+    }
 #endif
     else if (!strcmp(c, "quit")) { dreply("ok"); exit(0); }
     else dreply("err unknown: %s", l);
@@ -1040,12 +1115,22 @@ int main(int argc, char **argv)
     for (c = 8 << 20; c >= 256 << 10; c /= 2)
         if (setsockopt(usock, SOL_SOCKET, SO_RCVBUF, (char *)&c, sizeof c) == 0) break;
     al = sizeof a; getsockname(usock, (struct sockaddr *)&a, &al); pn = ntohs(a.sin_port);
+    if (!mock && sn_lock() < 0) {
+        fprintf(stderr, "terminal %s: another srclient on this host has it: not connecting\n", SN);
+#ifdef NO_UI
+        return 1;
+#endif
+        sn_busy = 1;
+    }
     if (mock) snprintf(srvname, sizeof srvname, "%s", argv[optind]);
     else {
-        if (!(he = gethostbyname(argv[optind]))) { fprintf(stderr, "unknown host\n"); return 1; }
         memset(&srv, 0, sizeof srv); srv.sin_family = AF_INET; srv.sin_port = htons(7009);
-        memcpy(&srv.sin_addr, he->h_addr, 4);
-        snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
+        if ((he = gethostbyname(argv[optind]))) {
+            memcpy(&srv.sin_addr, he->h_addr, 4);
+            snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
+        } else {                              /* no network yet, the resolver away: tried again every 3 s */
+            snprintf(srvarg, sizeof srvarg, "%s", argv[optind]); snprintf(srvname, sizeof srvname, "%s", argv[optind]);
+        }
         connect_7009();
     }
     title();                                  /* with the server */
@@ -1054,22 +1139,25 @@ int main(int argc, char **argv)
     if (dpath) dbg_open(dpath);
 
     for (;;) {
-        fd_set rf; struct timeval tv; int r, mfd; double t;
-        FD_ZERO(&rf); FD_SET(usock, &rf); FD_SET(xfd, &rf);
-        if (tsock >= 0) FD_SET(tsock, &rf);
+        fd_set rf, wf; struct timeval tv; int r, mfd; double t;
+        FD_ZERO(&rf); FD_ZERO(&wf); FD_SET(usock, &rf); FD_SET(xfd, &rf);
+        if (tsock >= 0) FD_SET(tsock, tconnecting ? &wf : &rf);
         mfd = tsock > usock ? tsock : usock; if (xfd > mfd) mfd = xfd;
         ui_fds(&rf, &mfd);
         if (dsock >= 0) { FD_SET(dsock, &rf); if (dsock > mfd) mfd = dsock; }
         if (dcl >= 0) { FD_SET(dcl, &rf); if (dcl > mfd) mfd = dcl; }
         tv.tv_sec = 0; tv.tv_usec = XPending(dpy) ? 0 : pqi < pqn || ndq ? 4000 : 50000;
-        r = select(mfd + 1, &rf, 0, 0, &tv);
+        r = select(mfd + 1, &rf, &wf, 0, &tv);
         if (r < 0 && errno != EINTR) die("select");
+        if (r > 0 && tsock >= 0 && tconnecting && FD_ISSET(tsock, &wf)) connect_done();
+        if (tsock >= 0 && tconnecting && now() - tconn_t > 10) connect_fail("timed out");
         if (r > 0) ui_io(&rf);
         if (r > 0) dbg_io(&rf);
         if (r > 0 && tsock >= 0 && FD_ISSET(tsock, &rf)) {
             int n = read(tsock, tbuf + tn, sizeof tbuf - 1 - tn); char *nl;
             if (n <= 0) {                          /* as a DTU: connect again */
                 fprintf(stderr, "server closed the connection: reconnect in 2 s\n");
+                paste_cancel(PC_CONN);
                 close(tsock); tsock = -1; memset(conns, 0, sizeof conns); cc = act = 0;
                 reconnect_t = now() + 2;
                 continue;
@@ -1081,6 +1169,7 @@ int main(int argc, char **argv)
                 if (*s) fprintf(stderr, "S> %s\n", s);
                 if (!strncmp(s, "connInf", 7)) {
                     char *q = strstr(s, " tokenSeq=");
+                    paste_cancel(PC_SESSION);
                     /* another session: clear the screen (a session started with a smaller resolution
                        repaints only its part), measure it by the repaint */
                     memset(fbuf, 0, (size_t)W * H * 3); dirty(0, 0, W, H); flush_screen();

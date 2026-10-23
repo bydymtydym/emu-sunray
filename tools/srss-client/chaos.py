@@ -14,7 +14,8 @@ import argparse, os, random, shutil, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
-CARDS = ["MicroPayflex.0000beef0000c001", "MicroPayflex.442ef6d11f7b409e", "MicroPayflex.0000dead00000bad"]
+# test tokens only: a card of the user's own emulator would take their session to the test terminal
+CARDS = ["MicroPayflex.0000beef0000c001", "MicroPayflex.0000dead00000bae", "MicroPayflex.0000dead00000bad"]
 RES = ["1024x768", "1280x1024", "1280x900", "1600x900", "800x600"]
 
 

@@ -46,6 +46,8 @@ static char usb_buf[4096]; static int usb_n;
 static pid_t usb_pid; static const char *argv0; static int usb_tried;
 static double usb_restart_t, usb_restart_w; static int usb_restarts;
 static char usb_repass[32][600]; static int nrepass;     /* "/path" — a folder, otherwise sysfs name */
+static int usb_clean;                    /* srusb said "exit": gives everything back, folders' changes applied */
+static void usb_snap(void);
 
 /* ---------- servers (SRSS announcements) ---------- */
 struct sv { char addr[32], host[64], ifs[3][80]; int nif, sessions, idles, cpus, clock; double load, seen;
@@ -109,6 +111,13 @@ static unsigned long pix(unsigned rgb)
     c.flags = DoRed | DoGreen | DoBlue;
     XAllocColor(dpy, DefaultColormap(dpy, DefaultScreen(dpy)), &c);
     return c.pixel;
+}
+static void ui_paste(int why, int n)
+{
+    if (why == PC_QUEUED) ui_msg(TR("Pasting %d characters (Esc: stop)", "Вставка: %d символов (Esc — остановить)"), n);
+    else ui_msg(TR("Paste stopped (%s): %d characters not typed", "Вставка остановлена (%s): не набрано символов: %d"),
+                why == PC_KEY ? TR("a key", "клавиша") : why == PC_CARD ? TR("card", "карта") :
+                why == PC_SESSION ? TR("another session", "другой сеанс") : TR("connection lost", "нет связи"), n);
 }
 static void xcol(XftColor *c, unsigned rgb)
 {
@@ -182,17 +191,17 @@ static void cards_save(void)
 }
 static void cards_load(void)
 {
-    FILE *f; char l[400], t[300]; int first = 0;
+    FILE *f; char l[400], t[300]; int first = 0, cont = 0;
     const char *h = getenv("HOME");
     if (mock) return;
     snprintf(cards_file, sizeof cards_file, "%s/.config/srclient/cards.tsv", h ? h : ".");
     ncd = 0;
-    if (!(f = fopen(cards_file, "r"))) first = 1;
+    if (!(f = fopen(cards_file, "r"))) first = errno == ENOENT;   /* unreadable: not written over */
     else {
         while (fgets(l, sizeof l, f) && ncd < 64) {
-            char *tab, *e = l + strcspn(l, "\r\n");
-            *e = 0;
-            if (!l[0] || l[0] == '#' || !strchr(l, '.')) continue;
+            char *tab, *e = l + strcspn(l, "\r\n"); int c = cont;
+            cont = !strchr(l, '\n') && strlen(l) == sizeof l - 1; *e = 0;
+            if (c || cont || !l[0] || l[0] == '#' || !strchr(l, '.')) continue;
             tab = strchr(l, '\t');
             if (tab) *tab++ = 0;
             snprintf(cds[ncd].tok, sizeof cds[ncd].tok, "%s", l);
@@ -237,13 +246,14 @@ static void folders_save(void)
 }
 static void folders_load(void)
 {
-    char p[512], l[700]; FILE *f;
+    char p[512], l[700]; FILE *f; int cont = 0;
     if (mock) return;
     folders_file(p, sizeof p); nfo = 0;
     if (!(f = fopen(p, "r"))) return;
     while (fgets(l, sizeof l, f) && nfo < 32) {
-        l[strcspn(l, "\r\n")] = 0;
-        if (l[0] != '/') continue;
+        int c = cont;                        /* a line longer than l: dropped */
+        cont = !strchr(l, '\n') && strlen(l) == sizeof l - 1; l[strcspn(l, "\r\n")] = 0;
+        if (c || cont || l[0] != '/' || strlen(l) >= sizeof fos[0].path) continue;
         snprintf(fos[nfo].path, sizeof fos[nfo].path, "%s", l); folder_serial(l, fos[nfo].serial, sizeof fos[nfo].serial);
         nfo++;
     }
@@ -265,12 +275,22 @@ static struct ud *folder_ud(int i)
     for (k = 0; k < nud; k++) if (!strcmp(uds[k].kind, "dir") && !strcmp(uds[k].path, fos[i].path)) return &uds[k];
     return 0;
 }
-/* the path to show: ~ for the home directory */
+/* the path to show: ~ for the home directory, a long one with "…" in the middle (the menu and the
+   tooltip within the window) */
 static const char *folder_show(int i)
 {
-    static char b[620]; const char *h = getenv("HOME"); int hl = h ? strlen(h) : 0;
+    static char b[620]; const char *h = getenv("HOME"); int hl = h ? strlen(h) : 0, n = 0, k, head, tail;
+    unsigned char *q;
     if (hl && !strncmp(fos[i].path, h, hl) && (fos[i].path[hl] == '/' || !fos[i].path[hl])) snprintf(b, sizeof b, "~%s", fos[i].path + hl);
     else snprintf(b, sizeof b, "%s", fos[i].path);
+    for (q = (unsigned char *)b; *q; q++) n += (*q & 0xc0) != 0x80;          /* characters */
+    if (n > 64) {                            /* the first 24 and the last 36 characters */
+        for (q = (unsigned char *)b, k = 0; *q && !(k == 24 && (*q & 0xc0) != 0x80); q++) k += (*q & 0xc0) != 0x80;
+        head = q - (unsigned char *)b;
+        for (k = 0; *q && !(k == n - 24 - 36 && (*q & 0xc0) != 0x80); q++) k += (*q & 0xc0) != 0x80;
+        tail = strlen((char *)q);
+        memmove(b + head + 3, q, tail + 1); memcpy(b + head, "\xe2\x80\xa6", 3);
+    }
     return b;
 }
 
@@ -282,23 +302,31 @@ static void conf_path(char *p, int sz)
 }
 static int conf_get(const char *k, char *v, int sz)
 {
-    char p[512], l[300]; FILE *f; int kl = strlen(k), r = 0;
+    char p[512], l[1024]; FILE *f; int kl = strlen(k), r = 0, cont = 0;
     conf_path(p, sizeof p);
     if (!(f = fopen(p, "r"))) return 0;
-    while (fgets(l, sizeof l, f))
-        if (!strncmp(l, k, kl) && l[kl] == '=') { l[strcspn(l, "\r\n")] = 0; snprintf(v, sz, "%s", l + kl + 1); r = 1; }
+    while (fgets(l, sizeof l, f)) {          /* a line longer than l: its rest is not a line */
+        int whole = strchr(l, '\n') || strlen(l) < sizeof l - 1, c = cont;
+        cont = !whole;
+        if (c || !whole || strncmp(l, k, kl) || l[kl] != '=') continue;
+        l[strcspn(l, "\r\n")] = 0; snprintf(v, sz, "%s", l + kl + 1); r = 1;
+    }
     fclose(f);
     return r;
 }
 static void conf_set(const char *k, const char *v)
 {
-    char p[512], t[520], d[512], l[300]; FILE *f, *o; int kl = strlen(k);
+    char p[512], t[520], d[512], l[1024]; FILE *f, *o; int kl = strlen(k), cont = 0;
     if (mock) return;
     conf_path(p, sizeof p); snprintf(t, sizeof t, "%s.new", p);
     snprintf(d, sizeof d, "%s", p); *strrchr(d, '/') = 0; mkdir(d, 0755);
     if (!(o = fopen(t, "w"))) return;
     if ((f = fopen(p, "r"))) {
-        while (fgets(l, sizeof l, f)) if (strncmp(l, k, kl) || l[kl] != '=') fputs(l, o);
+        while (fgets(l, sizeof l, f)) {      /* too long lines: dropped */
+            int whole = strchr(l, '\n') || strlen(l) < sizeof l - 1, c = cont;
+            cont = !whole;
+            if (!c && whole && (strncmp(l, k, kl) || l[kl] != '=')) fputs(l, o);
+        }
         fclose(f);
     } else fprintf(o, "# srclient settings (the window menu writes them)\n");
     fprintf(o, "%s=%s\n", k, v);
@@ -395,8 +423,9 @@ static void card_delete(int i)
 static void usb_cmd(const char *f, ...) __attribute__((format(printf, 1, 2)));
 static void usb_cmd(const char *f, ...)
 {
-    char l[300]; va_list ap; int n;
+    char l[1000]; va_list ap; int n;
     va_start(ap, f); n = vsnprintf(l, sizeof l - 1, f, ap); va_end(ap);
+    if (n >= (int)sizeof l - 1) return;      /* too long: not cut (dir_pass keeps paths shorter) */
     if (mock) {                              /* the made-up drives: pass / give back at once */
         char c[16], sys[64]; int i;
         if (sscanf(l, "%15s %63s", c, sys) == 2)
@@ -454,6 +483,7 @@ static void usb_line(char *l)
 {
     char sys[64], st[16], kind[8], vp[16], ser[128]; unsigned long long sz; int off = 0; struct ud *u;
     fprintf(stderr, "srusb> %s\n", l);
+    if (!strcmp(l, "exit")) { usb_snap(); usb_clean = 1; return; }
     if (sscanf(l, "dev %63s %15s %7s %15s %127s %llu %n", sys, st, kind, vp, ser, &sz, &off) >= 6 && off) {
         int was;
         if (!(u = ud_find(sys))) {
@@ -487,25 +517,32 @@ static void usb_line(char *l)
     } else if (!strncmp(l, "msg ", 4)) ui_msg("%s", l + 4);
     menus_refresh(); ui_status_redraw();
 }
+static void usb_snap(void)              /* what is passed now: to be passed again after a restart */
+{
+    int i;
+    for (i = nrepass = 0; i < nud && nrepass < 32; i++)
+        if (uds[i].passed) snprintf(usb_repass[nrepass++], 600, "%s", !strcmp(uds[i].kind, "dir") ? uds[i].path : uds[i].sys);
+}
 /* srusb died: started again in 2 s (at most 5 times a minute), the drives passed then are passed
    again (folders at once, flash drives when srusb lists them) — a folder's changes not yet applied
    are lost with srusb */
 static void usb_read(void)
 {
-    int n = read(usb_in, usb_buf + usb_n, sizeof usb_buf - 1 - usb_n), i; char *nl;
+    int n = read(usb_in, usb_buf + usb_n, sizeof usb_buf - 1 - usb_n); char *nl;
     if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
         close(usb_in); usb_in = -1; close(usb_out); usb_out = -1;
         waitpid(usb_pid, 0, WNOHANG);
-        for (i = nrepass = 0; i < nud && nrepass < 32; i++)
-            if (uds[i].passed) snprintf(usb_repass[nrepass++], 600, "%s", !strcmp(uds[i].kind, "dir") ? uds[i].path : uds[i].sys);
+        if (!usb_clean) usb_snap();
         nud = 0;
         if (now() - usb_restart_w > 60) { usb_restart_w = now(); usb_restarts = 0; }
         if (usb_restarts++ < 5) {
             usb_restart_t = now() + 2;
-            ui_msg("%s", TR("srusb exited: restarting (folders' changes not yet applied are lost)",
-                            "srusb завершился — перезапуск (неперенесённые изменения каталогов потеряны)"));
+            if (usb_clean) ui_msg("%s", TR("srusb stopped: restarting", "srusb остановлен — перезапуск"));
+            else ui_msg("%s", TR("srusb exited: restarting (folders' changes not yet applied are lost)",
+                                 "srusb завершился — перезапуск (неперенесённые изменения каталогов потеряны)"));
         } else ui_msg("%s", TR("USB passthrough stopped (srusb exits again and again, see the log)",
                                "Проброс USB остановлен (srusb завершается снова и снова, см. журнал)"));
+        usb_clean = 0;
         menus_refresh(); ui_status_redraw(); return;
     }
     if (n < 0) return;
@@ -584,7 +621,7 @@ static void server_switch(const char *addr)
     if (!strcmp(addr, srvname)) return;
     if (!mock) {
         if (!(he = gethostbyname(addr))) { ui_msg(TR("Unknown server: %s", "Неизвестный сервер: %s"), addr); return; }
-        memcpy(&srv.sin_addr, he->h_addr, 4);
+        memcpy(&srv.sin_addr, he->h_addr, 4); srvarg[0] = 0;
     }
     snprintf(srvname, sizeof srvname, "%s", mock ? addr : inet_ntoa(srv.sin_addr));
     fprintf(stderr, "server -> %s\n", srvname);
@@ -1200,9 +1237,14 @@ static void dlg_open(int kind, int arg, const char *l1, const char *l2, const ch
 /* a folder as a flash drive of the session (srusb: dir PATH) */
 static void dir_pass(const char *t)
 {
-    char p[600]; const char *h = getenv("HOME");
-    if (t[0] == '~' && (t[1] == '/' || !t[1]) && h) snprintf(p, sizeof p, "%s%s", h, t + 1);
-    else snprintf(p, sizeof p, "%s", t);
+    char p[600]; const char *h = getenv("HOME"); int n;
+    if (t[0] == '~' && (t[1] == '/' || !t[1]) && h) n = snprintf(p, sizeof p, "%s%s", h, t + 1);
+    else n = snprintf(p, sizeof p, "%s", t);
+    if (n >= (int)sizeof p) {                /* a folder list line, a command: not cut */
+        ui_msg(TR("The folder path is too long (%d bytes, at most %d)", "Слишком длинный путь каталога (%d байт, не больше %d)"),
+               n, (int)sizeof p - 1);
+        return;
+    }
     conf_set("folder", p);
     folder_add(p);
     if (mock) {
@@ -1607,7 +1649,12 @@ static void ui_session_size(void)
 static void ui_tick(double t)
 {
     static double last_sb;
-    if (!usb_tried && !kiosk && !mock && srvname[0]) { usb_tried = 1; usb_start(argv0); menus_refresh(); ui_status_redraw(); }
+    if (!usb_tried && !kiosk && !mock && srvname[0]) {
+        usb_tried = 1;
+        if (sn_busy) ui_msg(TR("Terminal %s is running already on this computer (another window): not connecting",
+                               "Терминал %s уже запущен на этом компьютере (другое окно) — подключения нет"), SN);
+        else { usb_start(argv0); menus_refresh(); ui_status_redraw(); }
+    }
     if (usb_restart_t && t >= usb_restart_t && usb_in < 0) {
         int k;
         usb_restart_t = 0; usb_start(argv0);

@@ -757,6 +757,7 @@ int main(int argc, char **argv)
         lost_check();
     }
     logm("exit (signal %d): devices given back", quit);
+    event("exit");                       /* srclient: what is passed now is to be passed again */
     for (i = 0; i < NDEV; i++)
         if (devs[i].used && devs[i].v) vd_release(&devs[i], "released");
         else if (devs[i].used) dev_gone(&devs[i], "released");

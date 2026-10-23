@@ -24,6 +24,7 @@
 #include <sys/time.h>
 #include <limits.h>
 #include <linux/falloc.h>
+#include <sys/file.h>
 
 #define VD_SEC 512
 #define VD_PART 2048ULL                  /* the partition starts here */
@@ -42,6 +43,8 @@ struct vn {                              /* a file or directory of the volume */
     unsigned long long size;
     unsigned first, fdt;                 /* first cluster (0: an empty file), FAT date << 16 | time */
     int match, tmp; char *cur;           /* vd_sync */
+    long long hsz, hmt, hino;            /* the file on this host as the volume took it: changed since -
+                                            the session's version does not overwrite it */
 };
 struct vdisk {
     char path[PATH_MAX], label[12], serial[24];
@@ -56,6 +59,7 @@ struct vdisk {
     double lastw, lastscan; int dirty, syncnow, waiting;     /* waiting: plugged in, the server not yet here */
     double gone_t;                       /* the folder missing when its changes were to be applied: since */
     unsigned long long sig;              /* the folder tree as it was seen */
+    int lk[64], nlk;                     /* flock: the folder exclusive, the folders above it shared */
     /* Bulk-Only Transport: st 0 command, 1 data in, 2 data out, 3 status */
     int st, stall; unsigned tag, dlen, residue; unsigned char status, sk, asc, ascq, op;
     unsigned char *buf; unsigned bcap, blen, bpos; unsigned long long lba; unsigned cnt;
@@ -185,6 +189,18 @@ static int vd_node(struct vdisk *v, const char *name, int parent, int dir, unsig
     n->name = strdup(name); n->parent = parent; n->dir = dir; n->size = dir ? 0 : size; n->fdt = fat_dt(mt);
     return v->nn++;
 }
+static void vd_hstat(struct vn *n, const struct stat *s)
+{
+    n->hsz = s->st_size; n->hmt = s->st_mtim.tv_sec * 1000000000LL + s->st_mtim.tv_nsec; n->hino = s->st_ino;
+}
+/* 1: the file of node n at p has changed on this host since the volume took it (gone: 0) */
+static int vd_hchanged(const struct vn *n, const char *p)
+{
+    struct stat s; struct vn x;
+    if (lstat(p, &s) < 0) return 0;
+    vd_hstat(&x, &s);
+    return x.hsz != n->hsz || x.hmt != n->hmt || x.hino != n->hino;
+}
 /* a name as FAT compares it: case folded (Latin, Cyrillic), hashed */
 static unsigned long long fold_hash(const char *name)
 {
@@ -230,7 +246,7 @@ static void vd_walk(struct vdisk *v, const char *dp, int parent, int depth, int 
             m[3] = s.st_ctime; m[4] = s.st_mode;     /* chmod: unreadable now — plug in anew */
             v->sig += fnv(m, sizeof m, h);                   /* a sum: the order does not matter */
         }
-        if (build) i = vd_node(v, e->d_name, parent, isdir, s.st_size, s.st_mtime);
+        if (build) { i = vd_node(v, e->d_name, parent, isdir, s.st_size, s.st_mtime); vd_hstat(&v->nd[i], &s); }
         if (isdir) vd_walk(v, p, i, depth + 1, build, count);
     }
     closedir(dd);
@@ -579,13 +595,16 @@ static void vd_sync(struct vdisk *v)
     for (i = v->nn - 1; i >= 1; i--) {
         if (v->nd[i].match >= 0) continue;
         vd_opath(v, i, p, sizeof p);
+        if (!v->nd[i].dir && vd_hchanged(&v->nd[i], p)) {
+            logm("%s: deleted on the server, changed on this host: kept", p); ncoll++; continue;
+        }
         if ((v->nd[i].dir ? rmdir(p) : unlink(p)) < 0 && errno != ENOENT) {
             logm("%s: delete %s: %s", v->path, p, strerror(errno)); nerr++;
         } else { ndel++; logm("deleted on the server: %s", p); }
     }
     /* 3: the new tree in order (parents first): new directories, moved in, file contents */
     for (j = 1; j < n; j++) {
-        struct ne *x = &e[j];
+        struct ne *x = &e[j]; int conf = 0;
         i = x->old;
         if (i >= 0 && v->nd[i].tmp) {
             snprintf(q, sizeof q, "%s/.srusb-move-%d", v->path, i);
@@ -598,12 +617,18 @@ static void vd_sync(struct vdisk *v)
             else { nnew++; logm("new on the server: %s/", x->path); }
         }
         if (x->dir) continue;
+        if (i >= 0 && vd_changed(v, x, i) && vd_hchanged(&v->nd[i], x->path)) {
+            /* changed on both sides: this host's file is kept, the session's goes next to it */
+            logm("%s: changed on the server and on this host: kept, the session's file -> .from-session", x->path);
+            i = -1; conf = 1;
+        }
         if (i < 0) {                         /* new: a file of this host not in the volume is kept */
             struct stat hs; int k; char *base = strdup(x->path);
             for (k = 1; lstat(x->path, &hs) == 0 && k < 100; k++) {
                 char *np = malloc(strlen(base) + 32);
                 sprintf(np, k == 1 ? "%s.from-session" : "%s.from-session%d", base, k);
-                if (k == 1) { logm("%s: on this host and not in the volume: kept, the session's file -> .from-session", base); ncoll++; }
+                if (k == 1 && conf) ncoll++;
+                else if (k == 1) { logm("%s: on this host and not in the volume: kept, the session's file -> .from-session", base); ncoll++; }
                 free(x->path); x->path = np;
             }
             free(base);
@@ -634,15 +659,17 @@ static void vd_sync(struct vdisk *v)
         struct vn *x = &v->nd[j];
         x->name = e[j].name; x->parent = e[j].parent; x->dir = e[j].dir; x->size = e[j].size;
         x->first = e[j].first; x->fdt = e[j].fdt;
+        if (!x->dir && lstat(e[j].path, &st) == 0) vd_hstat(x, &st);
         free(e[j].path);
     }
     free(e);
     v->sig = vd_scan(v); v->lastscan = dnow();
     if (ncoll) v->sig = 0;                   /* names differ from the volume's: plug in anew, made from this host */
-    if (nnew || nch || nmv || ndel || nerr) {
+    if (nnew || nch || nmv || ndel || nerr || ncoll) {
         logm("%s: from the server: %d new, %d changed, %d moved or renamed, %d deleted%s", v->path, nnew, nch, nmv,
              ndel, nerr ? " - with errors" : "");
-        event("msg %s: %d new, %d changed, %d moved, %d deleted%s", v->path, nnew, nch, nmv, ndel,
+        event("msg %s: %d new, %d changed, %d moved, %d deleted%s%s", v->path, nnew, nch, nmv, ndel,
+              ncoll ? " (this host's files kept where both changed: the session's - *.from-session)" : "",
               nerr ? " (errors: see the log)" : "");
     }
 }
@@ -802,7 +829,23 @@ static void vd_free(struct vdisk *v)
     vd_close_fd(v); vd_free_nodes(v);
     free(v->meta); free(v->cm); free(v->buf);
     if (v->ofd >= 0) close(v->ofd);
+    while (v->nlk > 0) close(v->lk[--v->nlk]);
     free(v);
+}
+/* one folder in one drive: the folder locked exclusive, every folder above it shared - this folder, one
+   inside it or one it is inside of, passed already (here or by another srusb, another emulator), do not
+   get the lock. A folder above that this user cannot open is not locked */
+static int vd_lock(struct vdisk *v)
+{
+    char p[PATH_MAX]; int l = strlen(v->path), k, fd;
+    for (k = 1; k <= l && v->nlk < 64; k++) {
+        if (k < l && v->path[k] != '/') continue;
+        snprintf(p, sizeof p, "%.*s", k, v->path);
+        if ((fd = open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) continue;
+        if (flock(fd, (k == l ? LOCK_EX : LOCK_SH) | LOCK_NB) < 0) { close(fd); return -1; }
+        v->lk[v->nlk++] = fd;
+    }
+    return 0;
 }
 static struct vdisk *vd_new(const char *path)
 {
@@ -811,7 +854,12 @@ static struct vdisk *vd_new(const char *path)
     if (!realpath(path, rp) || stat(rp, &s) < 0 || !S_ISDIR(s.st_mode)) {
         logm("%s: not a directory", path); event("msg %s: not a directory", path); return 0;
     }
-    v = calloc(1, sizeof *v); snprintf(v->path, sizeof v->path, "%s", rp); v->fd = -1; v->fdn = -1;
+    v = calloc(1, sizeof *v); snprintf(v->path, sizeof v->path, "%s", rp); v->fd = -1; v->fdn = -1; v->ofd = -1;
+    if (vd_lock(v) < 0) {
+        logm("%s: passed already: this folder, one inside it or the one it is inside of (maybe by another emulator)", rp);
+        event("msg %s: passed already: this folder, one inside it or the one it is inside of (maybe by another emulator)", rp);
+        vd_free(v); return 0;
+    }
     hs = fnv(rp, strlen(rp), 14695981039346656037ULL);
     v->volid = hs >> 32;
     snprintf(v->serial, sizeof v->serial, "SRDIR%015llX", hs & 0xfffffffffffffffULL);
@@ -819,7 +867,18 @@ static struct vdisk *vd_new(const char *path)
     b = strrchr(rp, '/'); b = b && b[1] ? b + 1 : "FOLDER";
     memset(v->label, ' ', 11);
     for (i = 0; b[i] && l < 11; i++) {
-        int c = up_alnum((unsigned char)b[i]);
+        unsigned char c0 = b[i], c1 = b[i + 1]; int c = up_alnum(c0), u;
+        if ((c0 == 0xd0 || c0 == 0xd1) && (c1 & 0xc0) == 0x80) {    /* Cyrillic: transliterated */
+            static const char *tr[32] = { "A", "B", "V", "G", "D", "E", "ZH", "Z", "I", "Y", "K", "L", "M", "N", "O",
+                "P", "R", "S", "T", "U", "F", "KH", "TS", "CH", "SH", "SHCH", "", "Y", "", "E", "YU", "YA" };
+            const char *t = 0;
+            u = (c0 & 0x1f) << 6 | (c1 & 0x3f); i++;
+            if (u >= 0x410 && u <= 0x42f) t = tr[u - 0x410];
+            else if (u >= 0x430 && u <= 0x44f) t = tr[u - 0x430];
+            else if (u == 0x401 || u == 0x451) t = "E";
+            for (; t && *t && l < 11; t++) v->label[l++] = *t;
+            continue;
+        }
         if (c || b[i] == '-' || b[i] == '_') v->label[l++] = c ? c : b[i];
     }
     if (!l) memcpy(v->label, "FOLDER", 6);
@@ -828,7 +887,7 @@ static struct vdisk *vd_new(const char *path)
     else snprintf(od, sizeof od, "%s/.cache/srclient", getenv("HOME") ? getenv("HOME") : "/tmp");
     mkdir(od, 0700);
     if ((v->ofd = open(od, O_TMPFILE | O_RDWR, 0600)) < 0) {
-        logm("%s: overlay in %s: %s", rp, od, strerror(errno)); free(v); return 0;
+        logm("%s: overlay in %s: %s", rp, od, strerror(errno)); vd_free(v); return 0;
     }
     if (vd_make(v) < 0) { logm("%s: the volume is not made", rp); vd_free(v); return 0; }
     return v;
