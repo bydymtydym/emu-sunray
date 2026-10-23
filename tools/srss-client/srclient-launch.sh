@@ -18,6 +18,7 @@ USB=$BIN_DIR/srusb
 SERVER=${SR_SERVER:-192.168.0.1}
 SN=${SR_SN:-080020fe00a0}
 LOG=${XDG_RUNTIME_DIR:-/tmp}/srclient.log
+export SR_DOC_DIR=$SRC_DIR/doc                 # the DTU codes page (menu "?", the status bar code)
 
 msg() {
     zenity --error --title="Sun Ray" --text="$1" 2>/dev/null || xmessage -center "$1"

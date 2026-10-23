@@ -28,7 +28,7 @@ static XftFont *uf, *ufs; static int fa, fh, fsa, fsh;   /* font, small font: as
 static int MH, SH, IH;                      /* menu bar, status bar, menu item heights */
 static int tw, th;                          /* size of the application window */
 static XftDraw *tdraw;
-static XftColor c_text, c_dim, c_hl, c_msg, c_white;
+static XftColor c_text, c_dim, c_hl, c_msg, c_white, c_err;
 static GC ugc;
 static unsigned long px_bar, px_line, px_hlbg, px_menu, px_blue, px_green, px_grey, px_gold,
     px_white, px_dark, px_tip, px_red, px_goldd, px_orange;
@@ -67,10 +67,10 @@ static const char *CTYPES[] = { "MicroPayflex" };
 #define NCTYPES (int)(sizeof CTYPES / sizeof CTYPES[0])
 
 /* ---------- menus ---------- */
-enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_RES, M_DEL, M_SRV, M_DRIVES, M_NEWTYPE, M_FDEL };
+enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_HELP, M_RES, M_DEL, M_SRV, M_DRIVES, M_NEWTYPE, M_FDEL };
 enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_DIR, A_FOLDER, A_FDEL, A_CARD, A_CARD_OUT,
        A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_RES_SESS, A_FS_RES, A_SRV, A_SRV_OTHER,
-       A_RDR, A_RDR_COPY, A_GET };
+       A_RDR, A_RDR_COPY, A_GET, A_ABOUT, A_CODES };
 #define F_SEP 1
 #define F_DIS 2
 #define F_CHK 4                             /* check box */
@@ -81,14 +81,18 @@ enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO
 struct mi { char text[220], key[60]; int act, arg, fl; };
 struct pop { Window w; XftDraw *d; int menu, arg, n, sel, x, y, wd, ht; struct mi it[48]; };
 static struct pop pops[4]; static int npop, mb_cur = -1;
-static const int mbar[] = { M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW };
-static int mbx[6];                          /* x of the menu bar titles */
+static const int mbar[] = { M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_HELP };
+#define NMB 6
+static int mbx[NMB + 1];                    /* x of the menu bar titles */
+static const char *mb_title(int i);
+static int dtu_shown;                       /* the DTU code in the status bar (held 3 s), 0 — none */
+static void doc_open(int code);
 static const int RES[][2] = { {800, 600}, {1024, 768}, {1280, 720}, {1280, 800}, {1280, 1024},
     {1366, 768}, {1440, 900}, {1600, 900}, {1600, 1200}, {1680, 1050}, {1920, 1080}, {1920, 1200} };
 #define NRES (int)(sizeof RES / sizeof RES[0])
 
 /* status bar hit areas (click: menu, hover: tooltip) */
-enum { H_SRV, H_RES, H_USB, H_CARD };
+enum { H_SRV, H_RES, H_USB, H_CARD, H_CODE };
 struct hit { int x0, x1, kind; };
 static struct hit hits[8]; static int nhit, hover = -1;
 static double hover_t;
@@ -714,12 +718,20 @@ static int drives_items(struct mi *it, int n)
         for (i = 0; i < nud; i++) k += strcmp(uds[i].kind, "dir") != 0;
         if (!k) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("No USB drives on this computer", "На этом компьютере нет USB-накопителей"));
     }
-    for (i = 0; i < nud; i++) {
-        if (!strcmp(uds[i].kind, "dir")) continue;           /* folders: from their list below */
-        fmt_size(uds[i].size, sz, sizeof sz);
-        n = add(it, n, A_USB, i, F_CHK | (uds[i].passed ? F_ON : 0), sz, "%s%s", uds[i].name,
-                !strcmp(uds[i].kind, "cd") ? " (CD/DVD)" : "");
+    {   int g, first = 1;                    /* by kind, a line between: flash drives, CD/DVD; folders below */
+        for (g = 0; g < 2; g++) {
+            int any = 0;
+            for (i = 0; i < nud; i++) {
+                if (!strcmp(uds[i].kind, "dir") || (g == 1) != !strcmp(uds[i].kind, "cd")) continue;
+                if (!any++ && !first) n = SEP(n);
+                fmt_size(uds[i].size, sz, sizeof sz);
+                n = add(it, n, A_USB, i, F_CHK | (uds[i].passed ? F_ON : 0), sz, "%s%s", uds[i].name,
+                        g ? " (CD/DVD)" : "");
+            }
+            if (any) first = 0;
+        }
     }
+    if (nfo) n = SEP(n);
     if (nfo) n = HDR(n, TR("Folders of this computer", "Каталоги этого компьютера"));
     for (i = 0; i < nfo; i++) {
         struct ud *u = folder_ud(i); int ok = folder_ok(i), on = u && u->passed;
@@ -733,11 +745,12 @@ static int menu_build(int m, int arg, struct mi *it)
     int n = 0, i;
     switch (m) {
     case M_MAIN:
-        n = add(it, n, A_NONE, M_DTU, F_SUB, 0, "DTU");
-        n = add(it, n, A_NONE, M_KBD, F_SUB, 0, "%s", TR("Keyboard", "Клавиатура"));
-        n = add(it, n, A_NONE, M_USB, F_SUB, 0, "%s", TR("USB drives", "Накопители"));
-        n = add(it, n, A_NONE, M_CARDS, F_SUB, 0, "%s", TR("Cards", "Карты"));
-        n = add(it, n, A_NONE, M_VIEW, F_SUB, 0, "%s", TR("View", "Вид"));
+        for (i = 0; i < NMB; i++) n = add(it, n, A_NONE, mbar[i], F_SUB, 0, "%s", mb_title(i));
+        break;
+    case M_HELP:
+        n = add(it, n, A_CODES, 0, 0, 0, "%s", TR("DTU error codes", "Коды ошибок DTU"));
+        n = SEP(n);
+        n = add(it, n, A_ABOUT, 0, 0, 0, "%s", TR("About…", "О проекте…"));
         break;
     case M_DTU:
         n = HDR(n, TR("Servers", "Серверы"));
@@ -871,15 +884,44 @@ static void menubar_draw(void)
     if (!ui) return;
     XSetForeground(dpy, ugc, px_bar); XFillRectangle(dpy, top, ugc, 0, 0, tw, MH);
     XSetForeground(dpy, ugc, px_line); XDrawLine(dpy, top, ugc, 0, MH - 1, tw, MH - 1);
-    for (i = 0; i < 5; i++) {
-        const char *s = i == 0 ? "DTU" : i == 1 ? TR("Keyboard", "Клавиатура") :
-            i == 2 ? TR("USB drives", "Накопители") : i == 3 ? TR("Cards", "Карты") : TR("View", "Вид");
+    for (i = 0; i < NMB; i++) {
+        const char *s = mb_title(i);
         mbx[i] = x;
         if (mb_cur == i) { XSetForeground(dpy, ugc, px_hlbg); XFillRectangle(dpy, top, ugc, x - 6, 0, textw(s) + 12, MH - 1); }
         text(tdraw, mb_cur == i ? &c_hl : &c_text, x, (MH - fh) / 2, s);
         x += textw(s) + 12;
     }
-    mbx[5] = x;
+    mbx[NMB] = x;
+}
+/* the DTU codes page (tools/srss-client/doc/dtu-codes.ru|en.html, the language of the window) in
+   the browser of this computer, at the code (0: the top). The directory: SR_DOC_DIR (the launcher),
+   else next to the sources as seen from the binary (build/srss-client/bin -> tools/srss-client/doc) */
+static void doc_open(int code)
+{
+    char d[PATH_MAX], f[PATH_MAX + 64], u[PATH_MAX + 80]; const char *e = getenv("SR_DOC_DIR"); ssize_t k;
+    if (e && *e) snprintf(d, sizeof d, "%s", e);
+    else if ((k = readlink("/proc/self/exe", d, sizeof d - 1)) > 0) {
+        char *sl; d[k] = 0;
+        if ((sl = strrchr(d, '/'))) *sl = 0;
+        strncat(d, "/../../../tools/srss-client/doc", sizeof d - strlen(d) - 1);
+    } else snprintf(d, sizeof d, ".");
+    snprintf(f, sizeof f, "%s/dtu-codes.%s.html", d, ru ? "ru" : "en");
+    if (!realpath(f, u)) { ui_msg(TR("No page %s", "Нет страницы %s"), f); return; }
+    snprintf(f, sizeof f, "file://%s%s", u, code ? "#c" : "");
+    if (code) snprintf(f + strlen(f), sizeof f - strlen(f), "%d", code);
+    {   pid_t p = fork();                    /* the browser apart from the window (double fork: no zombie) */
+        if (p == 0) {
+            if (fork() == 0) { setsid(); execlp("xdg-open", "xdg-open", f, (char *)0); _exit(127); }
+            _exit(0);
+        }
+        if (p > 0) waitpid(p, 0, 0);
+    }
+    ui_msg(TR("Opening %s", "Открывается %s"), f);
+}
+static const char *mb_title(int i)
+{
+    return i == 0 ? TR("Server", "Сервер") : i == 1 ? TR("Keyboard", "Клавиатура") : i == 2 ? TR("Storage", "Накопители") :
+           i == 3 ? TR("Cards", "Карты") : i == 4 ? TR("View", "Вид") : "?";
 }
 static void sb_hit(int x0, int x1, int kind)
 {
@@ -913,6 +955,14 @@ static void ui_status_redraw(void)
     text(tdraw, &c_text, x + 6, ty, l);
     sb_hit(x, x + w, H_RES);
     x += w + 10;
+    if (dtu_shown) {                         /* the DTU's OSD code: hover — what, click — the page */
+        snprintf(l, sizeof l, TR("Error %d D", "Ошибка %d D"), dtu_shown);
+        w = textw(l) + 12;
+        sb_item_bg(x, x + w, H_CODE);
+        text(tdraw, &c_err, x + 6, ty, l);
+        sb_hit(x, x + w, H_CODE);
+        x += w + 10;
+    }
     /* right: the card, the drives */
     {   int r = tw - 4, c = card_cur();
         cs = !card_in ? TR("no card", "нет карты") : card_rdr >= 0 ? rds[card_rdr].name :
@@ -1005,6 +1055,18 @@ static int tip_lines(int kind, char l[][200], int *bold)
                 snprintf(l[n++], 200, TR("    serial %s", "    серийный %s"), fos[i].serial);
             }
         }
+    } else if (kind == H_CODE) {
+        snprintf(l[n++], 200, TR("DTU code %d D", "Код DTU %d D"), dtu_shown);
+        snprintf(l[n++], 200, "%s", dtu_shown == 22 ? TR("The server refuses the connection: Sun Ray services do not listen on 7009",
+                                                         "Сервер отклоняет подключение: службы Sun Ray не слушают порт 7009") :
+                 dtu_shown == 27 ? TR("No server answers: no route, a timeout or an unknown name",
+                                      "Сервер не отвечает: нет маршрута, таймаут или неизвестное имя") :
+                 dtu_shown == 24 ? TR("The server has dropped the connection: connecting again",
+                                      "Сервер разорвал соединение — подключаемся снова") :
+                 dtu_shown == 26 ? TR("Connected, the session draws nothing (no X server for it?)",
+                                      "Подключено, сеанс ничего не рисует (нет X-сервера сеанса?)") :
+                 dtu_shown == 6 ? TR("The server denies this terminal or card access", "Сервер отказал терминалу или карте в доступе") : "");
+        snprintf(l[n++], 200, "%s", TR("Click: what to check on the server and here", "Щелчок — что проверить на сервере и здесь"));
     } else if (kind == H_CARD) {
         int c = card_cur();
         if (!card_in) { snprintf(l[n++], 200, "%s", TR("No card in the terminal", "Карты в терминале нет")); *bold = 0; }
@@ -1025,13 +1087,27 @@ static void tip_hide(void)
     if (!tip) return;
     XftDrawDestroy(tipd); XDestroyWindow(dpy, tip); tip = 0; tip_kind = -1;
 }
+/* a detail line of a tooltip (not the name of an item): smaller and more to the right — indented
+   by 4 spaces in tip_lines, or any but the first (the title) where the tooltip is about one thing */
+static const char *tip_det(int kind, int i, int bold, const char *s, int *det)
+{
+    if (!strncmp(s, "    ", 4)) { *det = 1; return s + 4; }
+    *det = kind != H_USB && bold && i > 0;
+    return s;
+}
+#define TIP_DX 22                           /* x of the details (the names: 10) */
 static void tip_show(int kind)
 {
-    char l[20][200]; int n, i, w = 0, h, x = 0, rx, ry, bold; Window ch; XSetWindowAttributes wa;
+    char l[20][200]; int n, i, w = 0, h = 12, x = 0, rx, ry, bold, det; Window ch; XSetWindowAttributes wa;
     tip_hide();
     n = tip_lines(kind, l, &bold);
-    for (i = 0; i < n; i++) if (textw(l[i]) > w) w = textw(l[i]);
-    w += 20; h = n * (fh + 3) + 12;
+    for (i = 0; i < n; i++) {
+        const char *t = tip_det(kind, i, bold, l[i], &det);
+        int tw_ = det ? TIP_DX + textw_f(ufs, t) : 10 + textw(t);
+        if (tw_ > w) w = tw_;
+        h += det ? fsh + 3 : fh + 3;
+    }
+    w += 10;
     for (i = 0; i < nhit; i++) if (hits[i].kind == kind) x = hits[i].x0;
     XTranslateCoordinates(dpy, top, DefaultRootWindow(dpy), x, th - SH, &rx, &ry, &ch);
     {   int r; XTranslateCoordinates(dpy, top, DefaultRootWindow(dpy), tw, 0, &r, &i, &ch);
@@ -1046,11 +1122,15 @@ static void tip_show(int kind)
 }
 static void tip_draw(void)
 {
-    char l[20][200]; int n, i, bold;
+    char l[20][200]; int n, i, bold, det, y;
     if (!tip) return;
     XClearWindow(dpy, tip);
     n = tip_lines(tip_kind, l, &bold);
-    for (i = 0; i < n; i++) text(tipd, i == 0 && bold ? &c_text : &c_dim, 10, 6 + i * (fh + 3), l[i]);
+    for (i = 0, y = 6; i < n; i++) {
+        const char *t = tip_det(tip_kind, i, bold, l[i], &det);
+        if (det) { text_s(tipd, &c_dim, TIP_DX, y, t); y += fsh + 3; }
+        else { text(tipd, bold || i ? &c_text : &c_dim, 10, y, t); y += fh + 3; }
+    }
 }
 
 /* ---------- popups ---------- */
@@ -1362,6 +1442,15 @@ static void do_action(int a, int arg)
     char l[300], l2[300];
     switch (a) {
     case A_EXIT: exit(0);
+    case A_CODES: doc_open(0); break;
+    case A_ABOUT:
+        dlg_open(D_INFO, 0, TR("Sun Ray DTU emulator (srclient, srusb)",
+                               "Эмулятор Sun Ray DTU (srclient, srusb)"),
+                 TR("A software terminal for Sun Ray Server Software 4.0: screen, keyboard, sound, cards, USB drives, folders",
+                    "Программный терминал для Sun Ray Server Software 4.0: экран, клавиатура, звук, карты, накопители, каталоги"),
+                 TR("Built " __DATE__ " " __TIME__ "; the terminal's SN is in the window title",
+                    "Собран " __DATE__ " " __TIME__ "; серийный номер терминала — в заголовке окна"));
+        break;
     case A_RECONNECT:
         if (!mock) { memset(conns, 0, sizeof conns); cc = act = 0; connect_7009(); }
         ui_msg("%s", TR("Reconnected", "Переподключение")); break;
@@ -1487,6 +1576,7 @@ static void ui_init(int argc, char **argv)
     px_white = pix(0xffffff); px_dark = pix(0x3c4048); px_tip = pix(0xfffff0); px_red = pix(0xc83c32); px_goldd = pix(0xa88420);
     px_orange = pix(0xe8901c);
     xcol(&c_text, 0x202020); xcol(&c_dim, 0x707070); xcol(&c_hl, 0xffffff); xcol(&c_msg, 0x1d5fb0); xcol(&c_white, 0xffffff);
+    xcol(&c_err, 0xc83c32);
     a_state = XInternAtom(dpy, "_NET_WM_STATE", False); a_fs = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
     a_del = XInternAtom(dpy, "WM_DELETE_WINDOW", False); a_proto = XInternAtom(dpy, "WM_PROTOCOLS", False);
     tw = W; th = H + (ui ? MH + SH : 0);
@@ -1522,8 +1612,8 @@ static void bar_click(XButtonEvent *b)
 {
     int i;
     if (b->y < MH) {                         /* the menu bar */
-        for (i = 0; i < 5; i++) if (b->x >= mbx[i] - 6 && b->x < mbx[i + 1] - 6) break;
-        if (i < 5) {
+        for (i = 0; i < NMB; i++) if (b->x >= mbx[i] - 6 && b->x < mbx[i + 1] - 6) break;
+        if (i < NMB) {
             int rx, ry; Window ch;
             XTranslateCoordinates(dpy, top, DefaultRootWindow(dpy), mbx[i] - 6, MH, &rx, &ry, &ch);
             mb_cur = i; menubar_draw(); pop_open(mbar[i], 0, rx, ry, 0, 0);
@@ -1534,6 +1624,7 @@ static void bar_click(XButtonEvent *b)
         for (i = 0; i < nhit; i++) if (b->x >= hits[i].x0 && b->x < hits[i].x1) {
             int k = hits[i].kind, m = k == H_SRV ? M_SRV : k == H_RES ? M_RES : k == H_USB ? M_DRIVES : M_CARDS;
             int rx, ry; Window ch;
+            if (k == H_CODE) { doc_open(dtu_shown); return; }
             XTranslateCoordinates(dpy, top, DefaultRootWindow(dpy), hits[i].x0, th - SH, &rx, &ry, &ch);
             pop_open(m, 0, rx, ry - 2, 0, 1);
             return;
@@ -1558,8 +1649,8 @@ static void pop_event(XEvent *e)
         if (lev >= 0) pop_select(lev, k);
         else if (mb_cur >= 0 && e->xmotion.y >= 0 && e->xmotion.y < MH && e->xmotion.x >= 0) {
             int i;                           /* along the menu bar: the next menu */
-            for (i = 0; i < 5; i++) if (e->xmotion.x >= mbx[i] - 6 && e->xmotion.x < mbx[i + 1] - 6) break;
-            if (i < 5 && i != mb_cur) {
+            for (i = 0; i < NMB; i++) if (e->xmotion.x >= mbx[i] - 6 && e->xmotion.x < mbx[i + 1] - 6) break;
+            if (i < NMB && i != mb_cur) {
                 int rx, ry; Window ch;
                 XTranslateCoordinates(dpy, top, DefaultRootWindow(dpy), mbx[i] - 6, MH, &rx, &ry, &ch);
                 pop_close(1); XftDrawDestroy(pops[0].d); XDestroyWindow(dpy, pops[0].w); npop = 0;
@@ -1690,7 +1781,13 @@ static void ui_tick(double t)
     if (t - last_sb > 1) {                   /* the server LED, the announcement age */
         int i;
         if (mock) for (i = 0; i < nsv; i++) if (t - svs[i].seen > 20) svs[i].seen += 20;
+        {   /* the code a DTU would show: shown once it holds 3 s (a reconnect is not an error) */
+            static int cand; static double cand_t;
+            int c = mock ? 0 : tsock < 0 || tconnecting ? dtu_fail : dtu_denied ? 6 : !act ? 26 : 0;
+            if (c != cand) { cand = c; cand_t = t; }
+            dtu_shown = cand && t - cand_t >= 3 ? cand : 0;
+        }
         last_sb = t; ui_status_redraw();
-        if (tip && (tip_kind == H_SRV)) tip_draw();
+        if (tip && (tip_kind == H_SRV || tip_kind == H_CODE)) tip_draw();
     }
 }

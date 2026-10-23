@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Коды ошибок DTU</title>
+<style>
+:root { --bg: #fbfbf9; --fg: #1f2328; --dim: #5d6670; --line: #d8dbdf; --head: #eef0f2; --err: #b8342b; --code: #f1f2f4; --link: #1d5fb0; }
+@media (prefers-color-scheme: dark) { :root { --bg: #17191c; --fg: #e3e5e8; --dim: #9aa3ad; --line: #353a40; --head: #22262b; --err: #ef7a70; --code: #23272c; --link: #7fb0f0; } }
+body { background: var(--bg); color: var(--fg); font: 15px/1.5 "DejaVu Sans", "Segoe UI", sans-serif; margin: 0; padding: 24px 16px 48px; }
+main { max-width: 980px; margin: 0 auto; }
+h1 { font-size: 24px; margin: 0 0 4px; } h2 { font-size: 19px; margin: 32px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+h3 { font-size: 16px; margin: 22px 0 6px; } .lang { float: right; font-size: 14px; } a { color: var(--link); }
+p.lead, .dim { color: var(--dim); } code { background: var(--code); padding: 1px 4px; border-radius: 3px; font-size: 13.5px; }
+table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 14px; } th, td { border: 1px solid var(--line); padding: 5px 8px; vertical-align: top; text-align: left; }
+th { background: var(--head); } td.c { white-space: nowrap; font-weight: bold; } .emu { color: var(--err); font-weight: bold; }
+section.code { border-left: 3px solid var(--err); padding: 2px 0 2px 14px; margin: 18px 0; } section.code:target { background: var(--head); }
+ul { margin: 4px 0 8px; padding-left: 22px; } li { margin: 2px 0; }
+</style>
+</head>
+<body><main>
+<a class="lang" href="dtu-codes.en.html">English</a>
+<h1>Коды ошибок Sun Ray DTU</h1>
+<p class="lead">Что означает код в строке состояния эмулятора и в углу экрана настоящего терминала, что проверить на сервере и на клиенте, как устранить. Источник кодов — Sun Ray Server Software 4.0 Administrator's Guide, приложение B (таблицы B-1, B-2); команды — для SRSS 4.0 на Solaris 10.</p>
+
+<h2>Как читать код</h2>
+<p>Терминал показывает число (значок OSD) и букву — состояние DHCP. Эмулятор показывает в строке состояния «Ошибка <b>NN D</b>», если состояние держится дольше 3 с. Буква у эмулятора всегда <b>D</b>: адрес сервера ему задан явно — это то же, что DHCP со всеми параметрами.</p>
+<table>
+<tr><th>Буква</th><th>Состояние DHCP</th></tr>
+<tr><td class="c">A</td><td>DHCP выдал только адрес, без других параметров</td></tr>
+<tr><td class="c">B</td><td>Адрес, маска и маршрутизатор есть, параметров Sun Ray (адрес сервера) нет</td></tr>
+<tr><td class="c">C</td><td>Адрес и параметры Sun Ray есть, маски и маршрутизатора нет</td></tr>
+<tr><td class="c">D</td><td>Все ожидаемые параметры получены</td></tr>
+<tr><td class="c">E, F, H, I</td><td>Этапы установки VPN (только со значком 28)</td></tr>
+</table>
+<p>Эмулятор показывает только коды той части, которую он сам изображает: подключение к серверу и сеанс. Кабель, DHCP, прошивка, шифрование — у эмулятора их нет (сеть даёт компьютер, на котором он запущен); эти коды описаны ниже для настоящих терминалов.</p>
+
+<h2>Коды, которые показывает эмулятор</h2>
+
+<section class="code" id="c27">
+<h3>27 — сервер не отвечает</h3>
+<p>Терминал ищет сервер: заданный не отвечает. У эмулятора: подключение к TCP 7009 не удалось за 10 с, нет маршрута, или имя сервера не находится.</p>
+<p><b>Клиент (компьютер с эмулятором)</b></p>
+<ul>
+<li>Адрес сервера — меню «Сервер» (там же «Другой сервер…»); тот ли сервер, тот ли интерфейс (терминальная сеть сервера, обычно 192.168.0.1).</li>
+<li>Есть ли путь: <code>ping АДРЕС</code>, <code>ip route get АДРЕС</code> — через какой интерфейс пойдёт; <code>nc -zv АДРЕС 7009</code>.</li>
+<li>Имя сервера: <code>getent hosts ИМЯ</code>; при запуске без сети эмулятор сам повторяет поиск имени каждые 3 с.</li>
+<li>Журнал эмулятора: <code>$XDG_RUNTIME_DIR/srclient.log</code> (строки <code>connect …:7009: …</code>).</li>
+</ul>
+<p><b>Сервер</b></p>
+<ul>
+<li>Сервер включён и в сети: консоль, <code>ifconfig -a</code> — поднят ли терминальный интерфейс.</li>
+<li>Не закрыт ли порт 7009 фильтром (ipfilter): <code>ipfstat -io</code>.</li>
+</ul>
+<p><b>Устранение:</b> выбрать верный сервер; поднять интерфейс или маршрут; на настоящем терминале — проверить, что DHCP выдаёт параметры Sun Ray (буква D, а не B).</p>
+</section>
+
+<section class="code" id="c22">
+<h3>22 — сервер отклоняет подключение</h3>
+<p>Терминал ждёт первого подключения к серверу. У эмулятора: компьютер-сервер отвечает, но порт 7009 закрыт — службы Sun Ray (utauthd) не запущены.</p>
+<p><b>Сервер</b></p>
+<ul>
+<li>Слушает ли 7009: <code>netstat -an | grep '\.7009 '</code> (строка LISTEN).</li>
+<li>Запущены ли службы: <code>ps -ef | grep utauthd</code>.</li>
+<li>Журнал SRSS: <code>/var/opt/SUNWut/log/messages</code>.</li>
+<li>Интерфейсы терминальной сети SRSS: <code>/opt/SUNWut/sbin/utadm -l</code>.</li>
+</ul>
+<p><b>Клиент:</b> тот ли сервер выбран (меню «Сервер»): на других машинах той же сети 7009 закрыт.</p>
+<p><b>Устранение:</b> <code>/opt/SUNWut/sbin/utrestart</code> (перезапуск служб; сеансы сохраняются), при сбое — <code>utrestart -c</code> (с очисткой сеансов). Если службы не стартуют — причина в журнале messages.</p>
+</section>
+
+<section class="code" id="c24">
+<h3>24 — сервер разорвал соединение</h3>
+<p>Терминал отключился от прежнего сервера и подключается снова. Кратко — нормально (перезапуск служб, смена сервера). Держится или повторяется — ищите причину.</p>
+<p><b>Сервер</b></p>
+<ul>
+<li>Не перезапускались ли службы и сервер: <code>/var/opt/SUNWut/log/messages</code>, <code>last reboot</code>.</li>
+<li>Не подключается ли второй терминал с тем же серийным номером (MAC): сервер переводит сеанс на него, первый отключается, и так по кругу.</li>
+</ul>
+<p><b>Клиент</b></p>
+<ul>
+<li>Два окна эмулятора с одним SN на этом компьютере эмулятор не допускает (второе пишет «уже запущен»); на разных компьютерах — задайте разные SN.</li>
+<li>Устойчивость сети до сервера: <code>ping -c 100 АДРЕС</code> (потери), журнал эмулятора.</li>
+</ul>
+<p><b>Устранение:</b> разные SN у разных клиентов; если сервер падает — смотреть <code>/var/adm/messages</code> и <code>/var/crash</code>.</p>
+</section>
+
+<section class="code" id="c26">
+<h3>26 — подключено, нет изображения</h3>
+<p>Терминал подключился к серверу и ждёт графику. Держится долго — для терминала нет сеанса X или он завис (по руководству — «нет работающего X-сервера»).</p>
+<p><b>Сервер</b></p>
+<ul>
+<li>Сеансы и их состояние: <code>/opt/SUNWut/sbin/utsession -p</code>; зависший — <code>/opt/SUNWut/sbin/utdesktop -l -w</code>.</li>
+<li>Снять зависший сеанс: <code>/opt/SUNWut/sbin/utsession -k -t ТОКЕН</code> (токен — из <code>utsession -p</code>; несохранённое в сеансе пропадёт).</li>
+<li>Окно входа: работает ли dtlogin (<code>svcs cde-login</code>), ошибки X — <code>/var/dt/Xerrors</code>.</li>
+<li>Журнал SRSS: <code>/var/opt/SUNWut/log/messages</code>.</li>
+</ul>
+<p><b>Клиент:</b> в эмуляторе — сменить разрешение или карту (новый сеанс), «Переподключиться» в меню «Сервер».</p>
+<p><b>Устранение:</b> снять зависший сеанс; перезапустить dtlogin; при массовом — <code>utrestart</code>.</p>
+</section>
+
+<section class="code" id="c6">
+<h3>6 — сервер отказал в доступе</h3>
+<p>Сервер не пускает этот терминал или эту карту: так велит политика доступа SRSS (только по картам, только зарегистрированные карты).</p>
+<p><b>Сервер</b></p>
+<ul>
+<li>Политика: <code>/opt/SUNWut/sbin/utpolicy</code> (без ключей — текущая).</li>
+<li>Зарегистрирована ли карта: <code>/opt/SUNWut/sbin/utuser -l</code>.</li>
+<li>Журнал: <code>/var/opt/SUNWut/log/messages</code> (отказ и токен).</li>
+</ul>
+<p><b>Клиент:</b> какая карта вставлена (строка состояния справа, меню «Карты»); токен карты — в её подсказке.</p>
+<p><b>Устранение:</b> зарегистрировать карту на сервере за пользователем; или вставить зарегистрированную карту.</p>
+</section>
+
+<h2>Все коды терминала</h2>
+<p class="dim">«Эмулятор» — показывает ли его эмулятор. Остальные коды касаются кабеля, DHCP, прошивки, USB и шифрования настоящего терминала.</p>
+<table>
+<tr><th>Код</th><th>Значение</th><th>Эмулятор</th><th>Что проверить и как устранить</th></tr>
+<tr id="c1"><td class="c">1</td><td>Запуск, ждёт сигнала Ethernet</td><td>—</td><td>Кабель в терминале и в коммутаторе (порту терминальной сети), коммутатор включён и настроен</td></tr>
+<tr id="c2"><td class="c">2</td><td>Загрузка новой прошивки</td><td>—</td><td>Ждать (обычно меньше минуты); прерванная загрузка повторится при следующем запуске</td></tr>
+<tr id="c3"><td class="c">3</td><td>Запись прошивки во flash</td><td>—</td><td>Ждать, не выключать</td></tr>
+<tr id="c4"><td class="c">4</td><td>Загрузка или запись прошивки не удалась</td><td>—</td><td>Код ошибки прошивки (таблица B-4 руководства), <code>/var/opt/SUNWut/log/messages</code>; «Barrier is …» — запрет понижать версию</td></tr>
+<tr id="c5"><td class="c">5</td><td>Нет сеанса для этого терминала</td><td>—</td><td><code>utsession -p</code>, журнал messages</td></tr>
+<tr><td class="c"><a href="#c6">6</a></td><td>Сервер отказывает в доступе</td><td class="emu">да</td><td>См. <a href="#c6">выше</a></td></tr>
+<tr id="c7"><td class="c">7</td><td>Неверный PIN карты (локальный ввод)</td><td>—</td><td>Ввести верный PIN</td></tr>
+<tr id="c8"><td class="c">8</td><td>Режим локального ввода PIN</td><td>—</td><td>Ввести PIN</td></tr>
+<tr id="c9"><td class="c">9</td><td>Перегрузка шины USB по току</td><td>—</td><td>Отключить лишние устройства, концентратор с питанием</td></tr>
+<tr id="c11"><td class="c">11–14</td><td>Сведения о проверке подлинности сервера и шифровании (11 — проверен и шифруется … 14 — ни то ни другое)</td><td>—</td><td>Сведения, не ошибка</td></tr>
+<tr id="c15"><td class="c">15</td><td>Терминал отказывается работать: сервер не может проверить подлинность или шифровать</td><td>—</td><td>Прошивка старше 2.0 при «жёстком» режиме безопасности — обновить прошивку или включить «мягкий» режим</td></tr>
+<tr id="c16"><td class="c">16</td><td>Шина USB занята быстрым устройством, клавиатура и мышь могут не отвечать</td><td>—</td><td>Сведения: обычно во время долгой печати, пройдёт сам</td></tr>
+<tr id="c21"><td class="c">21</td><td>Ждёт адрес и параметры от DHCP</td><td>—</td><td>DHCP-сервер терминальной сети работает и не исчерпал адреса: <code>/opt/SUNWut/sbin/utadm -l</code>, <code>svcs dhcp-server</code></td></tr>
+<tr><td class="c"><a href="#c22">22</a></td><td>Ждёт первого подключения к серверу</td><td class="emu">да</td><td>См. <a href="#c22">выше</a>; на терминале — также <code>utquery АДРЕС_ТЕРМИНАЛА</code> (параметр AuthSrvr)</td></tr>
+<tr id="c23"><td class="c">23</td><td>Нет связи с сетью</td><td>—</td><td>Кабель, затем коммутатор</td></tr>
+<tr><td class="c"><a href="#c24">24</a></td><td>Отключился от прежнего сервера</td><td class="emu">да</td><td>См. <a href="#c24">выше</a></td></tr>
+<tr id="c25"><td class="c">25</td><td>Перенаправляется на другой сервер</td><td>—</td><td>Сведения (группа серверов)</td></tr>
+<tr><td class="c"><a href="#c26">26</a></td><td>Подключён, ждёт графику</td><td class="emu">да</td><td>См. <a href="#c26">выше</a></td></tr>
+<tr><td class="c"><a href="#c27">27</a></td><td>Ищет сервер: параметров Sun Ray от DHCP нет или серверы не отвечают</td><td class="emu">да</td><td>См. <a href="#c27">выше</a></td></tr>
+<tr id="c28"><td class="c">28–30</td><td>VPN: подключение, подключено, ошибка</td><td>—</td><td>Настройки VPN терминала</td></tr>
+<tr id="c31"><td class="c">31–34</td><td>Сведения по клавишам громкости: связь, подлинность, шифрование</td><td>—</td><td>Сведения</td></tr>
+<tr id="c35"><td class="c">35</td><td>Отключён от сервера (Stop-Q или тайм-аут VPN)</td><td>—</td><td>Подключиться снова</td></tr>
+<tr id="c50"><td class="c">50</td><td>Сервер отказывается работать: терминал не может проверить подлинность или шифровать</td><td>—</td><td>Как 15</td></tr>
+</table>
+
+<h2>Журналы</h2>
+<ul>
+<li>Эмулятор: <code>$XDG_RUNTIME_DIR/srclient.log</code> (окно, srusb).</li>
+<li>SRSS на сервере: <code>/var/opt/SUNWut/log/messages</code>; система: <code>/var/adm/messages</code>.</li>
+</ul>
+</main></body>
+</html>

@@ -86,6 +86,11 @@ static int sess_w, sess_h;           /* a session smaller than the screen (start
 static double sess_t;                /* measuring it: the extent of the repaint after connInf, until then */
 static int tsock = -1, usock = -1;
 static int tconnecting; static double tconn_t;     /* 7009: connect() in progress (non-blocking), since */
+/* the OSD code a DTU would show for what went wrong last (SRSS 4.0 Administration Guide, table
+   B-1; the window shows it, tools/srss-client/doc/dtu-codes.*.html): 22 — the server refuses the
+   connection, 27 — no server answers, 24 — the server dropped it, 6 — access denied; 26 (connected,
+   no graphics yet) — srui from act */
+static int dtu_fail, dtu_denied;
 static double reconnect_t;
 /* one "newt" connection per server port: each Xsun session (a new one after card insert or
    logout) and utaudiod talk to the same DTU port, each with its own sequence numbers */
@@ -800,8 +805,9 @@ static void mock_screen(void)
    connection is tried again every 3 s (reconnect_t), as a DTU does. connect() does not block the
    window: in progress (tconnecting) until the socket is writable (connect_done) or 10 s (connect_check) */
 static char srvarg[128];             /* the server as given: a name not resolved yet - again on each try */
-static void connect_fail(const char *why)
+static void connect_fail(const char *why, int code)
 {
+    dtu_fail = code;
     fprintf(stderr, "connect %s:7009: %s, again in 3 s\n", srvname, why);
     if (tsock >= 0) close(tsock);
     tsock = -1; tconnecting = 0; reconnect_t = now() + 3;
@@ -810,8 +816,8 @@ static void connect_done(void)
 {
     char line[1024]; int e = 0; socklen_t el = sizeof e;
     if (getsockopt(tsock, SOL_SOCKET, SO_ERROR, (char *)&e, &el) < 0) e = errno;
-    if (e) { connect_fail(strerror(e)); return; }
-    tconnecting = 0;
+    if (e) { connect_fail(strerror(e), e == ECONNREFUSED ? 22 : 27); return; }
+    tconnecting = 0; dtu_fail = 0;
     fcntl(tsock, F_SETFL, fcntl(tsock, F_GETFL) & ~O_NONBLOCK);
     sprintf(line, "infoReq MTU=1500 _=1 %sbarrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
             "id=%s initState=1 pn=%d startRes=%dx%d:%dx%d state=disconnected tokenSeq=1 type=%s "
@@ -840,7 +846,7 @@ static void connect_7009(void)
     tsock = -1; tn = 0; tokseq = 1; reconnect_t = 0; tconnecting = 0;
     if (srvarg[0]) {                          /* a name: the resolver may answer now */
         struct hostent *he = gethostbyname(srvarg);
-        if (!he) { connect_fail("unknown host"); return; }
+        if (!he) { connect_fail("unknown host", 27); return; }
         memcpy(&srv.sin_addr, he->h_addr, 4); srvarg[0] = 0;
         snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
         title();
@@ -848,7 +854,7 @@ static void connect_7009(void)
     if ((tsock = socket(AF_INET, SOCK_STREAM, 0)) < 0) die("socket");
     fcntl(tsock, F_SETFL, fcntl(tsock, F_GETFL) | O_NONBLOCK);
     if (connect(tsock, (struct sockaddr *)&srv, sizeof srv) < 0) {
-        if (errno != EINPROGRESS) { connect_fail(strerror(errno)); return; }
+        if (errno != EINPROGRESS) { connect_fail(strerror(errno), errno == ECONNREFUSED ? 22 : 27); return; }
         tconnecting = 1; tconn_t = now(); return;
     }
     connect_done();
@@ -1150,14 +1156,14 @@ int main(int argc, char **argv)
         r = select(mfd + 1, &rf, &wf, 0, &tv);
         if (r < 0 && errno != EINTR) die("select");
         if (r > 0 && tsock >= 0 && tconnecting && FD_ISSET(tsock, &wf)) connect_done();
-        if (tsock >= 0 && tconnecting && now() - tconn_t > 10) connect_fail("timed out");
+        if (tsock >= 0 && tconnecting && now() - tconn_t > 10) connect_fail("timed out", 27);
         if (r > 0) ui_io(&rf);
         if (r > 0) dbg_io(&rf);
         if (r > 0 && tsock >= 0 && FD_ISSET(tsock, &rf)) {
             int n = read(tsock, tbuf + tn, sizeof tbuf - 1 - tn); char *nl;
             if (n <= 0) {                          /* as a DTU: connect again */
                 fprintf(stderr, "server closed the connection: reconnect in 2 s\n");
-                paste_cancel(PC_CONN);
+                paste_cancel(PC_CONN); dtu_fail = 24;
                 close(tsock); tsock = -1; memset(conns, 0, sizeof conns); cc = act = 0;
                 reconnect_t = now() + 2;
                 continue;
@@ -1169,7 +1175,7 @@ int main(int argc, char **argv)
                 if (*s) fprintf(stderr, "S> %s\n", s);
                 if (!strncmp(s, "connInf", 7)) {
                     char *q = strstr(s, " tokenSeq=");
-                    paste_cancel(PC_SESSION);
+                    paste_cancel(PC_SESSION); dtu_denied = strstr(s, "access=denied") != 0;
                     /* another session: clear the screen (a session started with a smaller resolution
                        repaints only its part), measure it by the repaint */
                     memset(fbuf, 0, (size_t)W * H * 3); dirty(0, 0, W, H); flush_screen();
@@ -1179,6 +1185,7 @@ int main(int argc, char **argv)
                             FW, HW, SN);
                     tsend(line);
                 } else if (!strncmp(s, "discInf", 7)) {
+                    if (strstr(s, "access=denied")) dtu_denied = 1;
                     sprintf(line, "discRsp _=1 fw=%s hw=%s namespace=IEEE802 pn=%d sn=%s "
                             "state=disconnected\n", FW, HW, pn, SN);
                     tsend(line);

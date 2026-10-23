@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DTU Error Codes</title>
+<style>
+:root { --bg: #fbfbf9; --fg: #1f2328; --dim: #5d6670; --line: #d8dbdf; --head: #eef0f2; --err: #b8342b; --code: #f1f2f4; --link: #1d5fb0; }
+@media (prefers-color-scheme: dark) { :root { --bg: #17191c; --fg: #e3e5e8; --dim: #9aa3ad; --line: #353a40; --head: #22262b; --err: #ef7a70; --code: #23272c; --link: #7fb0f0; } }
+body { background: var(--bg); color: var(--fg); font: 15px/1.5 "DejaVu Sans", "Segoe UI", sans-serif; margin: 0; padding: 24px 16px 48px; }
+main { max-width: 980px; margin: 0 auto; }
+h1 { font-size: 24px; margin: 0 0 4px; } h2 { font-size: 19px; margin: 32px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+h3 { font-size: 16px; margin: 22px 0 6px; } .lang { float: right; font-size: 14px; } a { color: var(--link); }
+p.lead, .dim { color: var(--dim); } code { background: var(--code); padding: 1px 4px; border-radius: 3px; font-size: 13.5px; }
+table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 14px; } th, td { border: 1px solid var(--line); padding: 5px 8px; vertical-align: top; text-align: left; }
+th { background: var(--head); } td.c { white-space: nowrap; font-weight: bold; } .emu { color: var(--err); font-weight: bold; }
+section.code { border-left: 3px solid var(--err); padding: 2px 0 2px 14px; margin: 18px 0; } section.code:target { background: var(--head); }
+ul { margin: 4px 0 8px; padding-left: 22px; } li { margin: 2px 0; }
+</style>
+</head>
+<body><main>
+<a class="lang" href="dtu-codes.ru.html">Русский</a>
+<h1>Sun Ray DTU Error Codes</h1>
+<p class="lead">What a code in the emulator's status bar or in the corner of a real terminal's screen means, what to check on the server and on the client, and how to fix it. Codes: Sun Ray Server Software 4.0 Administrator's Guide, appendix B (tables B-1, B-2); commands: SRSS 4.0 on Solaris 10.</p>
+
+<h2>Reading a code</h2>
+<p>A terminal shows a number (the OSD icon) and a letter, the DHCP state. The emulator shows "Error <b>NN D</b>" in its status bar when a state lasts more than 3 s. Its letter is always <b>D</b>: it is given the server's address directly, which is what DHCP with all parameters gives a terminal.</p>
+<table>
+<tr><th>Letter</th><th>DHCP state</th></tr>
+<tr><td class="c">A</td><td>DHCP gave only an address, no other parameters</td></tr>
+<tr><td class="c">B</td><td>Address, subnet mask and router, but no Sun Ray parameters (the server's address)</td></tr>
+<tr><td class="c">C</td><td>Address and Sun Ray parameters, but no subnet mask and router</td></tr>
+<tr><td class="c">D</td><td>All the expected parameters</td></tr>
+<tr><td class="c">E, F, H, I</td><td>VPN set-up phases (with icon 28 only)</td></tr>
+</table>
+<p>The emulator shows only the codes of the part it plays itself: the connection to the server and the session. Cable, DHCP, firmware and encryption it does not have (the network is the one of the computer it runs on); those codes are described below for real terminals.</p>
+
+<h2>Codes the emulator shows</h2>
+
+<section class="code" id="c27">
+<h3>27 — no server answers</h3>
+<p>The terminal is looking for a server: the given one does not answer. In the emulator: the TCP 7009 connection did not complete within 10 s, there is no route, or the server's name is not found.</p>
+<p><b>Client (the computer running the emulator)</b></p>
+<ul>
+<li>The server's address: the Server menu (also "Another server…"); is it the right server and interface (the server's terminal network, usually 192.168.0.1).</li>
+<li>Is there a path: <code>ping ADDRESS</code>, <code>ip route get ADDRESS</code> (which interface), <code>nc -zv ADDRESS 7009</code>.</li>
+<li>The server's name: <code>getent hosts NAME</code>; started without a network, the emulator looks the name up again every 3 s.</li>
+<li>The emulator's log: <code>$XDG_RUNTIME_DIR/srclient.log</code> (lines <code>connect …:7009: …</code>).</li>
+</ul>
+<p><b>Server</b></p>
+<ul>
+<li>The server is on and connected: the console, <code>ifconfig -a</code> (the terminal interface is up).</li>
+<li>Port 7009 is not filtered (ipfilter): <code>ipfstat -io</code>.</li>
+</ul>
+<p><b>Fix:</b> choose the right server; bring the interface or route up; on a real terminal, check that DHCP gives the Sun Ray parameters (letter D, not B).</p>
+</section>
+
+<section class="code" id="c22">
+<h3>22 — the server refuses the connection</h3>
+<p>The terminal waits for its first connection to a server. In the emulator: the server computer answers, but port 7009 is closed: the Sun Ray services (utauthd) are not running.</p>
+<p><b>Server</b></p>
+<ul>
+<li>Is 7009 listened on: <code>netstat -an | grep '\.7009 '</code> (a LISTEN line).</li>
+<li>Are the services running: <code>ps -ef | grep utauthd</code>.</li>
+<li>The SRSS log: <code>/var/opt/SUNWut/log/messages</code>.</li>
+<li>The SRSS terminal interfaces: <code>/opt/SUNWut/sbin/utadm -l</code>.</li>
+</ul>
+<p><b>Client:</b> is the right server chosen (the Server menu): other machines of the same network have 7009 closed.</p>
+<p><b>Fix:</b> <code>/opt/SUNWut/sbin/utrestart</code> (restarts the services, sessions are kept); if that fails, <code>utrestart -c</code> (clears the sessions). If the services do not start, the reason is in the messages log.</p>
+</section>
+
+<section class="code" id="c24">
+<h3>24 — the server dropped the connection</h3>
+<p>The terminal has disconnected from its server and connects again. Briefly, this is normal (services restarted, another server chosen). If it lasts or repeats, look for the cause.</p>
+<p><b>Server</b></p>
+<ul>
+<li>Were the services or the server restarted: <code>/var/opt/SUNWut/log/messages</code>, <code>last reboot</code>.</li>
+<li>Is a second terminal with the same serial number (MAC) connecting: the server moves the session to it, the first disconnects, and round again.</li>
+</ul>
+<p><b>Client</b></p>
+<ul>
+<li>Two emulator windows with one SN on this computer are not allowed (the second says "running already"); on different computers, give them different SNs.</li>
+<li>Network stability to the server: <code>ping -c 100 ADDRESS</code> (losses), the emulator's log.</li>
+</ul>
+<p><b>Fix:</b> different SNs for different clients; if the server crashes, see <code>/var/adm/messages</code> and <code>/var/crash</code>.</p>
+</section>
+
+<section class="code" id="c26">
+<h3>26 — connected, no picture</h3>
+<p>The terminal has connected to the server and waits for graphics. If it lasts, there is no X session for the terminal or it hangs (the guide: "no X Window server running").</p>
+<p><b>Server</b></p>
+<ul>
+<li>Sessions and their state: <code>/opt/SUNWut/sbin/utsession -p</code>; a hung one: <code>/opt/SUNWut/sbin/utdesktop -l -w</code>.</li>
+<li>Kill a hung session: <code>/opt/SUNWut/sbin/utsession -k -t TOKEN</code> (the token from <code>utsession -p</code>; unsaved work in it is lost).</li>
+<li>The login window: is dtlogin running (<code>svcs cde-login</code>), X errors in <code>/var/dt/Xerrors</code>.</li>
+<li>The SRSS log: <code>/var/opt/SUNWut/log/messages</code>.</li>
+</ul>
+<p><b>Client:</b> in the emulator, change the resolution or the card (a new session), or Reconnect in the Server menu.</p>
+<p><b>Fix:</b> kill the hung session; restart dtlogin; if many terminals, <code>utrestart</code>.</p>
+</section>
+
+<section class="code" id="c6">
+<h3>6 — the server denies access</h3>
+<p>The server does not let this terminal or this card in: the SRSS access policy says so (cards only, registered cards only).</p>
+<p><b>Server</b></p>
+<ul>
+<li>The policy: <code>/opt/SUNWut/sbin/utpolicy</code> (no options: the current one).</li>
+<li>Is the card registered: <code>/opt/SUNWut/sbin/utuser -l</code>.</li>
+<li>The log: <code>/var/opt/SUNWut/log/messages</code> (the refusal and the token).</li>
+</ul>
+<p><b>Client:</b> which card is in (the status bar, right; the Cards menu); the card's token is in its tooltip.</p>
+<p><b>Fix:</b> register the card on the server for a user; or insert a registered card.</p>
+</section>
+
+<h2>All terminal codes</h2>
+<p class="dim">"Emulator": whether the emulator shows it. The other codes are about the cable, DHCP, firmware, USB and encryption of a real terminal.</p>
+<table>
+<tr><th>Code</th><th>Meaning</th><th>Emulator</th><th>What to check, how to fix</th></tr>
+<tr id="c1"><td class="c">1</td><td>Starting up, waiting for the Ethernet link</td><td>—</td><td>The cable in the terminal and in the switch (a port of the terminal network); the switch is on and configured</td></tr>
+<tr id="c2"><td class="c">2</td><td>Downloading new firmware</td><td>—</td><td>Wait (usually under a minute); an interrupted download is repeated at the next start</td></tr>
+<tr id="c3"><td class="c">3</td><td>Storing the firmware in flash</td><td>—</td><td>Wait, do not power off</td></tr>
+<tr id="c4"><td class="c">4</td><td>Firmware download or storage failed</td><td>—</td><td>The firmware error code (table B-4 of the guide), <code>/var/opt/SUNWut/log/messages</code>; "Barrier is …": a downgrade is not allowed</td></tr>
+<tr id="c5"><td class="c">5</td><td>No session for this terminal</td><td>—</td><td><code>utsession -p</code>, the messages log</td></tr>
+<tr><td class="c"><a href="#c6">6</a></td><td>The server denies access</td><td class="emu">yes</td><td>See <a href="#c6">above</a></td></tr>
+<tr id="c7"><td class="c">7</td><td>Wrong card PIN (local entry)</td><td>—</td><td>Enter the right PIN</td></tr>
+<tr id="c8"><td class="c">8</td><td>Local PIN entry mode</td><td>—</td><td>Enter the PIN</td></tr>
+<tr id="c9"><td class="c">9</td><td>Over-current on the USB bus</td><td>—</td><td>Unplug devices, use a powered hub</td></tr>
+<tr id="c11"><td class="c">11–14</td><td>Server authentication and encryption state (11: authenticated and encrypted … 14: neither)</td><td>—</td><td>Information, not an error</td></tr>
+<tr id="c15"><td class="c">15</td><td>The terminal refuses the server: it cannot authenticate or encrypt</td><td>—</td><td>Firmware before 2.0 with hard security mode: upgrade the firmware or use soft security mode</td></tr>
+<tr id="c16"><td class="c">16</td><td>The USB bus is busy with a fast device; keyboard and mouse may not respond</td><td>—</td><td>Information: usually during a long print job, clears by itself</td></tr>
+<tr id="c21"><td class="c">21</td><td>Waiting for the DHCP address and parameters</td><td>—</td><td>The DHCP server of the terminal network runs and has addresses left: <code>/opt/SUNWut/sbin/utadm -l</code>, <code>svcs dhcp-server</code></td></tr>
+<tr><td class="c"><a href="#c22">22</a></td><td>Waiting for the first connection to a server</td><td class="emu">yes</td><td>See <a href="#c22">above</a>; for a terminal also <code>utquery TERMINAL_ADDRESS</code> (the AuthSrvr parameter)</td></tr>
+<tr id="c23"><td class="c">23</td><td>The network connection is down</td><td>—</td><td>The cable, then the switch</td></tr>
+<tr><td class="c"><a href="#c24">24</a></td><td>Disconnected from the previous server</td><td class="emu">yes</td><td>See <a href="#c24">above</a></td></tr>
+<tr id="c25"><td class="c">25</td><td>Being redirected to another server</td><td>—</td><td>Information (a server group)</td></tr>
+<tr><td class="c"><a href="#c26">26</a></td><td>Connected, waiting for graphics</td><td class="emu">yes</td><td>See <a href="#c26">above</a></td></tr>
+<tr><td class="c"><a href="#c27">27</a></td><td>Looking for a server: no Sun Ray DHCP parameters or no server answers</td><td class="emu">yes</td><td>See <a href="#c27">above</a></td></tr>
+<tr id="c28"><td class="c">28–30</td><td>VPN: connecting, connected, error</td><td>—</td><td>The terminal's VPN settings</td></tr>
+<tr id="c31"><td class="c">31–34</td><td>Shown with the audio keys: link, authentication, encryption</td><td>—</td><td>Information</td></tr>
+<tr id="c35"><td class="c">35</td><td>Disconnected from the server (Stop-Q or the VPN timeout)</td><td>—</td><td>Connect again</td></tr>
+<tr id="c50"><td class="c">50</td><td>The server refuses the terminal: the terminal cannot authenticate or encrypt</td><td>—</td><td>As 15</td></tr>
+</table>
+
+<h2>Logs</h2>
+<ul>
+<li>The emulator: <code>$XDG_RUNTIME_DIR/srclient.log</code> (the window, srusb).</li>
+<li>SRSS on the server: <code>/var/opt/SUNWut/log/messages</code>; the system: <code>/var/adm/messages</code>.</li>
+</ul>
+</main></body>
+</html>
