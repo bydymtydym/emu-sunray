@@ -32,6 +32,7 @@
 #define VD_QUIET 2.0                     /* s without writes: apply them to the folder */
 #define VD_SETTLE 5.0                    /* s without writes: the folder may be re-read */
 #define VD_GONE 30.0                     /* s the session's changes wait for a folder gone away */
+#define VD_HMAX 60.0                     /* s of changes on this host without a pause: plugged in anew anyway */
 #define VD_MAXN 100000                   /* files and directories */
 #define VD_MAXIO (1 << 20)               /* the largest READ/WRITE, bytes */
 
@@ -58,7 +59,9 @@ struct vdisk {
     int fdn, fd;                         /* the open file of node fdn */
     double lastw, lastscan; int dirty, syncnow, waiting;     /* waiting: plugged in, the server not yet here */
     double gone_t;                       /* the folder missing when its changes were to be applied: since */
+    double werr_t;                       /* the last "no room for the session's writes" note */
     unsigned long long sig;              /* the folder tree as it was seen */
+    unsigned long long hsig; double hchg_t;  /* changed on this host: the last scan, since (0 — no change) */
     int lk[64], nlk;                     /* flock: the folder exclusive, the folders above it shared */
     /* Bulk-Only Transport: st 0 command, 1 data in, 2 data out, 3 status */
     int st, stall; unsigned tag, dlen, residue; unsigned char status, sk, asc, ascq, op;
@@ -303,7 +306,7 @@ static int vd_make(struct vdisk *v)
     vd_close_fd(v); vd_free_nodes(v);
     free(v->meta); free(v->cm); v->meta = 0; v->cm = 0;
     if (ftruncate(v->ofd, 0) < 0) return -1;
-    v->skipped = 0; v->sig = 0; v->dirty = v->syncnow = 0; v->st = 0;
+    v->skipped = 0; v->sig = 0; v->dirty = v->syncnow = 0; v->st = 0; v->hchg_t = 0;
     b = strrchr(v->path, '/'); b = b && b[1] ? b + 1 : v->path;
     vd_node(v, b, -1, 1, 0, time(0));
     vd_walk(v, v->path, 0, 0, 1, &n);
@@ -668,20 +671,26 @@ static void vd_sync(struct vdisk *v)
     if (nnew || nch || nmv || ndel || nerr || ncoll) {
         logm("%s: from the server: %d new, %d changed, %d moved or renamed, %d deleted%s", v->path, nnew, nch, nmv,
              ndel, nerr ? " - with errors" : "");
-        event("msg %s: %d new, %d changed, %d moved, %d deleted%s%s", v->path, nnew, nch, nmv, ndel,
-              ncoll ? " (this host's files kept where both changed: the session's - *.from-session)" : "",
-              nerr ? " (errors: see the log)" : "");
+        event("note sync\t%s\t%d\t%d\t%d\t%d\t%s%s", v->path, nnew, nch, nmv, ndel, ncoll ? "c" : "", nerr ? "e" : "");
     }
 }
 
-/* every poll: apply the server's writes; 1 - the folder has changed on this host: plug in anew */
+/* every poll: apply the server's writes; 1 - the folder has changed on this host and then kept still
+   for a scan (a log written all the time: plugged in anew once in VD_HMAX s): plug in anew */
 static int vd_tick(struct vdisk *v)
 {
-    double t = dnow();
+    double t = dnow(); unsigned long long s;
     if (v->dirty && (v->syncnow || t - v->lastw >= VD_QUIET)) vd_sync(v);
     if (!v->dirty && t - v->lastw >= VD_SETTLE && t - v->lastscan >= (v->nn > 20000 ? 15 : 3)) {
         v->lastscan = t;
-        if (vd_scan(v) != v->sig) return 1;
+        if ((s = vd_scan(v)) == v->sig) { v->hchg_t = 0; return 0; }
+        if (!v->hchg_t || s != v->hsig) {
+            if (!v->hchg_t) v->hchg_t = t;
+            v->hsig = s;
+            if (t - v->hchg_t < VD_HMAX) return 0;
+        }
+        v->hchg_t = 0;
+        return 1;
     }
     return 0;
 }
@@ -767,7 +776,11 @@ static unsigned long vd_bulk_out(struct vdisk *v, const unsigned char *d, unsign
     if (v->blen >= v->dlen) {
         unsigned k, have = v->blen < v->cnt * VD_SEC ? v->blen / VD_SEC : v->cnt;
         for (k = 0; k < have; k++)
-            if (vd_wsec(v, v->lba + k, v->buf + k * VD_SEC) < 0) { vd_sense(v, 3, 0x0c, 0); logm("%s: overlay write: %s", v->path, strerror(errno)); break; }
+            if (vd_wsec(v, v->lba + k, v->buf + k * VD_SEC) < 0) {
+                vd_sense(v, 3, 0x0c, 0); logm("%s: overlay write: %s", v->path, strerror(errno));
+                if (dnow() - v->werr_t > 30) { v->werr_t = dnow(); event("note werr\t%s\t%s", v->path, strerror(errno)); }
+                break;
+            }
         v->residue = v->dlen > v->blen ? v->dlen - v->blen : 0; v->st = 3;
     }
     return n;
@@ -852,12 +865,12 @@ static struct vdisk *vd_new(const char *path)
     struct vdisk *v; char rp[PATH_MAX], od[PATH_MAX]; struct stat s; const char *h, *b; int i, l = 0;
     unsigned long long hs;
     if (!realpath(path, rp) || stat(rp, &s) < 0 || !S_ISDIR(s.st_mode)) {
-        logm("%s: not a directory", path); event("msg %s: not a directory", path); return 0;
+        logm("%s: not a directory", path); event("note notdir\t%s", path); return 0;
     }
     v = calloc(1, sizeof *v); snprintf(v->path, sizeof v->path, "%s", rp); v->fd = -1; v->fdn = -1; v->ofd = -1;
     if (vd_lock(v) < 0) {
         logm("%s: passed already: this folder, one inside it or the one it is inside of (maybe by another emulator)", rp);
-        event("msg %s: passed already: this folder, one inside it or the one it is inside of (maybe by another emulator)", rp);
+        event("note locked\t%s", rp);
         vd_free(v); return 0;
     }
     hs = fnv(rp, strlen(rp), 14695981039346656037ULL);
@@ -913,7 +926,7 @@ static int vd_add(const char *path)
         if (realpath(path, rp) && !strcmp(rp, devs[i].v->path)) {
             if (devs[i].drain_t) {                          /* given back, still draining: stays */
                 devs[i].drain_t = 0; logm("%s: stays in the session", rp); event("undrain %s", devs[i].sys);
-            } else event("msg %s: already passed", rp);
+            } else event("note already\t%s", rp);
             return -1;
         }
     }
@@ -936,7 +949,7 @@ static void vd_release(struct dev *d, const char *why)
 {
     if (d->v->dirty) vd_sync(d->v);
     dev_gone(d, why);
-    event("del %s", d->sys);
+    event("del %s%s", d->sys, strstr(why, "gone") ? " gone" : "");   /* gone: the window has the note */
 }
 /* the activity of the drives for the window (-c): "act SYS io|sync|replug|idle" on a change.
    io — transfers (the last 0.6 s); a folder: sync — the server's writes not applied yet or the
@@ -967,22 +980,27 @@ static void vd_ticks(void)
         if (!d->used || !d->v) continue;
         if (d->hidden) {
             if (t >= d->replug) {
+                struct stat s;                       /* gone (or not a folder) while unplugged: given back */
+                if (stat(d->v->path, &s) < 0 || !S_ISDIR(s.st_mode)) {
+                    logm("%s: the folder is gone (unplugged): given back", d->v->path);
+                    event("note gone\t%s", d->v->path); dev_release(d); event("del %s gone", d->sys); continue;
+                }
                 if (vd_make(d->v) < 0) { logm("%s: the volume is not made: released", d->v->path); dev_release(d); event("del %s", d->sys); continue; }
                 vd_announce(d);
-                event("msg %s: plugged in again", d->v->path);
+                event("note replug\t%s", d->v->path);
             }
             continue;
         }
         if (d->v->gone_t && dnow() - d->v->gone_t > VD_GONE) {
             logm("%s: no folder for %.0f s: the session's changes are lost, the drive is given back", d->v->path, VD_GONE);
-            event("msg %s: the folder is gone - the session's changes are NOT saved", d->v->path);
+            event("note lost\t%s", d->v->path);
             d->v->dirty = 0; d->v->gone_t = 0;
             vd_release(d, "the folder is gone");
             continue;
         }
         if (vd_tick(d->v) && vd_replug) {
             struct stat s;
-            if (stat(d->v->path, &s) < 0) { vd_release(d, "the folder is gone"); continue; }
+            if (stat(d->v->path, &s) < 0 || !S_ISDIR(s.st_mode)) { event("note gone\t%s", d->v->path); vd_release(d, "the folder is gone"); continue; }
             logm("%s: changed on this host: the drive is plugged in again", d->v->path);
             unannounce(d); d->hidden = 1; d->replug = t + 3;
         }

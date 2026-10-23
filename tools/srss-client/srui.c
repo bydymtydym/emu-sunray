@@ -36,6 +36,8 @@ static int blink;                            /* the drives icon: the phase of bl
 enum { ACT_IDLE, ACT_IO, ACT_SYNC, ACT_REPLUG };
 static Atom a_state, a_fs, a_del, a_proto;
 static double msg_t; static char msg[400];  /* the status bar message, shown for 10 s */
+static int msg_warn; static char msg_next[400];  /* a warning (red): not replaced by a plain message for
+                                                    its 10 s — that one is shown after it */
 static int fs_res = 1;                      /* full screen: the resolution of the screen */
 static int prev_w, prev_h;                  /* before full screen */
 
@@ -105,6 +107,7 @@ static struct { Window w; XftDraw *d; XIC ic; int open, kind, arg, wd, ht, bx[2]
 static XIM xim;
 
 static void ui_msg(const char *f, ...) __attribute__((format(printf, 1, 2)));
+static void ui_warn(const char *f, ...) __attribute__((format(printf, 1, 2)));
 static void ui_status_redraw(void);
 static void menus_refresh(void);
 static void ui_title(void);
@@ -190,7 +193,7 @@ static void cards_save(void)
     if (mock) return;
     snprintf(d, sizeof d, "%s", cards_file); *strrchr(d, '/') = 0;
     mkdir(d, 0755);
-    if (!(f = fopen(cards_file, "w"))) { ui_msg("%s: %s", cards_file, strerror(errno)); return; }
+    if (!(f = fopen(cards_file, "w"))) { ui_warn("%s: %s", cards_file, strerror(errno)); return; }
     fprintf(f, "# srclient cards: TYPE.ID <tab> NAME (TYPE.ID: the token to register on the server)\n");
     for (i = 0; i < ncd; i++) fprintf(f, "%s\t%s\n", cds[i].tok, cds[i].name);
     fclose(f);
@@ -245,7 +248,7 @@ static void folders_save(void)
     char p[512], d[512]; FILE *f; int i;
     if (mock) return;
     folders_file(p, sizeof p); snprintf(d, sizeof d, "%s", p); *strrchr(d, '/') = 0; mkdir(d, 0755);
-    if (!(f = fopen(p, "w"))) { ui_msg("%s: %s", p, strerror(errno)); return; }
+    if (!(f = fopen(p, "w"))) { ui_warn("%s: %s", p, strerror(errno)); return; }
     fprintf(f, "# srclient folders passed as flash drives (srusb): a path per line\n");
     for (i = 0; i < nfo; i++) fprintf(f, "%s\n", fos[i].path);
     fclose(f);
@@ -283,12 +286,12 @@ static struct ud *folder_ud(int i)
 }
 /* the path to show: ~ for the home directory, a long one with "…" in the middle (the menu and the
    tooltip within the window) */
-static const char *folder_show(int i)
+static const char *folder_short(const char *path)
 {
     static char b[620]; const char *h = getenv("HOME"); int hl = h ? strlen(h) : 0, n = 0, k, head, tail;
     unsigned char *q;
-    if (hl && !strncmp(fos[i].path, h, hl) && (fos[i].path[hl] == '/' || !fos[i].path[hl])) snprintf(b, sizeof b, "~%s", fos[i].path + hl);
-    else snprintf(b, sizeof b, "%s", fos[i].path);
+    if (hl && !strncmp(path, h, hl) && (path[hl] == '/' || !path[hl])) snprintf(b, sizeof b, "~%s", path + hl);
+    else snprintf(b, sizeof b, "%s", path);
     for (q = (unsigned char *)b; *q; q++) n += (*q & 0xc0) != 0x80;          /* characters */
     if (n > 64) {                            /* the first 24 and the last 36 characters */
         for (q = (unsigned char *)b, k = 0; *q && !(k == 24 && (*q & 0xc0) != 0x80); q++) k += (*q & 0xc0) != 0x80;
@@ -299,6 +302,7 @@ static const char *folder_show(int i)
     }
     return b;
 }
+static const char *folder_show(int i) { return folder_short(fos[i].path); }
 
 /* settings: ~/.config/srclient/srclient.conf, KEY=VALUE (resolution=WxH — chosen in the menu) */
 static void conf_path(char *p, int sz)
@@ -485,6 +489,44 @@ static struct ud *ud_find(const char *sys)
     for (i = 0; i < nud; i++) if (!strcmp(uds[i].sys, sys)) return &uds[i];
     return 0;
 }
+/* "note KEY\tARG...": srusb's messages in the window's language (the arguments — strings) */
+static const struct { const char *key, *en, *ru; int warn; } NOTES[] = {
+    { "nodev", "%s: %s (udev rule 70-srusb.rules?)", "%s: %s (правило udev 70-srusb.rules?)", 1 },
+    { "claim", "%s: interface %s is not taken: %s", "%s: интерфейс %s не занят: %s", 1 },
+    { "hostmount", "%s: mounted on this computer (%s) — not passed", "%s: смонтирован на этом компьютере (%s) — не передан", 1 },
+    { "notserved", "%s: not in the session any more (logout?) — given back, pass it again",
+      "%s: больше не в сеансе (выход?) — возвращён, передайте снова", 1 },
+    { "nosuch", "%s: no such device", "%s: нет такого устройства" },
+    { "notdir", "%s: not a folder", "%s: не каталог" },
+    { "locked", "%s: passed already — this folder, one inside it or the one it is inside of (maybe by another emulator)",
+      "%s: уже передан — этот каталог, вложенный в него или внешний (возможно, другим эмулятором)", 1 },
+    { "already", "%s: passed already", "%s: уже передан" },
+    { "replug", "%s: plugged in again", "%s: подключён заново" },
+    { "gone", "%s: the folder is gone — given back", "%s: каталога больше нет — возвращён", 1 },
+    { "lost", "%s: the folder is gone — the session's changes are NOT saved", "%s: каталога нет — изменения сеанса НЕ сохранены", 1 },
+    { "werr", "%s: the session's writes are refused — no room for them on this computer (%s)",
+      "%s: запись сеанса отклонена — на этом компьютере нет для неё места (%s)", 1 },
+};
+static void usb_note(char *l)
+{
+    char *a[8] = { "", "", "", "", "", "", "", "" }, *k = l, *t; int n = 0, i;
+    if ((t = strchr(l, '\t'))) { *t++ = 0; while (n < 8 && t) { a[n++] = t; if ((t = strchr(t, '\t'))) *t++ = 0; } }
+    if (!strcmp(k, "sync")) {                /* PATH NEW CHANGED MOVED DELETED FLAGS (c — conflicts, e — errors) */
+        ui_msg(TR("%s: %s new, %s changed, %s moved, %s deleted%s%s", "%s: новых %s, изменено %s, перенесено %s, удалено %s%s%s"),
+               folder_short(a[0]), a[1], a[2], a[3], a[4],
+               strchr(a[5], 'c') ? TR(" (changed on both sides: this computer's kept, the session's — *.from-session)",
+                                      " (изменён с обеих сторон: файл компьютера сохранён, из сеанса — *.from-session)") : "",
+               strchr(a[5], 'e') ? TR(" (errors: see the log)", " (ошибки — в журнале)") : "");
+        return;
+    }
+    for (i = 0; i < (int)(sizeof NOTES / sizeof NOTES[0]); i++)
+        if (!strcmp(k, NOTES[i].key)) {
+            const char *f = TR(NOTES[i].en, NOTES[i].ru), *p0 = folder_short(a[0]);
+            if (NOTES[i].warn) ui_warn(f, p0, a[1], a[2], a[3]); else ui_msg(f, p0, a[1], a[2], a[3]);
+            return;
+        }
+    ui_msg("%s %s %s", k, a[0], a[1]);
+}
 static void usb_line(char *l)
 {
     char sys[64], st[16], kind[8], vp[16], ser[128]; unsigned long long sz; int off = 0; struct ud *u;
@@ -514,13 +556,13 @@ static void usb_line(char *l)
     } else if (sscanf(l, "drain %63s", sys) == 1 && (u = ud_find(sys))) {
         /* given back: srusb waits until the session has written all (DRAIN_QUIET s quiet) */
         u->drain = 1;
-        ui_msg(TR("%s: waiting until the session has written everything — do not unplug",
+        ui_warn(TR("%s: waiting until the session has written everything — do not unplug",
                   "%s: ждём, пока сеанс допишет, — не вынимайте"), u->name);
     } else if (sscanf(l, "undrain %63s", sys) == 1 && (u = ud_find(sys))) {
         u->drain = 0; ui_msg(TR("%s: stays in the session", "%s: остаётся в сеансе"), u->name);
     } else if (sscanf(l, "lost %63s %llu", sys, &sz) == 2) {
         char b[32]; fmt_size(sz, b, sizeof b);
-        ui_msg(TR("The drive was pulled out while the session was writing: %s not written to it",
+        ui_warn(TR("The drive was pulled out while the session was writing: %s not written to it",
                   "Накопитель вынут, пока сеанс писал: на него не записано %s"), b);
     } else if (sscanf(l, "act %63s %15s", sys, st) == 2 && (u = ud_find(sys))) {
         u->act = !strcmp(st, "io") ? ACT_IO : !strcmp(st, "sync") ? ACT_SYNC : !strcmp(st, "replug") ? ACT_REPLUG : ACT_IDLE;
@@ -529,14 +571,16 @@ static void usb_line(char *l)
         snprintf(u->path, sizeof u->path, "%s", l + off);
         folder_add(u->path);                 /* passed (also srusb -f): kept in the list */
     } else if (sscanf(l, "del %63s", sys) == 1 && (u = ud_find(sys))) {
-        if (!strcmp(u->kind, "dir")) ui_msg(TR("%s: given back (the changes are in the folder)", "%s: возвращён (изменения — в каталоге)"), u->name);
+        if (strstr(l + 4, " gone")) ;           /* the folder is gone: the note said it */
+        else if (!strcmp(u->kind, "dir")) ui_msg(TR("%s: given back (the changes are in the folder)", "%s: возвращён (изменения — в каталоге)"), u->name);
         else ui_msg(TR("%s: unplugged", "%s: вынут"), u->name);
         *u = uds[--nud];
     } else if (sscanf(l, "busy %63s %n", sys, &off) == 1 && off) {
         u = ud_find(sys);
-        ui_msg(TR("%s: used by another program on this computer (%s) — not passed",
+        ui_warn(TR("%s: used by another program on this computer (%s) — not passed",
                   "%s: занят другой программой на этом компьютере (%s) — не передан"), u ? u->name : sys, l + off);
-    } else if (!strncmp(l, "msg ", 4)) ui_msg("%s", l + 4);
+    } else if (!strncmp(l, "note ", 5)) usb_note(l + 5);
+    else if (!strncmp(l, "msg ", 4)) ui_msg("%s", l + 4);
     menus_refresh(); ui_status_redraw();
 }
 static void usb_snap(void)              /* what is passed now: to be passed again after a restart */
@@ -560,9 +604,9 @@ static void usb_read(void)
         if (usb_restarts++ < 5) {
             usb_restart_t = now() + 2;
             if (usb_clean) ui_msg("%s", TR("srusb stopped: restarting", "srusb остановлен — перезапуск"));
-            else ui_msg("%s", TR("srusb exited: restarting (folders' changes not yet applied are lost)",
+            else ui_warn("%s", TR("srusb exited: restarting (folders' changes not yet applied are lost)",
                                  "srusb завершился — перезапуск (неперенесённые изменения каталогов потеряны)"));
-        } else ui_msg("%s", TR("USB passthrough stopped (srusb exits again and again, see the log)",
+        } else ui_warn("%s", TR("USB passthrough stopped (srusb exits again and again, see the log)",
                                "Проброс USB остановлен (srusb завершается снова и снова, см. журнал)"));
         usb_clean = 0;
         menus_refresh(); ui_status_redraw(); return;
@@ -991,15 +1035,27 @@ static void ui_status_redraw(void)
         if (msg[0]) {
             XRectangle rc; rc.x = x; rc.y = y; rc.width = r > x ? r - x : 0; rc.height = SH;
             XftDrawSetClipRectangles(tdraw, 0, 0, &rc, 1);
-            text(tdraw, &c_msg, x, ty, msg);
+            text(tdraw, msg_warn ? &c_err : &c_msg, x, ty, msg);
             XftDrawSetClip(tdraw, 0);
         }
     }
 }
 static void ui_msg(const char *f, ...)
 {
+    va_list ap; va_start(ap, f);
+    if (msg[0] && msg_warn && now() - msg_t < 10) {   /* a warning on: this one after it */
+        vsnprintf(msg_next, sizeof msg_next, f, ap); va_end(ap);
+        fprintf(stderr, "status (after the warning): %s\n", msg_next);
+        return;
+    }
+    vsnprintf(msg, sizeof msg, f, ap); va_end(ap);
+    msg_t = now(); msg_warn = 0; fprintf(stderr, "status: %s\n", msg);
+    ui_status_redraw();
+}
+static void ui_warn(const char *f, ...)
+{
     va_list ap; va_start(ap, f); vsnprintf(msg, sizeof msg, f, ap); va_end(ap);
-    msg_t = now(); fprintf(stderr, "status: %s\n", msg);
+    msg_t = now(); msg_warn = 1; msg_next[0] = 0; fprintf(stderr, "status (warning): %s\n", msg);
     ui_status_redraw();
 }
 
@@ -1764,7 +1820,7 @@ static void ui_tick(double t)
     static double last_sb;
     if (!usb_tried && !kiosk && !mock && srvname[0]) {
         usb_tried = 1;
-        if (sn_busy) ui_msg(TR("Terminal %s is running already on this computer (another window): not connecting",
+        if (sn_busy) ui_warn(TR("Terminal %s is running already on this computer (another window): not connecting",
                                "Терминал %s уже запущен на этом компьютере (другое окно) — подключения нет"), SN);
         else { usb_start(argv0); menus_refresh(); ui_status_redraw(); }
     }
@@ -1774,7 +1830,11 @@ static void ui_tick(double t)
         for (k = 0; k < nrepass; k++) if (usb_repass[k][0] == '/') { usb_cmd("dir %s", usb_repass[k]); usb_repass[k][0] = 0; }
         menus_refresh(); ui_status_redraw();
     }
-    if (msg[0] && t - msg_t > 10) { msg[0] = 0; ui_status_redraw(); }
+    if (msg[0] && t - msg_t > 10) {
+        msg[0] = 0; msg_warn = 0;
+        if (msg_next[0]) { snprintf(msg, sizeof msg, "%s", msg_next); msg_next[0] = 0; msg_t = t; }
+        ui_status_redraw();
+    }
     {   static double bt; int i, a = 0;     /* the drives icon blinks while a drive is active */
         for (i = 0; i < nud; i++) if (uds[i].passed && uds[i].act) a = 1;
         if ((a || blink) && t - bt >= 0.35) { bt = t; blink = a ? !blink : 0; ui_status_redraw(); }

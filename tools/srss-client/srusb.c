@@ -350,6 +350,8 @@ static int matches(const char *sys)
         if (!strcasecmp(spec[i], vp) || !strcmp(spec[i], ser) || !strcmp(spec[i], sys)) return 1;
     return 0;
 }
+/* events for the window (-c), a line each: dev, del, path, act, drain, undrain, lost, busy, exit;
+   "note KEY\tARG..." — a message the window shows in its language (srui.c, NOTES) */
 static void event(const char *f, ...) __attribute__((format(printf, 1, 2)));
 static void event(const char *f, ...)
 {
@@ -432,7 +434,7 @@ static int dev_add(const char *sys)
     snprintf(node, sizeof node, "/dev/bus/usb/%03d/%03d", n, atoi(v));
     if ((fd = open(node, O_RDWR)) < 0) {
         logm("%s: %s: %s", sys, node, strerror(errno));
-        event("msg %s: %s (udev rule 70-srusb.rules?)", node, strerror(errno));
+        event("note nodev\t%s\t%s", node, strerror(errno));
         return -1;
     }
     /* descriptors: device (18) + the configurations, as the kernel caches them */
@@ -472,7 +474,7 @@ static int dev_add(const char *sys)
         ioctl(fd, USBDEVFS_IOCTL, &ic);              /* ENODATA: no driver bound */
         if (ioctl(fd, USBDEVFS_CLAIMINTERFACE, &ifn) < 0) {
             logm("%s: claim interface %d: %s", sys, ifn, strerror(errno));
-            event("msg %s: claim interface %d: %s", sys, ifn, strerror(errno));
+            event("note claim\t%s\t%d\t%s", sys, ifn, strerror(errno));
             d->nif = i; dev_release(d); d->used = 0; return -1;
         }
     }
@@ -511,7 +513,7 @@ static void hd_pass(struct hd *h)
         }
         if (mounts_of(h, ms, sizeof ms)) {
             logm("%s: mounted on this host (%s), not passed", h->sys, ms);
-            event("msg %s: mounted on this host (%s)- not passed", h->name, ms);
+            event("note hostmount\t%s\t%s", h->name, ms);
             return;
         }
     }
@@ -626,7 +628,7 @@ static void lost_check(void)
         d->lost_t = 0;
         if (d->cl >= 0) continue;                              /* served again */
         logm("%s: the server does not serve it any more (the session ended?): given back", d->sys);
-        event("msg %s: not in the session any more (logout?) - given back, pass it again", d->v ? d->v->path : d->sys);
+        event("note notserved\t%s", d->v ? d->v->path : d->sys);
         if (d->v) vd_release(d, "not served");
         else if ((h = hd_find(d->sys))) { hd_release(h, "not served"); hd_event(h); }
         else dev_gone(d, "not served");
@@ -652,7 +654,7 @@ static void command(char *l)
             if (!strcmp(c, "release")) dev_drain(&devs[i]);
             return;
         }
-    if (!(h = hd_find(sys)) || !h->storage || !h->st) { event("msg %s: no such device", sys); return; }
+    if (!(h = hd_find(sys)) || !h->storage || !h->st) { event("note nosuch\t%s", sys); return; }
     if (!strcmp(c, "pass")) {
         for (i = 0; i < NDEV; i++)                           /* passed again while draining: stays */
             if (devs[i].used && devs[i].drain_t && !devs[i].sink && !strcmp(devs[i].sys, sys)) {
