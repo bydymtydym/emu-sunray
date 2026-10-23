@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """chaos.py — random abrupt changes for the software Sun Ray client (docs/srss-client/test-plan.md, 7).
 
-  chaos.py [-s SOCKET] [-t MINUTES] [-q MINUTES] [--seed N] [--server-dir PATH] DIR...
+  chaos.py [-s SOCKET] [-t MINUTES] [-q MINUTES] [--seed N] [--server-dir PATH] [--card TOKEN] DIR...
 
 Actions (weighted, pauses 0..5 s): cards in/out (CARDS), resolution, full screen, folders DIR passed
 and released (srusb "dir"/"release" through the debug channel), files on this host created,
@@ -14,7 +14,9 @@ import argparse, os, random, shutil, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
-# test tokens only: a card of the user's own emulator would take their session to the test terminal
+# test tokens only: a card of the user's own emulator would take their session to the test terminal.
+# The first — the card of the test session (--card; c001 — root: its /Desktop is shared by all the root
+# sessions, the user's too — a test user's card instead), the others — not registered
 CARDS = ["MicroPayflex.0000beef0000c001", "MicroPayflex.0000dead00000bae", "MicroPayflex.0000dead00000bad"]
 RES = ["1024x768", "1280x1024", "1280x900", "1600x900", "800x600"]
 
@@ -135,8 +137,8 @@ class Chaos:
         log("type", self.ctl("type", self.rnd.choice(["hello", "Привет", "ls -la", "x" * 40])))
 
     def quiet_check(self):
-        # the folders are on the server only in the session of the root test card: in, passed again
-        log("quiet: root card in, folders passed, 40 s, then fsck-pair")
+        # the folders are on the server only in the session of the test card: in, passed again
+        log("quiet: test card in, folders passed, 40 s, then fsck-pair")
         self.ctl("card in", CARDS[0]); time.sleep(10)
         for d in self.dirs:
             if os.path.isdir(d):
@@ -174,13 +176,16 @@ def main():
     ap.add_argument("-t", "--minutes", type=float, default=120)
     ap.add_argument("-q", "--quiet", type=float, default=5)
     ap.add_argument("--seed", type=int, default=int(time.time()))
-    ap.add_argument("--server-dir", default="/rmdisk/root")
+    ap.add_argument("--server-dir", default="/rmdisk/root", help="where the folders are mounted on the server "
+                    "(a user of USB_ZONE: /zone/level0/root/rmdisk/NAME)")
+    ap.add_argument("--card", default=CARDS[0], help="the card of the test session (registered to a test user)")
     ap.add_argument("--ip", default="10.0.0.34")
     ap.add_argument("--client", default="srclient-asan", help="pmatch pattern of the client under test (not the user's!)")
     ap.add_argument("--usb", default="srusb -c -n 080020fe00c2", help="pmatch pattern of its srusb")
     ap.add_argument("dirs", nargs="+")
     o = ap.parse_args()
-    log("seed", o.seed)
+    CARDS[0] = o.card
+    log("seed", o.seed, "card", o.card)
     sys.exit(Chaos(o).run())
 
 
