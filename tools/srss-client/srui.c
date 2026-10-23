@@ -1695,6 +1695,21 @@ static void ui_fullscreen(int on)
     } else if (!on && prev_w) { set_resolution(prev_w, prev_h); prev_w = 0; }
     ui_layout();
 }
+/* the screen of this computer changed its size (RandR: the root window's ConfigureNotify). Xlib keeps
+   the size from the connection (DisplayWidth/Height) — updated here, as XRRUpdateConfiguration does
+   (without libXrandr). Full screen with the screen's resolution (and the kiosk at the screen's
+   size) — the session follows */
+static void screen_changed(int w, int h)
+{
+    Screen *s = DefaultScreenOfDisplay(dpy);
+    int ow = s->width, oh = s->height;
+    if (w == ow && h == oh) return;
+    s->width = w; s->height = h;
+    fprintf(stderr, "screen: %dx%d -> %dx%d\n", ow, oh, w, h);
+    if (fullscr && !kiosk && fs_res) set_resolution(w, h);
+    else if (kiosk && W == ow && H == oh) { tw = w; th = h; set_resolution(w, h); }
+    menus_refresh(); ui_layout();
+}
 static void ui_menu_key(void)               /* Ctrl+Alt+Shift+M: the whole menu at the pointer */
 {
     Window r, c; int rx, ry, wx, wy; unsigned m;
@@ -1735,6 +1750,7 @@ static void ui_init(int argc, char **argv)
                     ButtonPressMask | ButtonReleaseMask | PointerMotionMask | LeaveWindowMask;
     top = XCreateWindow(dpy, DefaultRootWindow(dpy), 0, 0, tw, th, 0, depth, InputOutput, vis,
                         CWBackPixel | CWEventMask, &wa);
+    XSelectInput(dpy, DefaultRootWindow(dpy), StructureNotifyMask);   /* the screen's size: screen_changed */
     if (kiosk) XChangeProperty(dpy, top, a_state, XA_ATOM, 32, PropModeReplace, (unsigned char *)&a_fs, 1);
     if (getenv("SR_DESKTOP") && atoi(getenv("SR_DESKTOP")) > 0) {   /* the virtual desktop (1..): before mapping */
         long dsk = atoi(getenv("SR_DESKTOP")) - 1;
@@ -1868,6 +1884,9 @@ static int ui_event(XEvent *e)
     }
     if (npop && e->type == KeyRelease) return 1;
     if (e->type == MotionNotify && e->xmotion.window == win && hover >= 0) bar_hover(-1, -1);
+    if (e->type == ConfigureNotify && e->xconfigure.window == DefaultRootWindow(dpy)) {
+        screen_changed(e->xconfigure.width, e->xconfigure.height); return 1;
+    }
     if (e->xany.window != top) return 0;
     switch (e->type) {
     case Expose: if (!e->xexpose.count) { menubar_draw(); ui_status_redraw(); } return 1;
