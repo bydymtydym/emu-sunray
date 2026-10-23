@@ -2,7 +2,8 @@
  * srcopy.c — copy text from a Sun Ray session to the software client's local clipboard (srclient):
  * the SRSS protocol has no clipboard, so the text is shown for a moment as pixels of a small
  * window (the client draws lossless pixels and decodes them). Text: stdin, if it is not a terminal
- * ("command | srcopy"), else the PRIMARY selection (-c: CLIPBOARD).
+ * ("command | srcopy"), else the PRIMARY selection (-c: CLIPBOARD). At most what fits the screen
+ * (1280x900: about 315 KB); not while the screen is locked (the lock window covers it).
  *   Solaris 10: cc -O -o srcopy srcopy.c -I/usr/openwin/include -L/usr/openwin/lib \
  *               -R/usr/openwin/lib -lX11
  *   Linux:      cc -O2 -o srcopy srcopy.c -lX11
@@ -73,6 +74,13 @@ int main(int argc, char **argv)
     hdr[6] = n >> 16; hdr[7] = n >> 8; hdr[8] = n;
     hdr[9] = sum >> 16 & 0xff; hdr[10] = sum >> 8 & 0xff; hdr[11] = sum & 0xff;
     h = (int)((12 + n + 3 * WIDTH - 1) / (3 * WIDTH));
+    /* the whole window on the screen, clear of the Trusted Extensions stripe and the panel: else the
+       client never sees all of it */
+    if (h > DisplayHeight(d, scr) - 80) {
+        fprintf(stderr, "srcopy: %lu bytes do not fit the screen: at most %lu\n", n,
+                (unsigned long)(DisplayHeight(d, scr) - 80) * 3 * WIDTH - 12);
+        return 1;
+    }
     /* in the middle of the screen: at 0,0 the Trusted Extensions stripe covers it (no Expose) */
     XMoveResizeWindow(d, w, (DisplayWidth(d, scr) - WIDTH) / 2, (DisplayHeight(d, scr) - h) / 2, WIDTH, h);
     im = XCreateImage(d, vis, depth, ZPixmap, 0, calloc(WIDTH * h, 4), WIDTH, h, 32, 0);
