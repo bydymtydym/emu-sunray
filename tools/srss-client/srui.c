@@ -169,8 +169,10 @@ static int card_cur(void)                   /* the inserted virtual card in the 
 static struct sv *sv_cur(void)
 {
     int i, k;
+    /* the announcement from the address connected to first: servers of other (isolated) terminal
+       networks announce the same 192.168.0.1 among their interfaces (two test servers on one host) */
+    for (i = 0; i < nsv; i++) if (!strcmp(svs[i].addr, srvname)) return &svs[i];
     for (i = 0; i < nsv; i++) {
-        if (!strcmp(svs[i].addr, srvname)) return &svs[i];
         for (k = 0; k < svs[i].nif; k++) if (strstr(svs[i].ifs[k], srvname) && strchr(svs[i].ifs[k], ' ') &&
                                                 !strncmp(strchr(svs[i].ifs[k], ' ') + 1, srvname, strlen(srvname))) return &svs[i];
     }

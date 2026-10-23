@@ -135,8 +135,13 @@ class Chaos:
         log("type", self.ctl("type", self.rnd.choice(["hello", "Привет", "ls -la", "x" * 40])))
 
     def quiet_check(self):
-        log("quiet 20 s, then fsck-pair")
-        time.sleep(20)
+        # the folders are on the server only in the session of the root test card: in, passed again
+        log("quiet: root card in, folders passed, 40 s, then fsck-pair")
+        self.ctl("card in", CARDS[0]); time.sleep(10)
+        for d in self.dirs:
+            if os.path.isdir(d):
+                self.ctl("usb dir", d)               # passed already: srusb says so
+        time.sleep(30)
         for d in self.dirs:
             if not os.path.isdir(d) or not self.dirn(d) or not self.o.server_dir:
                 continue

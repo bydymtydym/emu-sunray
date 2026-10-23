@@ -63,6 +63,7 @@ struct dev {
     struct vdisk *v; time_t replug;                         /* v: a folder (vdisk.c), not a device */
     double io_t; int act;                                   /* the last transfer; the state shown (-c) */
     int cl; double lost_t;                                  /* the 7777 connection serving it; lost: when */
+    double dying;                                           /* gone: until then errors to the server, then detach */
     char sys[64], manuf[128], prod[128], serial[128], owner[64];
     unsigned char dd[18], cd[4096]; int cdlen;
 };
@@ -197,7 +198,7 @@ static void dm_connect(void)
         sprintf(l, "unit term=IEEE802.%s bus=usb rddver=1,2 addr=1.1.2 devid=2 unitid=1.0.0 class=9.0.0 "
                 "owner=DTU usb.conf=+CQIZAAEBAOAyCQQAAAEJAAAABwWBAwEA/w- t=%x\n", SN, tsec()); dmsend(l);
     }
-    for (i = 0; i < NDEV; i++) if (devs[i].used) announce(&devs[i]);
+    for (i = 0; i < NDEV; i++) if (devs[i].used && !devs[i].dying) announce(&devs[i]);
 }
 
 /* key=value of a 7011 line */
@@ -377,18 +378,20 @@ static void conf_filter(struct dev *d, const unsigned char *c, int n)
 }
 
 static void vd_free(struct vdisk *v);
-static void dev_release(struct dev *d)
+static void dev_free_host(struct dev *d)   /* the device (the folder) back to this host */
 {
     int i;
-    if (d->v) { vd_free(d->v); d->v = 0; d->used = 0; return; }
+    if (d->v) { vd_free(d->v); d->v = 0; return; }
+    if (d->fd < 0) return;
     for (i = 0; i < d->nif; i++) {
         struct usbdevfs_ioctl ic; unsigned ifn = d->ifno[i];
         ioctl(d->fd, USBDEVFS_RELEASEINTERFACE, &ifn);
         ic.ifno = ifn; ic.ioctl_code = USBDEVFS_CONNECT; ic.data = 0;
         ioctl(d->fd, USBDEVFS_IOCTL, &ic);           /* back to the host driver */
     }
-    close(d->fd); d->used = 0;
+    close(d->fd); d->fd = -1;
 }
+static void dev_release(struct dev *d) { dev_free_host(d); d->used = 0; }
 
 static int dev_add(const char *sys)
 {
@@ -441,11 +444,32 @@ static int dev_add(const char *sys)
     announce(d);
     return 0;
 }
+/* gone: back to this host at once; the server first gets errors for DEV_DYING s, then the detach.
+   utstoraged frees the device on the detach (ut_svc_cmd_detach) — a SCSI command still under way
+   then is never completed and the kernel waits for it for ever (umount, umount -f and the writer
+   hang, test server 2026-10-23): with errors first the command fails (EIO), as when a DTU loses the device */
+static void dying_check(int now_all);
+#define DEV_DYING 3.0
+static double dev_dying = DEV_DYING;       /* SRUSB_DYING=S (tests; 0 — the detach at once, as before) */
 static void dev_gone(struct dev *d, const char *why)
 {
+    struct timeval tv;
+    if (d->dying) return;
     logm("%s: %s (addr 1.1.2.%d)", d->sys, why, d->n);
-    unannounce(d);                            /* the server ends its pipes itself */
-    dev_release(d);
+    dev_free_host(d);
+    gettimeofday(&tv, 0); d->dying = tv.tv_sec + tv.tv_usec / 1e6 + (dev_dying > 0 ? dev_dying : 0.000001);
+    d->lost_t = 0;
+    if (dev_dying <= 0) dying_check(0);
+}
+static void dying_check(int now_all)       /* the detach after DEV_DYING s (now_all: at exit) */
+{
+    int i; struct timeval tv; double t;
+    gettimeofday(&tv, 0); t = tv.tv_sec + tv.tv_usec / 1e6;
+    for (i = 0; i < NDEV; i++)
+        if (devs[i].used && devs[i].dying && (now_all || t >= devs[i].dying)) {
+            unannounce(&devs[i]);             /* the server ends its pipes itself */
+            devs[i].used = 0; devs[i].dying = 0;
+        }
 }
 
 static struct hd *hd_find(const char *sys)
@@ -530,7 +554,7 @@ static void lost_check(void)
     gettimeofday(&tv, 0); t = tv.tv_sec + tv.tv_usec / 1e6;
     for (i = 0; i < NDEV; i++) {
         struct dev *d = &devs[i]; struct hd *h;
-        if (!d->used || !d->lost_t || t < d->lost_t) continue;
+        if (!d->used || d->dying || !d->lost_t || t < d->lost_t) continue;
         d->lost_t = 0;
         if (d->cl >= 0) continue;                              /* served again */
         logm("%s: the server does not serve it any more (the session ended?): given back", d->sys);
@@ -571,6 +595,7 @@ static unsigned long err_status(int e)
 {
     return e == EPIPE ? E_STALL : e == ENODEV || e == ESHUTDOWN || e == ENOENT ? E_GONE : E_FAIL;
 }
+static int test_delay;                     /* SRUSB_TEST_DELAY=MS: a folder answers bulk transfers late (tests) */
 static void message(struct cl *c, unsigned char *m, int n)
 {
     static unsigned char o[70000];
@@ -582,7 +607,8 @@ static void message(struct cl *c, unsigned char *m, int n)
     if (d) { struct timeval tv; gettimeofday(&tv, 0); d->io_t = tv.tv_sec + tv.tv_usec / 1e6; }
     if (d && d->v) d->v->waiting = 0;                                 /* the server uses the folder */
     if (d) { d->cl = c - cls; d->lost_t = 0; }
-    if (!d) st = E_GONE;
+    if (test_delay && (!d || d->v || d->dying) && (op == 0x87 || op == 0x96)) usleep(test_delay * 1000);
+    if (!d || d->dying) st = E_GONE;
     else if (d->v && op == 0xb4 && n >= 24) {                         /* a folder (vdisk.c) */
         memcpy(o + 16, m + 16, 8); hl = 24;
         st = vd_control(d, m + 16, m + 24, o + 24, &dl);
@@ -712,6 +738,8 @@ int main(int argc, char **argv)
     }
     server = argv[optind]; t0 = time(0);
     signal(SIGPIPE, SIG_IGN); signal(SIGINT, on_sig); signal(SIGTERM, on_sig); signal(SIGHUP, on_sig);
+    if (getenv("SRUSB_DYING")) dev_dying = atof(getenv("SRUSB_DYING"));
+    if (getenv("SRUSB_TEST_DELAY")) test_delay = atoi(getenv("SRUSB_TEST_DELAY"));
     for (i = 0; i < NCL; i++) cls[i].fd = -1;
     if ((lsn = socket(AF_INET, SOCK_STREAM, 0)) < 0) { perror("socket"); return 1; }
     setsockopt(lsn, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -755,11 +783,13 @@ int main(int argc, char **argv)
         scan(0);
         vd_ticks();
         lost_check();
+        dying_check(0);
     }
     logm("exit (signal %d): devices given back", quit);
     event("exit");                       /* srclient: what is passed now is to be passed again */
     for (i = 0; i < NDEV; i++)
         if (devs[i].used && devs[i].v) vd_release(&devs[i], "released");
         else if (devs[i].used) dev_gone(&devs[i], "released");
+    dying_check(1);
     return 0;
 }
