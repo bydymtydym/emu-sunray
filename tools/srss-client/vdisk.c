@@ -51,7 +51,7 @@ struct vdisk {
     int ofd;                             /* the overlay: cluster c at (c - 2) * cs */
     struct vn *nd; int nn, ncap, skipped;
     int fdn, fd;                         /* the open file of node fdn */
-    double lastw, lastscan; int dirty, syncnow;
+    double lastw, lastscan; int dirty, syncnow, waiting;     /* waiting: plugged in, the server not yet here */
     unsigned long long sig;              /* the folder tree as it was seen */
     /* Bulk-Only Transport: st 0 command, 1 data in, 2 data out, 3 status */
     int st, stall; unsigned tag, dlen, residue; unsigned char status, sk, asc, ascq, op;
@@ -789,7 +789,7 @@ static void vd_announce(struct dev *d)
 {
     int k;
     for (k = 8; k < 128 && dev_by_n(k); k++) ;
-    d->n = k; d->devid = devid++; d->hidden = 0; d->v->st = 0; d->v->stall = 0;
+    d->n = k; d->devid = devid++; d->hidden = 0; d->v->st = 0; d->v->stall = 0; d->v->waiting = 1;
     logm("%s: folder %s -> terminal %s (addr 1.1.2.%d, serial %s)", d->sys, d->v->path, SN, d->n, d->serial);
     announce(d);
 }
@@ -825,10 +825,29 @@ static void vd_release(struct dev *d, const char *why)
     dev_gone(d, why);
     event("del %s", d->sys);
 }
+/* the activity of the drives for the window (-c): "act SYS io|sync|replug|idle" on a change.
+   io — transfers (the last 0.6 s); a folder: sync — the server's writes not applied yet or the
+   folder not watched yet (VD_SETTLE after them), replug — plugged in again, the server not here yet */
+static void act_events(void)
+{
+    static const char *N[] = { "idle", "io", "sync", "replug" };
+    int i; double t = dnow();
+    for (i = 0; i < NDEV; i++) {
+        struct dev *d = &devs[i]; int a;
+        if (!d->used) continue;
+        a = t - d->io_t < 0.6 ? 1 : 0;
+        if (d->v) {
+            if (d->v->dirty || (d->v->lastw && t - d->v->lastw < VD_SETTLE)) a = 2;
+            if (d->hidden || d->v->waiting) a = 3;
+        }
+        if (a != d->act) { d->act = a; event("act %s %s", d->sys, N[a]); }
+    }
+}
 /* every poll */
 static void vd_ticks(void)
 {
     int i; time_t t = time(0);
+    act_events();
     for (i = 0; i < NDEV; i++) {
         struct dev *d = &devs[i];
         if (!d->used || !d->v) continue;

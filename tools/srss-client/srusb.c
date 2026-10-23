@@ -16,7 +16,8 @@
  *   rule 70-srusb.rules (logind gives the user of the local session access to USB mass storage).
  *   A device mounted on this host is unmounted first (udisksctl). -v: log the messages.
  *   -c: run by the window (srclient): events on stdout — "dev SYS host|passed disk|cd VID:PID SERIAL
- *   BYTES NAME", "del SYS", "msg TEXT"; commands on stdin — "pass SYS", "release SYS", "auto 0|1"
+ *   BYTES NAME", "del SYS", "msg TEXT", "act SYS io|sync|replug|idle" (transfers; a folder: also its
+ *   changes not yet applied or the folder not yet re-read, plugging in again); commands on stdin — "pass SYS", "release SYS", "auto 0|1"
  *   (pass new devices when plugged in); exits when stdin is closed.
  *   Folders as drives (vdisk.c): -f DIR (repeated), "dir PATH" on stdin ("release dirN"); the
  *   changes made on the server come back to the folder. Tests without a server: -T DIR IMG (the
@@ -60,6 +61,7 @@ struct vdisk;
 struct dev {
     int used, fd, n, devid, conf, nif, ifno[32], hidden;   /* hidden: a folder being plugged in again */
     struct vdisk *v; time_t replug;                         /* v: a folder (vdisk.c), not a device */
+    double io_t; int act;                                   /* the last transfer; the state shown (-c) */
     char sys[64], manuf[128], prod[128], serial[128], owner[64];
     unsigned char dd[18], cd[4096]; int cdlen;
 };
@@ -558,6 +560,8 @@ static void message(struct cl *c, unsigned char *m, int n)
     unsigned long st;
     if (op == 0x34) { csend(c, m, n < 16 ? n : 16); return; }       /* heartbeat: echo */
     memcpy(o, m, 16);
+    if (d) { struct timeval tv; gettimeofday(&tv, 0); d->io_t = tv.tv_sec + tv.tv_usec / 1e6; }
+    if (d && d->v) d->v->waiting = 0;                                 /* the server uses the folder */
     if (!d) st = E_GONE;
     else if (d->v && op == 0xb4 && n >= 24) {                         /* a folder (vdisk.c) */
         memcpy(o + 16, m + 16, 8); hl = 24;

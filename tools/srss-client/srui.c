@@ -31,14 +31,16 @@ static XftDraw *tdraw;
 static XftColor c_text, c_dim, c_hl, c_msg, c_white;
 static GC ugc;
 static unsigned long px_bar, px_line, px_hlbg, px_menu, px_blue, px_green, px_grey, px_gold,
-    px_white, px_dark, px_tip, px_red, px_goldd;
+    px_white, px_dark, px_tip, px_red, px_goldd, px_orange;
+static int blink;                            /* the drives icon: the phase of blinking (activity) */
+enum { ACT_IDLE, ACT_IO, ACT_SYNC, ACT_REPLUG };
 static Atom a_state, a_fs, a_del, a_proto;
 static double msg_t; static char msg[400];  /* the status bar message, shown for 10 s */
 static int fs_res = 1;                      /* full screen: the resolution of the screen */
 static int prev_w, prev_h;                  /* before full screen */
 
 /* ---------- drives of this host (srusb -c) ---------- */
-struct ud { char sys[64], kind[8], vp[16], serial[128], name[160], model[160], path[600]; int passed; unsigned long long size; };   /* kind dir: a folder (srusb vdisk.c), path */
+struct ud { char sys[64], kind[8], vp[16], serial[128], name[160], model[160], path[600]; int passed, act; unsigned long long size; };   /* kind dir: a folder (srusb vdisk.c), path */
 static struct ud uds[32]; static int nud, usb_in = -1, usb_out = -1, usb_auto = 1;
 static char usb_buf[4096]; static int usb_n;
 static pid_t usb_pid; static const char *argv0; static int usb_tried;
@@ -87,6 +89,7 @@ struct hit { int x0, x1, kind; };
 static struct hit hits[8]; static int nhit, hover = -1;
 static double hover_t;
 static Window tip; static XftDraw *tipd; static int tip_kind = -1;
+static void tip_draw(void);
 
 /* ---------- dialog ---------- */
 enum { D_NEWCARD, D_DELCARD, D_INFO, D_SERVER, D_COPYCARD, D_DIR };
@@ -399,6 +402,9 @@ static void usb_line(char *l)
         else if (u->passed && was != 1) ui_msg(TR("%s: passed to the session", "%s: передан в сеанс"), u->name);
         else if (!u->passed && was == 1) ui_msg(TR("%s: given back to this computer", "%s: возвращён этому компьютеру"), u->name);
         else if (was == -1) ui_msg(TR("%s: on this computer (the drives icon: pass to the session)", "%s: на этом компьютере (значок накопителей — передать в сеанс)"), u->name);
+    } else if (sscanf(l, "act %63s %15s", sys, st) == 2 && (u = ud_find(sys))) {
+        u->act = !strcmp(st, "io") ? ACT_IO : !strcmp(st, "sync") ? ACT_SYNC : !strcmp(st, "replug") ? ACT_REPLUG : ACT_IDLE;
+        if (tip && tip_kind == H_USB) tip_draw();
     } else if (sscanf(l, "path %63s %n", sys, &off) == 1 && off && (u = ud_find(sys))) {
         snprintf(u->path, sizeof u->path, "%s", l + off);
     } else if (sscanf(l, "del %63s", sys) == 1 && (u = ud_find(sys))) {
@@ -770,7 +776,11 @@ static void ui_status_redraw(void)
         snprintf(l, sizeof l, "%d", any);
         w = 6 + 22 + (any ? 4 + textw_f(ufs, l) : 0) + 6;
         sb_item_bg(r - w, r, H_USB);
-        icon_flash(top, r - w + 6, y + (SH - 12) / 2, usb_in < 0 && !mock ? px_line : any ? px_blue : px_grey);
+        {   int a = ACT_IDLE;                /* blinking: green — transfers, orange — a folder syncing */
+            for (i = 0; i < nud; i++) if (uds[i].passed && uds[i].act > a) a = uds[i].act;
+            icon_flash(top, r - w + 6, y + (SH - 12) / 2, usb_in < 0 && !mock ? px_line :
+                       a && blink ? (a == ACT_IO ? px_green : px_orange) : any ? px_blue : px_grey);
+        }
         if (any) text_s(tdraw, &c_text, r - w + 6 + 26, y + (SH - fsh) / 2, l);
         sb_hit(r - w, r, H_USB);
         r -= w + 10;
@@ -820,13 +830,17 @@ static int tip_lines(int kind, char l[][200], int *bold)
         for (i = 0; i < nud && n < 18; i++) {
             fmt_size(uds[i].size, sz, sizeof sz);
             if (!strcmp(uds[i].kind, "dir")) {
-                snprintf(l[n++], 200, TR("%s (folder) — in the session", "%s (каталог) — в сеансе"), uds[i].name);
+                const char *as[] = { "", TR(": transfers", ": обмен данными"),
+                    TR(": the session's changes are being written to the folder", ": изменения сеанса переносятся в каталог"),
+                    TR(": being plugged in again (the folder has changed)", ": переподключается (каталог изменился)") };
+                snprintf(l[n++], 200, TR("%s (folder) — in the session%s", "%s (каталог) — в сеансе%s"), uds[i].name, as[uds[i].act & 3]);
                 snprintf(l[n++], 200, "    %s", uds[i].path[0] ? uds[i].path : uds[i].name);
                 snprintf(l[n++], 200, TR("    serial %s  ·  volume %s", "    серийный %s  ·  том %s"), uds[i].serial, sz);
                 continue;
             }
-            snprintf(l[n++], 200, "%s%s — %s", uds[i].name, !strcmp(uds[i].kind, "cd") ? " (CD/DVD)" : "",
-                     uds[i].passed ? TR("in the session", "в сеансе") : TR("on this computer", "на этом компьютере"));
+            snprintf(l[n++], 200, "%s%s — %s%s", uds[i].name, !strcmp(uds[i].kind, "cd") ? " (CD/DVD)" : "",
+                     uds[i].passed ? TR("in the session", "в сеансе") : TR("on this computer", "на этом компьютере"),
+                     uds[i].passed && uds[i].act == ACT_IO ? TR(": transfers", ": обмен данными") : "");
             snprintf(l[n++], 200, "    %s, %s", uds[i].model[0] ? uds[i].model : uds[i].vp, sz);
             snprintf(l[n++], 200, TR("    serial %s  ·  %s", "    серийный %s  ·  %s"), uds[i].serial[0] ? uds[i].serial : "—", uds[i].vp);
         }
@@ -1285,6 +1299,7 @@ static void ui_init(int argc, char **argv)
     px_bar = pix(0xeeeeec); px_line = pix(0xb8b8b4); px_hlbg = pix(0x3874d8); px_menu = pix(0xfafaf8);
     px_blue = pix(0x2f6fd0); px_green = pix(0x3a9a40); px_grey = pix(0x8c8c88); px_gold = pix(0xd8b040);
     px_white = pix(0xffffff); px_dark = pix(0x3c4048); px_tip = pix(0xfffff0); px_red = pix(0xc83c32); px_goldd = pix(0xa88420);
+    px_orange = pix(0xe8901c);
     xcol(&c_text, 0x202020); xcol(&c_dim, 0x707070); xcol(&c_hl, 0xffffff); xcol(&c_msg, 0x1d5fb0); xcol(&c_white, 0xffffff);
     a_state = XInternAtom(dpy, "_NET_WM_STATE", False); a_fs = XInternAtom(dpy, "_NET_WM_STATE_FULLSCREEN", False);
     a_del = XInternAtom(dpy, "WM_DELETE_WINDOW", False); a_proto = XInternAtom(dpy, "WM_PROTOCOLS", False);
@@ -1469,6 +1484,10 @@ static void ui_tick(double t)
     static double last_sb;
     if (!usb_tried && !kiosk && !mock && srvname[0]) { usb_tried = 1; usb_start(argv0); menus_refresh(); ui_status_redraw(); }
     if (msg[0] && t - msg_t > 10) { msg[0] = 0; ui_status_redraw(); }
+    {   static double bt; int i, a = 0;     /* the drives icon blinks while a drive is active */
+        for (i = 0; i < nud; i++) if (uds[i].passed && uds[i].act) a = 1;
+        if ((a || blink) && t - bt >= 0.35) { bt = t; blink = a ? !blink : 0; ui_status_redraw(); }
+    }
     if (hover >= 0 && !tip && !npop && !dlg.open && t - hover_t > 0.6) tip_show(hover);
     if (tip_kind == -2) { tip_kind = H_SRV; tip_draw(); }
     if (t - last_sb > 1) {                   /* the server LED, the announcement age */
