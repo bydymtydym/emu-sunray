@@ -29,6 +29,7 @@
 #define VD_FREE (1ULL << 30)             /* free space of the volume */
 #define VD_QUIET 2.0                     /* s without writes: apply them to the folder */
 #define VD_SETTLE 5.0                    /* s without writes: the folder may be re-read */
+#define VD_GONE 30.0                     /* s the session's changes wait for a folder gone away */
 #define VD_MAXN 100000                   /* files and directories */
 #define VD_MAXIO (1 << 20)               /* the largest READ/WRITE, bytes */
 
@@ -52,6 +53,7 @@ struct vdisk {
     struct vn *nd; int nn, ncap, skipped;
     int fdn, fd;                         /* the open file of node fdn */
     double lastw, lastscan; int dirty, syncnow, waiting;     /* waiting: plugged in, the server not yet here */
+    double gone_t;                       /* the folder missing when its changes were to be applied: since */
     unsigned long long sig;              /* the folder tree as it was seen */
     /* Bulk-Only Transport: st 0 command, 1 data in, 2 data out, 3 status */
     int st, stall; unsigned tag, dlen, residue; unsigned char status, sk, asc, ascq, op;
@@ -500,6 +502,15 @@ static int vd_wfile(struct vdisk *v, struct ne *x)
 static void vd_sync(struct vdisk *v)
 {
     struct ne *e; int n, i, j, *byfirst, nnew = 0, nch = 0, nmv = 0, ndel = 0, nerr = 0; char p[PATH_MAX], q[PATH_MAX];
+    struct stat st;
+    if (stat(v->path, &st) < 0 || !S_ISDIR(st.st_mode)) {
+        /* the folder is away (renamed, deleted, its drive pulled out): keep the changes, try again
+           every second; vd_ticks gives the drive back after VD_GONE s */
+        if (!v->gone_t) { v->gone_t = dnow(); logm("%s: no folder: the session's changes wait for it", v->path); }
+        v->lastw = dnow() - VD_QUIET + 1;
+        return;
+    }
+    if (v->gone_t) { logm("%s: the folder is back: its changes are applied", v->path); v->gone_t = 0; }
     v->dirty = v->syncnow = 0;
     if (le16(v->meta + 11) != VD_SEC || v->meta[13] != v->spc || le32(v->meta + 36) != v->fatsz ||
         le32(v->meta + 32) != v->vsec) {
@@ -858,6 +869,13 @@ static void vd_ticks(void)
                 vd_announce(d);
                 event("msg %s: plugged in again", d->v->path);
             }
+            continue;
+        }
+        if (d->v->gone_t && dnow() - d->v->gone_t > VD_GONE) {
+            logm("%s: no folder for %.0f s: the session's changes are lost, the drive is given back", d->v->path, VD_GONE);
+            event("msg %s: the folder is gone - the session's changes are NOT saved", d->v->path);
+            d->v->dirty = 0; d->v->gone_t = 0;
+            vd_release(d, "the folder is gone");
             continue;
         }
         if (vd_tick(d->v) && vd_replug) {

@@ -44,6 +44,8 @@ struct ud { char sys[64], kind[8], vp[16], serial[128], name[160], model[160], p
 static struct ud uds[32]; static int nud, usb_in = -1, usb_out = -1, usb_auto = 1;
 static char usb_buf[4096]; static int usb_n;
 static pid_t usb_pid; static const char *argv0; static int usb_tried;
+static double usb_restart_t, usb_restart_w; static int usb_restarts;
+static char usb_repass[32][600]; static int nrepass;     /* "/path" — a folder, otherwise sysfs name */
 
 /* ---------- servers (SRSS announcements) ---------- */
 struct sv { char addr[32], host[64], ifs[3][80]; int nif, sessions, idles, cpus, clock; double load, seen;
@@ -463,6 +465,11 @@ static void usb_line(char *l)
         snprintf(u->serial, sizeof u->serial, "%s", strcmp(ser, "-") ? ser : "");
         snprintf(u->name, sizeof u->name, "%s", l + off); u->size = sz;
         u->passed = !strcmp(st, "passed");
+        if (!u->passed) {                    /* passed before srusb died: again */
+            int k;
+            for (k = 0; k < nrepass; k++)
+                if (!strcmp(usb_repass[k], sys)) { usb_repass[k][0] = 0; usb_cmd("pass %s", sys); break; }
+        }
         if (!strcmp(kind, "dir") && was == -1) ui_msg(TR("Folder %s: in the session as a flash drive", "Каталог %s — в сеансе как флешка"), u->name);
         else if (u->passed && was != 1) ui_msg(TR("%s: passed to the session", "%s: передан в сеанс"), u->name);
         else if (!u->passed && was == 1) ui_msg(TR("%s: given back to this computer", "%s: возвращён этому компьютеру"), u->name);
@@ -480,13 +487,25 @@ static void usb_line(char *l)
     } else if (!strncmp(l, "msg ", 4)) ui_msg("%s", l + 4);
     menus_refresh(); ui_status_redraw();
 }
+/* srusb died: started again in 2 s (at most 5 times a minute), the drives passed then are passed
+   again (folders at once, flash drives when srusb lists them) — a folder's changes not yet applied
+   are lost with srusb */
 static void usb_read(void)
 {
-    int n = read(usb_in, usb_buf + usb_n, sizeof usb_buf - 1 - usb_n); char *nl;
+    int n = read(usb_in, usb_buf + usb_n, sizeof usb_buf - 1 - usb_n), i; char *nl;
     if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
-        close(usb_in); usb_in = -1; close(usb_out); usb_out = -1; nud = 0;
+        close(usb_in); usb_in = -1; close(usb_out); usb_out = -1;
         waitpid(usb_pid, 0, WNOHANG);
-        ui_msg("%s", TR("USB passthrough stopped (srusb exited, see the log)", "Проброс USB остановлен (srusb завершился, см. журнал)"));
+        for (i = nrepass = 0; i < nud && nrepass < 32; i++)
+            if (uds[i].passed) snprintf(usb_repass[nrepass++], 600, "%s", !strcmp(uds[i].kind, "dir") ? uds[i].path : uds[i].sys);
+        nud = 0;
+        if (now() - usb_restart_w > 60) { usb_restart_w = now(); usb_restarts = 0; }
+        if (usb_restarts++ < 5) {
+            usb_restart_t = now() + 2;
+            ui_msg("%s", TR("srusb exited: restarting (folders' changes not yet applied are lost)",
+                            "srusb завершился — перезапуск (неперенесённые изменения каталогов потеряны)"));
+        } else ui_msg("%s", TR("USB passthrough stopped (srusb exits again and again, see the log)",
+                               "Проброс USB остановлен (srusb завершается снова и снова, см. журнал)"));
         menus_refresh(); ui_status_redraw(); return;
     }
     if (n < 0) return;
@@ -1589,6 +1608,12 @@ static void ui_tick(double t)
 {
     static double last_sb;
     if (!usb_tried && !kiosk && !mock && srvname[0]) { usb_tried = 1; usb_start(argv0); menus_refresh(); ui_status_redraw(); }
+    if (usb_restart_t && t >= usb_restart_t && usb_in < 0) {
+        int k;
+        usb_restart_t = 0; usb_start(argv0);
+        for (k = 0; k < nrepass; k++) if (usb_repass[k][0] == '/') { usb_cmd("dir %s", usb_repass[k]); usb_repass[k][0] = 0; }
+        menus_refresh(); ui_status_redraw();
+    }
     if (msg[0] && t - msg_t > 10) { msg[0] = 0; ui_status_redraw(); }
     {   static double bt; int i, a = 0;     /* the drives icon blinks while a drive is active */
         for (i = 0; i < nud; i++) if (uds[i].passed && uds[i].act) a = 1;

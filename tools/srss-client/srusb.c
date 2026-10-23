@@ -114,9 +114,9 @@ static unsigned tsec(void) { return (unsigned)(time(0) - t0) + 0x1000; }
 static void b64(const unsigned char *d, int n, char *o)
 {
     static const char a[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    int i, bits = 0, acc = 0;
+    int i, bits = 0; unsigned acc = 0;
     for (i = 0; i < n; i++) {
-        acc = acc << 8 | d[i]; bits += 8;
+        acc = (acc << 8 | d[i]) & 0xffff; bits += 8;      /* at most 13 bits are pending */
         while (bits >= 6) { bits -= 6; *o++ = a[(acc >> bits) & 63]; }
     }
     if (bits) *o++ = a[(acc << (6 - bits)) & 63];
