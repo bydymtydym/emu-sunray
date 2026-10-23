@@ -62,6 +62,7 @@ struct dev {
     int used, fd, n, devid, conf, nif, ifno[32], hidden;   /* hidden: a folder being plugged in again */
     struct vdisk *v; time_t replug;                         /* v: a folder (vdisk.c), not a device */
     double io_t; int act;                                   /* the last transfer; the state shown (-c) */
+    int cl; double lost_t;                                  /* the 7777 connection serving it; lost: when */
     char sys[64], manuf[128], prod[128], serial[128], owner[64];
     unsigned char dd[18], cd[4096]; int cdlen;
 };
@@ -434,7 +435,7 @@ static int dev_add(const char *sys)
     }
     /* the address on the DTU's hub: 2..127, free */
     for (k = 8; k < 128 && dev_by_n(k); k++) ;
-    d->n = k; d->devid = devid++; d->used = 1;
+    d->n = k; d->devid = devid++; d->used = 1; d->cl = -1;
     logm("%s: %04x:%04x %s %s serial %s -> terminal %s (addr 1.1.2.%d)", sys, le16(d->dd + 8),
          le16(d->dd + 10), d->manuf, d->prod, d->serial[0] ? d->serial : "-", SN, d->n);
     announce(d);
@@ -521,6 +522,24 @@ static void scan(int first)
         else if (h->first) logm("%s: present at start, not passed (-a, -d)", h->sys);
     }
 }
+/* the server stopped serving a device (its connection closed, none came back): the session ended,
+   the server will not mount it for the next one — give it back (a DTU user would plug it in again) */
+static void lost_check(void)
+{
+    int i; struct timeval tv; double t;
+    gettimeofday(&tv, 0); t = tv.tv_sec + tv.tv_usec / 1e6;
+    for (i = 0; i < NDEV; i++) {
+        struct dev *d = &devs[i]; struct hd *h;
+        if (!d->used || !d->lost_t || t < d->lost_t) continue;
+        d->lost_t = 0;
+        if (d->cl >= 0) continue;                              /* served again */
+        logm("%s: the server does not serve it any more (the session ended?): given back", d->sys);
+        event("msg %s: not in the session any more (logout?) - given back, pass it again", d->v ? d->v->path : d->sys);
+        if (d->v) vd_release(d, "not served");
+        else if ((h = hd_find(d->sys))) { hd_release(h, "not served"); hd_event(h); }
+        else dev_gone(d, "not served");
+    }
+}
 /* commands of the window (-c): pass SYS, release SYS, auto 0|1, dir PATH */
 static void command(char *l)
 {
@@ -562,6 +581,7 @@ static void message(struct cl *c, unsigned char *m, int n)
     memcpy(o, m, 16);
     if (d) { struct timeval tv; gettimeofday(&tv, 0); d->io_t = tv.tv_sec + tv.tv_usec / 1e6; }
     if (d && d->v) d->v->waiting = 0;                                 /* the server uses the folder */
+    if (d) { d->cl = c - cls; d->lost_t = 0; }
     if (!d) st = E_GONE;
     else if (d->v && op == 0xb4 && n >= 24) {                         /* a folder (vdisk.c) */
         memcpy(o + 16, m + 16, 8); hl = 24;
@@ -625,7 +645,18 @@ static void message(struct cl *c, unsigned char *m, int n)
 static void cl_read(struct cl *c)
 {
     int n = read(c->fd, c->b + c->n, sizeof c->b - c->n), ml;
-    if (n <= 0) { logm("7777: server closed a connection"); close(c->fd); c->fd = -1; return; }
+    if (n <= 0) {
+        int i;
+        logm("7777: server closed a connection"); close(c->fd); c->fd = -1;
+        /* the devices it served: if no connection comes back for them (the session ended — the
+           server does not mount them for the next one), they are given back */
+        for (i = 0; i < NDEV; i++)
+            if (devs[i].used && !devs[i].hidden && devs[i].cl == c - cls) {
+                struct timeval tv; gettimeofday(&tv, 0);
+                devs[i].cl = -1; devs[i].lost_t = tv.tv_sec + tv.tv_usec / 1e6 + 3;
+            }
+        return;
+    }
     c->n += n;
     while (c->n >= 4) {
         if (c->b[0] != 'U' || c->b[1] != 'T') {
@@ -723,6 +754,7 @@ int main(int argc, char **argv)
             if (cls[i].fd >= 0 && pf[2 + i].revents & (POLLIN | POLLHUP | POLLERR)) cl_read(&cls[i]);
         scan(0);
         vd_ticks();
+        lost_check();
     }
     logm("exit (signal %d): devices given back", quit);
     for (i = 0; i < NDEV; i++)

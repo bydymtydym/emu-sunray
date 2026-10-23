@@ -790,6 +790,7 @@ static void vd_announce(struct dev *d)
     int k;
     for (k = 8; k < 128 && dev_by_n(k); k++) ;
     d->n = k; d->devid = devid++; d->hidden = 0; d->v->st = 0; d->v->stall = 0; d->v->waiting = 1;
+    d->cl = -1; d->lost_t = 0;
     logm("%s: folder %s -> terminal %s (addr 1.1.2.%d, serial %s)", d->sys, d->v->path, SN, d->n, d->serial);
     announce(d);
 }
@@ -808,7 +809,7 @@ static int vd_add(const char *path)
     if (!d) { logm("%s: too many devices", path); return -1; }
     if (!(v = vd_new(path))) return -1;
     memset(d, 0, sizeof *d);
-    d->v = v; d->fd = -1; d->conf = 1; d->nif = 1; d->used = 1;
+    d->v = v; d->fd = -1; d->conf = 1; d->nif = 1; d->used = 1; d->cl = -1;
     memcpy(d->dd, dd, 18); memcpy(d->cd, cd, 32); d->cdlen = 32;
     snprintf(d->sys, sizeof d->sys, "dir%d", ++vd_n);
     strcpy(d->manuf, "srclient"); strcpy(d->prod, "Folder"); snprintf(d->serial, sizeof d->serial, "%s", v->serial);
