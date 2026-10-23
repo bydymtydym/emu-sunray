@@ -532,6 +532,10 @@ static void usb_line(char *l)
         if (!strcmp(u->kind, "dir")) ui_msg(TR("%s: given back (the changes are in the folder)", "%s: возвращён (изменения — в каталоге)"), u->name);
         else ui_msg(TR("%s: unplugged", "%s: вынут"), u->name);
         *u = uds[--nud];
+    } else if (sscanf(l, "busy %63s %n", sys, &off) == 1 && off) {
+        u = ud_find(sys);
+        ui_msg(TR("%s: used by another program on this computer (%s) — not passed",
+                  "%s: занят другой программой на этом компьютере (%s) — не передан"), u ? u->name : sys, l + off);
     } else if (!strncmp(l, "msg ", 4)) ui_msg("%s", l + 4);
     menus_refresh(); ui_status_redraw();
 }

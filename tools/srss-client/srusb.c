@@ -395,6 +395,30 @@ static void dev_free_host(struct dev *d)   /* the device (the folder) back to th
 }
 static void dev_release(struct dev *d) { dev_free_host(d); d->used = 0; }
 
+/* who else has the device node open (another srusb, a libusb program): its name, or "" */
+static void node_holder(const char *node, char *who, int sz)
+{
+    DIR *pd = opendir("/proc"), *fd; struct dirent *e, *f; char p[300], l[300]; ssize_t k;
+    *who = 0;
+    if (!pd) return;
+    while (!*who && (e = readdir(pd))) {
+        if (e->d_name[0] < '1' || e->d_name[0] > '9' || atoi(e->d_name) == getpid()) continue;
+        snprintf(p, sizeof p, "/proc/%s/fd", e->d_name);
+        if (!(fd = opendir(p))) continue;
+        while ((f = readdir(fd))) {
+            snprintf(p, sizeof p, "/proc/%s/fd/%s", e->d_name, f->d_name);
+            if ((k = readlink(p, l, sizeof l - 1)) <= 0) continue;
+            l[k] = 0;
+            if (strcmp(l, node)) continue;
+            snprintf(p, sizeof p, "/proc/%s", e->d_name);
+            if (rdfile(p, "comm", l, sizeof l) <= 0) strcpy(l, "?");
+            snprintf(who, sz, "%s, pid %s", l, e->d_name);
+            break;
+        }
+        closedir(fd);
+    }
+    closedir(pd);
+}
 static int dev_add(const char *sys)
 {
     char dir[300], v[64], node[64]; unsigned char raw[8192]; int i, fd, n, k;
@@ -430,6 +454,20 @@ static int dev_add(const char *sys)
     }
     for (i = 0; i < d->nif; i++) {
         struct usbdevfs_ioctl ic; unsigned ifn = d->ifno[i];
+        char ifd[400], drv[300]; ssize_t dl;
+        /* claimed through usbfs by another program (another srusb on this host): not taken
+           away — USBDEVFS_DISCONNECT would unbind it from under that program */
+        snprintf(ifd, sizeof ifd, "%s:%d.%u/driver", dir, d->conf, ifn);
+        if ((dl = readlink(ifd, drv, sizeof drv - 1)) > 0) {
+            char *b, who[200];
+            drv[dl] = 0; b = strrchr(drv, '/');
+            if (!strcmp(b ? b + 1 : drv, "usbfs")) {
+                node_holder(node, who, sizeof who);
+                logm("%s: interface %u is used by another program (%s)", sys, ifn, *who ? who : "usbfs");
+                event("busy %s %s", sys, *who ? who : "usbfs");
+                d->nif = i; dev_release(d); d->used = 0; return -1;
+            }
+        }
         ic.ifno = ifn; ic.ioctl_code = USBDEVFS_DISCONNECT; ic.data = 0;
         ioctl(fd, USBDEVFS_IOCTL, &ic);              /* ENODATA: no driver bound */
         if (ioctl(fd, USBDEVFS_CLAIMINTERFACE, &ifn) < 0) {
