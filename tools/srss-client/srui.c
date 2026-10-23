@@ -698,6 +698,51 @@ static void server_switch(const char *addr)
     }
     ui_title(); ui_msg(TR("Connected to %s", "Подключение к %s"), srvname);
 }
+/* leaving (another server, Exit, the window closed) while drives are in the session: they are given
+   back first, as with the tick taken off (srusb waits until the session has written all: SRSS aborts
+   the drive's I/O once the terminal leaves the server), then it is done; asked again — at once */
+static int leave_kind; static char leave_addr[256]; static double leave_t;   /* 1 server, 2 exit */
+#define LEAVE_MAX 600.0                  /* s: then left anyway */
+static int usb_busy(void)
+{
+    int i, n = 0;
+    if (usb_in < 0) return 0;
+    for (i = 0; i < nud; i++) n += uds[i].passed;
+    return n;
+}
+static void leave_note(void)
+{
+    int n = usb_busy();
+    if (leave_kind == 2) ui_warn(TR("Exit: waiting until the session has written to the drives (%d) — Exit again: at once",
+                                    "Выход: ждём, пока сеанс допишет на накопители (%d), — «Выход» ещё раз: сразу"), n);
+    else ui_warn(TR("To %s: waiting until the session has written to the drives (%d) — choose it again: at once",
+                    "Переход на %s: ждём, пока сеанс допишет на накопители (%d), — выбрать ещё раз: сразу"), leave_addr, n);
+}
+static void leave_do(int kind, const char *addr)
+{
+    leave_kind = 0; msg_warn = 0; msg_next[0] = 0;   /* the waiting note is over */
+    if (kind == 2) exit(0);
+    server_switch(addr);
+}
+static void leave(int kind, const char *addr)
+{
+    int i;
+    if (kind == 1 && !strcmp(addr, srvname)) return;
+    if (leave_kind || !usb_busy()) { leave_do(kind, addr); return; }
+    leave_kind = kind; snprintf(leave_addr, sizeof leave_addr, "%s", addr ? addr : ""); leave_t = now();
+    for (i = 0; i < nud; i++)
+        if (uds[i].passed && !uds[i].drain) usb_cmd("release %s", uds[i].sys);
+    fprintf(stderr, "leaving (%s): the drives are given back first\n", kind == 2 ? "exit" : addr);
+    leave_note();
+}
+static void leave_tick(double t)
+{
+    if (!leave_kind) return;
+    if (!usb_busy() || t - leave_t > LEAVE_MAX) {
+        if (usb_busy()) fprintf(stderr, "leaving: the drives still busy after %.0f s: left anyway\n", LEAVE_MAX);
+        leave_do(leave_kind, leave_addr);
+    } else if (t - msg_t > 5) leave_note();
+}
 
 /* ---------- mock (-M): made-up things to look at the window ---------- */
 static void ui_mock(void)
@@ -1470,7 +1515,7 @@ static void dlg_close(int ok)
         ui_msg(TR("Card created: %s (the token is in the clipboard)", "Карта создана: %s (токен — в буфере обмена)"), cds[ncd - 1].tok);
         dlg_open(D_INFO, 0, l1, TR("The token is in the clipboard. Register it for a user:", "Токен — в буфере обмена. Зарегистрируйте карту за пользователем:"), l3);
     } else if (kind == D_DELCARD) card_delete(arg);
-    else if (kind == D_SERVER && t[0]) server_switch(t);
+    else if (kind == D_SERVER && t[0]) leave(1, t);
     else if (kind == D_DIR && t[0]) dir_pass(t);
     ui_status_redraw();
 }
@@ -1500,7 +1545,7 @@ static void do_action(int a, int arg)
 {
     char l[300], l2[300];
     switch (a) {
-    case A_EXIT: exit(0);
+    case A_EXIT: leave(2, 0); break;
     case A_CODES: doc_open(0); break;
     case A_ABOUT:
         dlg_open(D_INFO, 0, TR("Sun Ray DTU emulator (srclient, srusb)",
@@ -1513,7 +1558,7 @@ static void do_action(int a, int arg)
     case A_RECONNECT:
         if (!mock) { memset(conns, 0, sizeof conns); cc = act = 0; connect_7009(); }
         ui_msg("%s", TR("Reconnected", "Переподключение")); break;
-    case A_SRV: if (arg < nsv) server_switch(svs[arg].addr); break;
+    case A_SRV: if (arg < nsv) leave(1, svs[arg].addr); break;
     case A_SRV_OTHER:
         dlg_open(D_SERVER, 0, TR("Connect to another Sun Ray server.", "Подключиться к другому серверу Sun Ray."),
                  TR("Address or name (TCP 7009):", "Адрес или имя (TCP 7009):"), 0);
@@ -1790,7 +1835,7 @@ static int ui_event(XEvent *e)
     case ButtonPress: tip_hide(); if (ui) bar_click(&e->xbutton); return 1;
     case ButtonRelease: return 1;
     case ClientMessage:
-        if (e->xclient.message_type == a_proto && (Atom)e->xclient.data.l[0] == a_del) exit(0);
+        if (e->xclient.message_type == a_proto && (Atom)e->xclient.data.l[0] == a_del) leave(2, 0);
         return 1;
     }
     return 0;
@@ -1818,6 +1863,7 @@ static void ui_session_size(void)
 static void ui_tick(double t)
 {
     static double last_sb;
+    leave_tick(t);
     if (!usb_tried && !kiosk && !mock && srvname[0]) {
         usb_tried = 1;
         if (sn_busy) ui_warn(TR("Terminal %s is running already on this computer (another window): not connecting",
