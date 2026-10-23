@@ -40,7 +40,7 @@ static int fs_res = 1;                      /* full screen: the resolution of th
 static int prev_w, prev_h;                  /* before full screen */
 
 /* ---------- drives of this host (srusb -c) ---------- */
-struct ud { char sys[64], kind[8], vp[16], serial[128], name[160], model[160], path[600]; int passed, act; unsigned long long size; };   /* kind dir: a folder (srusb vdisk.c), path */
+struct ud { char sys[64], kind[8], vp[16], serial[128], name[160], model[160], path[600]; int passed, act, drain; unsigned long long size; };   /* kind dir: a folder (srusb vdisk.c), path */
 static struct ud uds[32]; static int nud, usb_in = -1, usb_out = -1, usb_auto = 1;
 static char usb_buf[4096]; static int usb_n;
 static pid_t usb_pid; static const char *argv0; static int usb_tried;
@@ -497,6 +497,7 @@ static void usb_line(char *l)
         snprintf(u->serial, sizeof u->serial, "%s", strcmp(ser, "-") ? ser : "");
         snprintf(u->name, sizeof u->name, "%s", l + off); u->size = sz;
         u->passed = !strcmp(st, "passed");
+        if (!u->passed) u->drain = 0;
         if (!u->passed) {                    /* passed before srusb died: again */
             int k;
             for (k = 0; k < nrepass; k++)
@@ -506,6 +507,17 @@ static void usb_line(char *l)
         else if (u->passed && was != 1) ui_msg(TR("%s: passed to the session", "%s: передан в сеанс"), u->name);
         else if (!u->passed && was == 1) ui_msg(TR("%s: given back to this computer", "%s: возвращён этому компьютеру"), u->name);
         else if (was == -1) ui_msg(TR("%s: on this computer (the drives icon: pass to the session)", "%s: на этом компьютере (значок накопителей — передать в сеанс)"), u->name);
+    } else if (sscanf(l, "drain %63s", sys) == 1 && (u = ud_find(sys))) {
+        /* given back: srusb waits until the session has written all (DRAIN_QUIET s quiet) */
+        u->drain = 1;
+        ui_msg(TR("%s: waiting until the session has written everything — do not unplug",
+                  "%s: ждём, пока сеанс допишет, — не вынимайте"), u->name);
+    } else if (sscanf(l, "undrain %63s", sys) == 1 && (u = ud_find(sys))) {
+        u->drain = 0; ui_msg(TR("%s: stays in the session", "%s: остаётся в сеансе"), u->name);
+    } else if (sscanf(l, "lost %63s %llu", sys, &sz) == 2) {
+        char b[32]; fmt_size(sz, b, sizeof b);
+        ui_msg(TR("The drive was pulled out while the session was writing: %s not written to it",
+                  "Накопитель вынут, пока сеанс писал: на него не записано %s"), b);
     } else if (sscanf(l, "act %63s %15s", sys, st) == 2 && (u = ud_find(sys))) {
         u->act = !strcmp(st, "io") ? ACT_IO : !strcmp(st, "sync") ? ACT_SYNC : !strcmp(st, "replug") ? ACT_REPLUG : ACT_IDLE;
         if (tip && tip_kind == H_USB) tip_draw();
@@ -971,6 +983,8 @@ static int tip_lines(int kind, char l[][200], int *bold)
             if (!strcmp(uds[i].kind, "dir")) continue;      /* folders: below */
             snprintf(l[n++], 200, "%s%s — %s%s", uds[i].name, !strcmp(uds[i].kind, "cd") ? " (CD/DVD)" : "",
                      uds[i].passed ? TR("in the session", "в сеансе") : TR("on this computer", "на этом компьютере"),
+                     uds[i].passed && uds[i].drain ? TR(": waiting until the session has written everything — do not unplug",
+                                                        ": ждём, пока сеанс допишет, — не вынимайте") :
                      uds[i].passed && uds[i].act == ACT_IO ? TR(": transfers", ": обмен данными") : "");
             snprintf(l[n++], 200, "    %s, %s", uds[i].model[0] ? uds[i].model : uds[i].vp, sz);
             snprintf(l[n++], 200, TR("    serial %s  ·  %s", "    серийный %s  ·  %s"), uds[i].serial[0] ? uds[i].serial : "—", uds[i].vp);
@@ -982,7 +996,8 @@ static int tip_lines(int kind, char l[][200], int *bold)
             struct ud *u = folder_ud(i);
             if (u && u->passed) {
                 fmt_size(u->size, sz, sizeof sz);
-                snprintf(l[n++], 200, TR("%s (folder) — in the session%s", "%s (каталог) — в сеансе%s"), folder_show(i), as[u->act & 3]);
+                snprintf(l[n++], 200, TR("%s (folder) — in the session%s", "%s (каталог) — в сеансе%s"), folder_show(i),
+                         u->drain ? TR(": given back once the session has written everything", ": вернётся, когда сеанс допишет") : as[u->act & 3]);
                 snprintf(l[n++], 200, TR("    serial %s  ·  volume %s", "    серийный %s  ·  том %s"), fos[i].serial, sz);
             } else {
                 snprintf(l[n++], 200, TR("%s (folder) — %s", "%s (каталог) — %s"), folder_show(i),
@@ -1365,12 +1380,14 @@ static void do_action(int a, int arg)
         break;
     case A_LSYNC: lsync = !lsync; if (lsync) sync_layout(); break;
     case A_LFLIP: sgroup = !sgroup; sync_layout(); break;
-    case A_USB: if (arg < nud) usb_cmd("%s %s", uds[arg].passed ? "release" : "pass", uds[arg].sys); break;
+    case A_USB:                              /* waiting for the session's quiet: a click keeps it there */
+        if (arg < nud) usb_cmd("%s %s", uds[arg].passed && !uds[arg].drain ? "release" : "pass", uds[arg].sys);
+        break;
     case A_DIR: dir_dialog(); break;
     case A_FOLDER:
         if (arg >= nfo) break;
         {   struct ud *u = folder_ud(arg);
-            if (u && u->passed) usb_cmd("release %s", u->sys);
+            if (u && u->passed && !u->drain) usb_cmd("release %s", u->sys);
             else if (folder_ok(arg)) dir_pass(fos[arg].path);
             else ui_msg(TR("%s: no such folder", "%s: каталога нет"), folder_show(arg));
         }

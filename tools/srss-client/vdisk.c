@@ -910,7 +910,12 @@ static int vd_add(const char *path)
                              7, 5, 0x81, 2, 64, 0, 0,  7, 5, 0x02, 2, 64, 0, 0 };
     for (i = 0; i < NDEV; i++) if (devs[i].used && devs[i].v) {
         char rp[PATH_MAX];
-        if (realpath(path, rp) && !strcmp(rp, devs[i].v->path)) { event("msg %s: already passed", rp); return -1; }
+        if (realpath(path, rp) && !strcmp(rp, devs[i].v->path)) {
+            if (devs[i].drain_t) {                          /* given back, still draining: stays */
+                devs[i].drain_t = 0; logm("%s: stays in the session", rp); event("undrain %s", devs[i].sys);
+            } else event("msg %s: already passed", rp);
+            return -1;
+        }
     }
     for (i = 0; i < NDEV; i++) if (!devs[i].used) { d = &devs[i]; break; }
     if (!d) { logm("%s: too many devices", path); return -1; }
@@ -948,6 +953,7 @@ static void act_events(void)
             if (d->v->dirty || (d->v->lastw && t - d->v->lastw < VD_SETTLE)) a = 2;
             if (d->hidden || d->v->waiting) a = 3;
         }
+        if (d->drain_t) a = 2;                               /* given back: waiting for the server's quiet */
         if (a != d->act) { d->act = a; event("act %s %s", d->sys, N[a]); }
     }
 }

@@ -63,7 +63,9 @@ struct dev {
     struct vdisk *v; time_t replug;                         /* v: a folder (vdisk.c), not a device */
     double io_t; int act;                                   /* the last transfer; the state shown (-c) */
     int cl; double lost_t;                                  /* the 7777 connection serving it; lost: when */
-    double dying;                                           /* gone: until then errors to the server, then detach */
+    double drain_t;                                         /* given back: since then waiting for the server's quiet */
+    int sink, sst; unsigned stag, sleft; unsigned char sstat, sop;   /* pulled out while draining: Bulk-Only */
+    unsigned long long sunk;                                /* bytes the server wrote after it, thrown away */
     char sys[64], manuf[128], prod[128], serial[128], owner[64];
     unsigned char dd[18], cd[4096]; int cdlen;
 };
@@ -198,7 +200,7 @@ static void dm_connect(void)
         sprintf(l, "unit term=IEEE802.%s bus=usb rddver=1,2 addr=1.1.2 devid=2 unitid=1.0.0 class=9.0.0 "
                 "owner=DTU usb.conf=+CQIZAAEBAOAyCQQAAAEJAAAABwWBAwEA/w- t=%x\n", SN, tsec()); dmsend(l);
     }
-    for (i = 0; i < NDEV; i++) if (devs[i].used && !devs[i].dying) announce(&devs[i]);
+    for (i = 0; i < NDEV; i++) if (devs[i].used && !devs[i].sink) announce(&devs[i]);
 }
 
 /* key=value of a 7011 line */
@@ -444,34 +446,13 @@ static int dev_add(const char *sys)
     announce(d);
     return 0;
 }
-/* gone: back to this host at once; the server first gets errors for DEV_DYING s, then the detach.
-   utstoraged frees the device on the detach (ut_svc_cmd_detach) — a SCSI command still under way
-   then is never completed and the kernel waits for it for ever (umount, umount -f and the writer
-   hang, test server 2026-10-23): with errors first the command fails (EIO), as when a DTU loses the device */
-static void dying_check(int now_all);
-#define DEV_DYING 3.0
-static double dev_dying = DEV_DYING;       /* SRUSB_DYING=S (tests; 0 — the detach at once, as before) */
+/* gone: unplugged from the terminal at once, back to this host */
 static void dev_gone(struct dev *d, const char *why)
 {
-    struct timeval tv;
-    if (d->dying) return;
     logm("%s: %s (addr 1.1.2.%d)", d->sys, why, d->n);
-    dev_free_host(d);
-    gettimeofday(&tv, 0); d->dying = tv.tv_sec + tv.tv_usec / 1e6 + (dev_dying > 0 ? dev_dying : 0.000001);
-    d->lost_t = 0;
-    if (dev_dying <= 0) dying_check(0);
+    unannounce(d);                            /* the server ends its pipes itself */
+    dev_release(d);
 }
-static void dying_check(int now_all)       /* the detach after DEV_DYING s (now_all: at exit) */
-{
-    int i; struct timeval tv; double t;
-    gettimeofday(&tv, 0); t = tv.tv_sec + tv.tv_usec / 1e6;
-    for (i = 0; i < NDEV; i++)
-        if (devs[i].used && devs[i].dying && (now_all || t >= devs[i].dying)) {
-            unannounce(&devs[i]);             /* the server ends its pipes itself */
-            devs[i].used = 0; devs[i].dying = 0;
-        }
-}
-
 static struct hd *hd_find(const char *sys)
 {
     int i;
@@ -505,6 +486,51 @@ static void hd_release(struct hd *h, const char *why)
     if (h->st == 2) h->st = 1;
 }
 #include "vdisk.c"
+/* Given back while the session may still write. pcfs on the server writes later (the copy is
+   "done" while the data is still in its page cache); the drive gone then — its pageout thread
+   loops for ever in pcfs_putapage (the write fails, the page is dirty again), holds the file
+   system: umount, fsflush, every USB event of the server hang, reboot does not finish (test server,
+   2026-10-23). So the drive leaves the session only after DRAIN_QUIET s without a transfer
+   (the server's storage service syncs its rmdisk mounts every 2 s while mounted):
+   - given back in the window: works on meanwhile (drain_t; the window shows it as busy);
+   - pulled out of this host meanwhile: srusb itself answers as the drive (sink): writes are
+     "done" and thrown away, reads fail "medium not present" — the server's data were lost with
+     the drive anyway, the server stays alive; how much — in the window. */
+#define DRAIN_QUIET 5.0
+static void dev_drain(struct dev *d)
+{
+    if (d->drain_t) return;
+    d->drain_t = dnow(); d->lost_t = 0;
+    logm("%s: given back once the session has not written for %.0f s", d->sys, DRAIN_QUIET);
+    event("drain %s", d->sys);
+}
+static void dev_unplugged(struct dev *d)
+{
+    dev_free_host(d);                        /* the device node is gone */
+    d->sink = 1; d->sst = 0; d->sunk = 0;
+    if (!d->drain_t) d->drain_t = dnow();
+    d->io_t = dnow(); d->lost_t = 0;
+    logm("%s: unplugged while in the session: its writes are taken and thrown away until it is quiet", d->sys);
+}
+static void drain_finish(struct dev *d)
+{
+    struct hd *h = d->v ? 0 : hd_find(d->sys);
+    if (d->sink && d->sunk) {
+        logm("%s: %llu bytes the session wrote after the drive was pulled out are lost", d->sys, d->sunk);
+        event("lost %s %llu", d->sys, d->sunk);
+    }
+    if (d->v) { vd_release(d, "released"); return; }
+    dev_gone(d, d->sink ? "unplugged" : "released");
+    if (h && h->st == 2) { h->st = 1; hd_event(h); }
+}
+static void drain_check(void)
+{
+    int i; double t = dnow();
+    for (i = 0; i < NDEV; i++)
+        if (devs[i].used && devs[i].drain_t && t - devs[i].io_t >= DRAIN_QUIET && t - devs[i].drain_t >= 0.5)
+            drain_finish(&devs[i]);
+}
+
 
 static void scan(int first)
 {
@@ -534,7 +560,11 @@ static void scan(int first)
         struct hd *h = &hds[i];
         for (j = 0; j < np && strcmp(h->sys, present[j]); j++) ;
         if (j == np) {                                         /* unplugged */
-            if (h->storage) { hd_release(h, "unplugged"); event("del %s", h->sys); }
+            if (h->storage) {
+                for (j = 0; j < NDEV; j++)
+                    if (devs[j].used && !devs[j].v && !strcmp(devs[j].sys, h->sys)) dev_unplugged(&devs[j]);
+                event("del %s", h->sys);
+            }
             hds[i--] = hds[--nhd]; continue;
         }
         /* just plugged: wait for its disk (size, label) up to 4 s, then list it */
@@ -554,7 +584,7 @@ static void lost_check(void)
     gettimeofday(&tv, 0); t = tv.tv_sec + tv.tv_usec / 1e6;
     for (i = 0; i < NDEV; i++) {
         struct dev *d = &devs[i]; struct hd *h;
-        if (!d->used || d->dying || !d->lost_t || t < d->lost_t) continue;
+        if (!d->used || d->drain_t || !d->lost_t || t < d->lost_t) continue;
         d->lost_t = 0;
         if (d->cl >= 0) continue;                              /* served again */
         logm("%s: the server does not serve it any more (the session ended?): given back", d->sys);
@@ -572,14 +602,29 @@ static void command(char *l)
     if (sscanf(l, "%15s %63s", c, sys) < 2) return;
     if (!strcmp(c, "auto")) { autop = atoi(sys); return; }
     if (!strcmp(c, "replug")) { vd_replug = atoi(sys); return; }
+    if (!strcmp(c, "unplug")) {                              /* tests: as if pulled out of this host */
+        for (i = 0; i < NDEV; i++)
+            if (devs[i].used && !devs[i].sink && !strcmp(devs[i].sys, sys)) {
+                dev_unplugged(&devs[i]); event("del %s", sys);
+            }
+        return;
+    }
     for (i = 0; i < NDEV; i++)
         if (devs[i].used && devs[i].v && !strcmp(devs[i].sys, sys)) {
-            if (!strcmp(c, "release")) vd_release(&devs[i], "released");
+            if (!strcmp(c, "release")) dev_drain(&devs[i]);
             return;
         }
     if (!(h = hd_find(sys)) || !h->storage || !h->st) { event("msg %s: no such device", sys); return; }
-    if (!strcmp(c, "pass")) hd_pass(h);
-    else if (!strcmp(c, "release") && h->st == 2) { hd_release(h, "released"); hd_event(h); }
+    if (!strcmp(c, "pass")) {
+        for (i = 0; i < NDEV; i++)                           /* passed again while draining: stays */
+            if (devs[i].used && devs[i].drain_t && !devs[i].sink && !strcmp(devs[i].sys, sys)) {
+                devs[i].drain_t = 0; logm("%s: stays in the session", sys); event("undrain %s", sys); return;
+            }
+        hd_pass(h);
+    }
+    else if (!strcmp(c, "release") && h->st == 2) {
+        for (i = 0; i < NDEV; i++) if (devs[i].used && !strcmp(devs[i].sys, sys)) dev_drain(&devs[i]);
+    }
 }
 
 /* ---------- TCP 7777: utstoraged ---------- */
@@ -596,6 +641,51 @@ static unsigned long err_status(int e)
     return e == EPIPE ? E_STALL : e == ENODEV || e == ESHUTDOWN || e == ENOENT ? E_GONE : E_FAIL;
 }
 static int test_delay;                     /* SRUSB_TEST_DELAY=MS: a folder answers bulk transfers late (tests) */
+/* the drive pulled out while draining: Bulk-Only by srusb itself. CBW -> data -> CSW; WRITE,
+   SYNCHRONIZE CACHE, TEST UNIT READY, PREVENT/ALLOW — passed (the data thrown away); the rest —
+   failed, data in — zeros, REQUEST SENSE — NOT READY / MEDIUM NOT PRESENT (02/3a/00) */
+static unsigned long sink_msg(struct dev *d, int op, unsigned char *m, int n, int len, unsigned char *o, int *hl, int *dl)
+{
+    if (op == 0x87) {                                        /* bulk out: a CBW or data */
+        int k = n - 16 < len ? n - 16 : len; unsigned char *b = m + 16;
+        if (d->sst == 0 && k == 31 && le32(b) == 0x43425355UL) {
+            unsigned dlen = le32(b + 8), c = b[15];
+            d->stag = le32(b + 4); d->sleft = dlen; d->sop = c;
+            d->sstat = c == 0x2a || c == 0x0a || c == 0xaa || c == 0x35 || c == 0x00 || c == 0x1e || c == 0x03 ? 0 : 1;
+            d->sst = dlen == 0 ? 3 : b[12] & 0x80 ? 1 : 2;
+        } else if (d->sst == 2) {
+            d->sunk += k; d->sleft = d->sleft > (unsigned)k ? d->sleft - k : 0;
+            if (!d->sleft) d->sst = 3;
+        } else return E_STALL;
+        return k;
+    }
+    if (op == 0x96) {                                        /* bulk in: data or the CSW */
+        if (d->sst == 1) {
+            int k = (unsigned)len < d->sleft ? len : (int)d->sleft;
+            memset(o + 16, 0, k);
+            if (d->sop == 0x03 && k >= 13) { o[16] = 0x70; o[18] = 0x02; o[23] = 10; o[28] = 0x3a; }
+            d->sleft -= k; if (!d->sleft) d->sst = 3;
+            *dl = k; return k;
+        }
+        if (d->sst == 3 && len >= 13) {
+            unsigned char *c = o + 16;
+            c[0] = 'U'; c[1] = 'S'; c[2] = 'B'; c[3] = 'S';
+            c[4] = d->stag; c[5] = d->stag >> 8; c[6] = d->stag >> 16; c[7] = d->stag >> 24;
+            c[8] = c[9] = c[10] = c[11] = 0; c[12] = d->sstat; d->sst = 0;
+            *dl = 13; return 13;
+        }
+        return E_STALL;
+    }
+    if (op == 0xb4 && n >= 24) {                             /* control: done; IN — zeros */
+        unsigned wl = le16(m + 22);
+        memcpy(o + 16, m + 16, 8); *hl = 24;
+        if (m[16] & 0x80) { if (wl > 64) wl = 64; memset(o + 24, 0, wl); *dl = wl; return wl; }
+        if (m[16] == 0x21 && m[17] == 0xff) d->sst = 0;      /* Bulk-Only reset */
+        return 0;
+    }
+    if (op == 0x61 || op == 0x62 || op == 0x36) return 0;
+    return E_FAIL;
+}
 static void message(struct cl *c, unsigned char *m, int n)
 {
     static unsigned char o[70000];
@@ -607,8 +697,9 @@ static void message(struct cl *c, unsigned char *m, int n)
     if (d) { struct timeval tv; gettimeofday(&tv, 0); d->io_t = tv.tv_sec + tv.tv_usec / 1e6; }
     if (d && d->v) d->v->waiting = 0;                                 /* the server uses the folder */
     if (d) { d->cl = c - cls; d->lost_t = 0; }
-    if (test_delay && (!d || d->v || d->dying) && (op == 0x87 || op == 0x96)) usleep(test_delay * 1000);
-    if (!d || d->dying) st = E_GONE;
+    if (test_delay && (!d || d->v || d->sink) && (op == 0x87 || op == 0x96)) usleep(test_delay * 1000);
+    if (!d) st = E_GONE;
+    else if (d->sink) st = sink_msg(d, op, m, n, len, o, &hl, &dl);
     else if (d->v && op == 0xb4 && n >= 24) {                         /* a folder (vdisk.c) */
         memcpy(o + 16, m + 16, 8); hl = 24;
         st = vd_control(d, m + 16, m + 24, o + 24, &dl);
@@ -738,7 +829,6 @@ int main(int argc, char **argv)
     }
     server = argv[optind]; t0 = time(0);
     signal(SIGPIPE, SIG_IGN); signal(SIGINT, on_sig); signal(SIGTERM, on_sig); signal(SIGHUP, on_sig);
-    if (getenv("SRUSB_DYING")) dev_dying = atof(getenv("SRUSB_DYING"));
     if (getenv("SRUSB_TEST_DELAY")) test_delay = atoi(getenv("SRUSB_TEST_DELAY"));
     for (i = 0; i < NCL; i++) cls[i].fd = -1;
     if ((lsn = socket(AF_INET, SOCK_STREAM, 0)) < 0) { perror("socket"); return 1; }
@@ -783,13 +873,12 @@ int main(int argc, char **argv)
         scan(0);
         vd_ticks();
         lost_check();
-        dying_check(0);
+        drain_check();
     }
     logm("exit (signal %d): devices given back", quit);
     event("exit");                       /* srclient: what is passed now is to be passed again */
     for (i = 0; i < NDEV; i++)
         if (devs[i].used && devs[i].v) vd_release(&devs[i], "released");
         else if (devs[i].used) dev_gone(&devs[i], "released");
-    dying_check(1);
     return 0;
 }
