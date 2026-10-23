@@ -921,7 +921,7 @@ static void doc_open(int code)
 static const char *mb_title(int i)
 {
     return i == 0 ? TR("Server", "Сервер") : i == 1 ? TR("Keyboard", "Клавиатура") : i == 2 ? TR("Storage", "Накопители") :
-           i == 3 ? TR("Cards", "Карты") : i == 4 ? TR("View", "Вид") : "?";
+           i == 3 ? TR("Cards", "Карты") : i == 4 ? TR("Display", "Экран") : "?";
 }
 static void sb_hit(int x0, int x1, int kind)
 {
