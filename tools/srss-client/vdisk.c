@@ -17,7 +17,8 @@
  * USB: Bulk-Only Transport, SCSI (INQUIRY, READ CAPACITY, READ/WRITE(6/10) ...).
  * The serial number is made from the folder path: rules of the server (usb-storage.tsv) can name it.
  * Not in the volume: symbolic links to directories, special files, files of 4 GiB and more, names
- * FAT cannot hold (\ / : * ? " < > |, a trailing dot or space).
+ * FAT cannot hold (\ / : * ? " < > |, a trailing dot or space), what this host cannot read, a name
+ * equal to an earlier one of its directory but for the case.
  */
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -184,31 +185,56 @@ static int vd_node(struct vdisk *v, const char *name, int parent, int dir, unsig
     n->name = strdup(name); n->parent = parent; n->dir = dir; n->size = dir ? 0 : size; n->fdt = fat_dt(mt);
     return v->nn++;
 }
-/* walk the folder: nodes (build) and the signature of what is there */
+/* a name as FAT compares it: case folded (Latin, Cyrillic), hashed */
+static unsigned long long fold_hash(const char *name)
+{
+    unsigned short u[256]; int n = u8to16(name, u, 255), k;
+    for (k = 0; k < n; k++) {
+        if (u[k] >= 'A' && u[k] <= 'Z') u[k] += 32;
+        else if (u[k] >= 0x410 && u[k] <= 0x42f) u[k] += 0x20;
+        else if (u[k] >= 0x400 && u[k] <= 0x40f) u[k] += 0x50;
+    }
+    return fnv(u, n > 0 ? n * 2 : 0, 14695981039346656037ULL);
+}
+/* walk the folder: nodes (build) and the signature of what is there. Not in the volume: what this
+   host cannot read (the server would see zeros or an empty directory and could write them back),
+   a name equal to an earlier one but for the case (FAT does not tell them apart) */
 static void vd_walk(struct vdisk *v, const char *dp, int parent, int depth, int build, int *count)
 {
     DIR *dd; struct dirent *e; char p[PATH_MAX]; struct stat s;
+    unsigned long long *seen = 0; int nseen = 0, cseen = 0;
     if (!(dd = opendir(dp))) return;
     while ((e = readdir(dd))) {
-        int i = -1, isdir;
+        int i = -1, isdir, k; unsigned long long fh;
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         if (snprintf(p, sizeof p, "%s/%s", dp, e->d_name) >= (int)sizeof p || lstat(p, &s) < 0) continue;
         if (S_ISLNK(s.st_mode) && (stat(p, &s) < 0 || S_ISDIR(s.st_mode))) { if (build) v->skipped++; continue; }
         if (!S_ISDIR(s.st_mode) && !S_ISREG(s.st_mode)) continue;
         isdir = S_ISDIR(s.st_mode);
-        if (!vd_name_ok(e->d_name) || (!isdir && s.st_size > 0xffffffffLL) || *count >= VD_MAXN || depth > 60) {
-            if (build) v->skipped++;
+        if (!vd_name_ok(e->d_name) || (!isdir && s.st_size > 0xffffffffLL) || *count >= VD_MAXN || depth > 60 ||
+            access(p, isdir ? R_OK | X_OK : R_OK) < 0) {
+            if (build) { v->skipped++; if (verbose) logm("not in the volume: %s", p); }
             continue;
         }
+        fh = fold_hash(e->d_name);
+        for (k = 0; k < nseen && seen[k] != fh; k++) ;
+        if (k < nseen) {
+            if (build) { v->skipped++; logm("not in the volume (the same name but for the case): %s", p); }
+            continue;
+        }
+        if (nseen == cseen) { cseen = cseen ? cseen * 2 : 64; seen = realloc(seen, cseen * sizeof *seen); }
+        seen[nseen++] = fh;
         (*count)++;
         {   unsigned long long h = fnv(p, strlen(p) + 1, 14695981039346656037ULL);
-            long long m[3]; m[0] = isdir ? 0 : s.st_size; m[1] = s.st_mtime; m[2] = isdir;
+            long long m[5]; m[0] = isdir ? 0 : s.st_size; m[1] = s.st_mtime; m[2] = isdir;
+            m[3] = s.st_ctime; m[4] = s.st_mode;     /* chmod: unreadable now — plug in anew */
             v->sig += fnv(m, sizeof m, h);                   /* a sum: the order does not matter */
         }
         if (build) i = vd_node(v, e->d_name, parent, isdir, s.st_size, s.st_mtime);
         if (isdir) vd_walk(v, p, i, depth + 1, build, count);
     }
     closedir(dd);
+    free(seen);
 }
 static unsigned long long vd_scan(struct vdisk *v)
 {
@@ -347,7 +373,7 @@ static int vd_make(struct vdisk *v)
     v->lastw = 0; v->lastscan = dnow();
     logm("%s: volume %llu MiB, %u KiB clusters, %d files and directories%s", v->path,
          v->nsec / 2048, v->cs / 1024, v->nn - 1, v->skipped ? " (some skipped: see vdisk.c)" : "");
-    if (v->skipped) logm("%s: %d not in the volume (links to directories, special files, >= 4 GiB, names FAT cannot hold)", v->path, v->skipped);
+    if (v->skipped) logm("%s: %d not in the volume (links to directories, special files, >= 4 GiB, names FAT cannot hold, unreadable, the same name but for the case)", v->path, v->skipped);
     return 0;
 }
 
@@ -501,8 +527,8 @@ static int vd_wfile(struct vdisk *v, struct ne *x)
 }
 static void vd_sync(struct vdisk *v)
 {
-    struct ne *e; int n, i, j, *byfirst, nnew = 0, nch = 0, nmv = 0, ndel = 0, nerr = 0; char p[PATH_MAX], q[PATH_MAX];
-    struct stat st;
+    struct ne *e; int n, i, j, *byfirst, nnew = 0, nch = 0, nmv = 0, ndel = 0, nerr = 0, ncoll = 0;
+    char p[PATH_MAX], q[PATH_MAX]; struct stat st;
     if (stat(v->path, &st) < 0 || !S_ISDIR(st.st_mode)) {
         /* the folder is away (renamed, deleted, its drive pulled out): keep the changes, try again
            every second; vd_ticks gives the drive back after VD_GONE s */
@@ -572,6 +598,16 @@ static void vd_sync(struct vdisk *v)
             else { nnew++; logm("new on the server: %s/", x->path); }
         }
         if (x->dir) continue;
+        if (i < 0) {                         /* new: a file of this host not in the volume is kept */
+            struct stat hs; int k; char *base = strdup(x->path);
+            for (k = 1; lstat(x->path, &hs) == 0 && k < 100; k++) {
+                char *np = malloc(strlen(base) + 32);
+                sprintf(np, k == 1 ? "%s.from-session" : "%s.from-session%d", base, k);
+                if (k == 1) { logm("%s: on this host and not in the volume: kept, the session's file -> .from-session", base); ncoll++; }
+                free(x->path); x->path = np;
+            }
+            free(base);
+        }
         if (i < 0 || vd_changed(v, x, i)) {
             if (vd_wfile(v, x) < 0) { logm("%s: write: %s", x->path, strerror(errno)); nerr++; }
             else if (i < 0) { nnew++; logm("new on the server: %s (%llu bytes)", x->path, x->size); }
@@ -602,6 +638,7 @@ static void vd_sync(struct vdisk *v)
     }
     free(e);
     v->sig = vd_scan(v); v->lastscan = dnow();
+    if (ncoll) v->sig = 0;                   /* names differ from the volume's: plug in anew, made from this host */
     if (nnew || nch || nmv || ndel || nerr) {
         logm("%s: from the server: %d new, %d changed, %d moved or renamed, %d deleted%s", v->path, nnew, nch, nmv,
              ndel, nerr ? " - with errors" : "");
