@@ -11,7 +11,7 @@
  *   USB: srusb -c as a child (stdin: commands, stdout: events). Servers: the SRSS announcements
  *   on 224.101.101.101:7009. Cards: ~/.config/srclient/cards.tsv (TYPE.ID <tab> NAME).
  *   -M: mock — the same window with made-up servers, drives, readers, cards; no network.
- *   Text follows the locale (ru, else English).
+ *   Text follows the locale (ru, else English) or the choice in the ? menu (srclient.conf lang=en|ru).
  */
 #include <X11/Xft/Xft.h>
 #include <sys/wait.h>
@@ -23,6 +23,9 @@
 
 static int ui;                              /* menu and status bar shown (not -K, not full screen) */
 static int ru;                              /* Russian text */
+static int ru_env;                          /* ... by the locale of the environment */
+static int lang;                            /* the menu's choice: 0 - as the environment, 1 - English, 2 - Russian
+                                               (srclient.conf lang=en|ru, no line - as the environment) */
 #define TR(en, rus) (ru ? (rus) : (en))
 static XftFont *uf, *ufs; static int fa, fh, fsa, fsh;   /* font, small font: ascent, height */
 static int MH, SH, IH;                      /* menu bar, status bar, menu item heights */
@@ -71,10 +74,10 @@ static const char *CTYPES[] = { "MicroPayflex" };
 #define NCTYPES (int)(sizeof CTYPES / sizeof CTYPES[0])
 
 /* ---------- menus ---------- */
-enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_HELP, M_RES, M_DEL, M_SRV, M_DRIVES, M_NEWTYPE, M_FDEL };
+enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_HELP, M_RES, M_DEL, M_SRV, M_DRIVES, M_NEWTYPE, M_FDEL, M_LANG };
 enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_USB_SINK, A_DIR, A_FOLDER, A_FDEL, A_CARD, A_CARD_OUT,
        A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_RES_SESS, A_FS_RES, A_SRV, A_SRV_OTHER,
-       A_RDR, A_RDR_COPY, A_GET, A_ABOUT, A_CODES };
+       A_RDR, A_RDR_COPY, A_GET, A_ABOUT, A_CODES, A_LANG };
 #define F_SEP 1
 #define F_DIS 2
 #define F_CHK 4                             /* check box */
@@ -188,13 +191,19 @@ static struct sv *sv_cur(void)
     return 0;
 }
 
+/* the folder of the file F with its parents (~/.config may be missing in a new home) */
+static void mkdir_for(const char *f)
+{
+    char d[512], *p; snprintf(d, sizeof d, "%s", f);
+    for (p = d + 1; (p = strchr(p, '/')); *p++ = '/') { *p = 0; mkdir(d, 0755); }
+}
+
 /* ---------- cards file ---------- */
 static void cards_save(void)
 {
-    FILE *f; int i; char d[512];
+    FILE *f; int i;
     if (mock) return;
-    snprintf(d, sizeof d, "%s", cards_file); *strrchr(d, '/') = 0;
-    mkdir(d, 0755);
+    mkdir_for(cards_file);
     if (!(f = fopen(cards_file, "w"))) { ui_warn("%s: %s", cards_file, strerror(errno)); return; }
     fprintf(f, "# srclient cards: TYPE.ID <tab> NAME (TYPE.ID: the token to register on the server)\n");
     for (i = 0; i < ncd; i++) fprintf(f, "%s\t%s\n", cds[i].tok, cds[i].name);
@@ -247,9 +256,9 @@ static void folders_file(char *p, int sz)
 }
 static void folders_save(void)
 {
-    char p[512], d[512]; FILE *f; int i;
+    char p[512]; FILE *f; int i;
     if (mock) return;
-    folders_file(p, sizeof p); snprintf(d, sizeof d, "%s", p); *strrchr(d, '/') = 0; mkdir(d, 0755);
+    folders_file(p, sizeof p); mkdir_for(p);
     if (!(f = fopen(p, "w"))) { ui_warn("%s: %s", p, strerror(errno)); return; }
     fprintf(f, "# srclient folders passed as flash drives (srusb): a path per line\n");
     for (i = 0; i < nfo; i++) fprintf(f, "%s\n", fos[i].path);
@@ -328,10 +337,10 @@ static int conf_get(const char *k, char *v, int sz)
 }
 static void conf_set(const char *k, const char *v)
 {
-    char p[512], t[520], d[512], l[1024]; FILE *f, *o; int kl = strlen(k), cont = 0;
+    char p[512], t[520], l[1024]; FILE *f, *o; int kl = strlen(k), cont = 0;
     if (mock) return;
     conf_path(p, sizeof p); snprintf(t, sizeof t, "%s.new", p);
-    snprintf(d, sizeof d, "%s", p); *strrchr(d, '/') = 0; mkdir(d, 0755);
+    mkdir_for(p);
     if (!(o = fopen(t, "w"))) return;
     if ((f = fopen(p, "r"))) {
         while (fgets(l, sizeof l, f)) {      /* too long lines: dropped */
@@ -341,7 +350,7 @@ static void conf_set(const char *k, const char *v)
         }
         fclose(f);
     } else fprintf(o, "# srclient settings (the window menu writes them)\n");
-    fprintf(o, "%s=%s\n", k, v);
+    if (v) fprintf(o, "%s=%s\n", k, v);     /* no value: the line is removed */
     fclose(o); rename(t, p);
 }
 /* the resolution at start (no -g): the saved one, else 1680x1050 if the window fits the work area
@@ -851,6 +860,15 @@ static int menu_build(int m, int arg, struct mi *it)
         n = add(it, n, A_CODES, 0, 0, 0, "%s", TR("DTU error codes", "Коды ошибок DTU"));
         n = SEP(n);
         n = add(it, n, A_ABOUT, 0, 0, 0, "%s", TR("About…", "О проекте…"));
+        n = SEP(n);
+        n = add(it, n, A_NONE, M_LANG, F_SUB, 0, "%s", TR("Language / Язык", "Язык / Language"));
+        break;
+    case M_LANG:                             /* each language in itself */
+        n = add(it, n, A_LANG, 0, F_RAD | (!lang ? F_ON : 0), ru_env ? "Русский" : "English", "%s",
+                TR("As in the settings of the environment", "Как в настройках текущего окружения"));
+        n = SEP(n);
+        n = add(it, n, A_LANG, 1, F_RAD | (lang == 1 ? F_ON : 0), 0, "%s", "English");
+        n = add(it, n, A_LANG, 2, F_RAD | (lang == 2 ? F_ON : 0), 0, "%s", "Русский");
         break;
     case M_DTU:
         n = HDR(n, TR("Servers", "Серверы"));
@@ -1632,6 +1650,11 @@ static void do_action(int a, int arg)
         break;
     case A_FULL: ui_fullscreen(!fullscr); break;
     case A_FS_RES: fs_res = !fs_res; break;
+    case A_LANG:
+        lang = arg; conf_set("lang", lang == 1 ? "en" : lang == 2 ? "ru" : 0);
+        ru = lang ? lang == 2 : ru_env;
+        ui_title(); menubar_draw(); menus_refresh();
+        break;
     case A_RES: if (arg < NRES) res_choose(RES[arg][0], RES[arg][1]); break;
     case A_RES_SCREEN: res_choose(DisplayWidth(dpy, DefaultScreen(dpy)), DisplayHeight(dpy, DefaultScreen(dpy))); break;
     case A_RES_WIN: if (!fullscr) res_choose(tw & ~7, (th - (ui ? MH + SH : 0)) & ~1); break;
@@ -1686,7 +1709,12 @@ static void ui_init(int argc, char **argv)
     (void)argc;
     if (!lc || !*lc) lc = getenv("LC_MESSAGES");
     if (!lc || !*lc) lc = getenv("LANG");
-    ru = lc && !strncmp(lc, "ru", 2);
+    ru = ru_env = lc && !strncmp(lc, "ru", 2);
+    if (!mock) {
+        char v[16];
+        if (conf_get("lang", v, sizeof v)) lang = !strcmp(v, "en") ? 1 : !strcmp(v, "ru") ? 2 : 0;
+        if (lang) ru = lang == 2;
+    }
     ui = !kiosk;
     uf = XftFontOpenName(dpy, DefaultScreen(dpy), fn ? fn : "Sans-10");
     ufs = XftFontOpenName(dpy, DefaultScreen(dpy), "Sans-8");
