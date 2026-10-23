@@ -14,7 +14,7 @@
  *   removed and given back.
  *   -l: list USB mass storage of this host. Needs write access to /dev/bus/usb: root, or the udev
  *   rule 70-srusb.rules (logind gives the user of the local session access to USB mass storage).
- *   A device mounted on this host is unmounted first (udisksctl). -v: log the messages.
+ *   A device mounted on this host is unmounted first (gio, then udisksctl). -v: log the messages.
  *   -c: run by the window (srclient): events on stdout — "dev SYS host|passed disk|cd VID:PID SERIAL
  *   BYTES NAME", "del SYS", "msg TEXT", "act SYS io|sync|replug|idle" (transfers; a folder: also its
  *   changes not yet applied or the folder not yet re-read, plugging in again); commands on stdin — "pass SYS", "release SYS", "auto 0|1"
@@ -336,6 +336,22 @@ static int mounts_of(struct hd *h, char *out, int sz)
     fclose(pm);
     return n;
 }
+/* where device dev is mounted (/proc/mounts: \040 and the like decoded); 0 — nowhere */
+static int mount_dir(const char *dev, char *out, int sz)
+{
+    char m[1200], d[600]; FILE *pm; int r = 0, i, k;
+    if (!(pm = fopen("/proc/mounts", "r"))) return 0;
+    while (!r && fgets(m, sizeof m, pm))
+        if (sscanf(m, "%599s %599s", m + 600, d) == 2 && !strcmp(m + 600, dev)) {
+            for (i = k = 0; d[i] && k < sz - 1; i++)
+                if (d[i] == '\\' && d[i + 1] >= '0' && d[i + 1] <= '3' && d[i + 2] && d[i + 3]) {
+                    out[k++] = (d[i + 1] - '0') * 64 + (d[i + 2] - '0') * 8 + (d[i + 3] - '0'); i += 3;
+                } else out[k++] = d[i];
+            out[k] = 0; r = 1;
+        }
+    fclose(pm);
+    return r;
+}
 static int mounted(const char *sys)
 {
     struct hd h; char o[600];
@@ -502,21 +518,37 @@ static struct hd *hd_find(const char *sys)
     for (i = 0; i < nhd; i++) if (!strcmp(hds[i].sys, sys)) return &hds[i];
     return 0;
 }
-/* pass to the terminal: unmount on this host first (udisksctl: the user's own mounts) */
+/* pass to the terminal: unmount on this host first — gio (the file managers are told before and leave
+   the folder; Thunar showed it empty after udisksctl), then udisksctl (the user's own mounts) */
 static void hd_pass(struct hd *h)
 {
-    char ms[600], *p, cmd[700];
+    char ms[600], *p, cmd[1400], dir[600], q[1200];
     if (h->st == 2) return;
     blkinfo(h);
     if (mounts_of(h, ms, sizeof ms)) {
         for (p = strtok(ms, " "); p; p = strtok(0, " ")) {
+            int i, k;
+            if (mount_dir(p, dir, sizeof dir)) {
+                for (i = k = 0; dir[i] && k < (int)sizeof q - 5; i++)     /* in '...': ' -> '\'' */
+                    if (dir[i] == '\'') { memcpy(q + k, "'\\''", 4); k += 4; } else q[k++] = dir[i];
+                q[k] = 0;
+                snprintf(cmd, sizeof cmd, "gio mount -u '%s' >&2", q);
+                logm("%s: unmount %s (%s) on this host: gio", h->sys, p, dir);
+                if (!system(cmd) && !mount_dir(p, dir, sizeof dir)) continue;
+            }
             snprintf(cmd, sizeof cmd, "udisksctl unmount --no-user-interaction -b %s >&2", p);
-            logm("%s: unmount %s on this host", h->sys, p);
+            logm("%s: unmount %s on this host: udisksctl", h->sys, p);
             if (system(cmd)) logm("%s: udisksctl unmount %s failed", h->sys, p);
         }
         if (mounts_of(h, ms, sizeof ms)) {
-            logm("%s: mounted on this host (%s), not passed", h->sys, ms);
-            event("note hostmount\t%s\t%s", h->name, ms);
+            char ds[600] = "";
+            for (p = strtok(ms, " "); p; p = strtok(0, " "))
+                if (strlen(ds) + 2 < sizeof ds) {
+                    if (ds[0]) strcat(ds, ", ");
+                    strncat(ds, mount_dir(p, dir, sizeof dir) ? dir : p, sizeof ds - strlen(ds) - 1);
+                }
+            logm("%s: mounted on this host (%s), not passed", h->sys, ds);
+            event("note hostmount\t%s\t%s", h->name, ds);
             return;
         }
     }
