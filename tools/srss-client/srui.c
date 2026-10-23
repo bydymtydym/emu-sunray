@@ -44,6 +44,8 @@ static int prev_w, prev_h;                  /* before full screen */
 /* ---------- drives of this host (srusb -c) ---------- */
 struct ud { char sys[64], kind[8], vp[16], serial[128], name[160], model[160], path[600]; int passed, act, drain; unsigned long long size; };   /* kind dir: a folder (srusb vdisk.c), path */
 static struct ud uds[32]; static int nud, usb_in = -1, usb_out = -1, usb_auto = 1;
+static int usb_sink;                     /* a drive pulled out while the session writes: srusb answers for it
+                                            (srclient.conf unplug=answer; default — gone at once, as a DTU) */
 static char usb_buf[4096]; static int usb_n;
 static pid_t usb_pid; static const char *argv0; static int usb_tried;
 static double usb_restart_t, usb_restart_w; static int usb_restarts;
@@ -70,7 +72,7 @@ static const char *CTYPES[] = { "MicroPayflex" };
 
 /* ---------- menus ---------- */
 enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_HELP, M_RES, M_DEL, M_SRV, M_DRIVES, M_NEWTYPE, M_FDEL };
-enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_DIR, A_FOLDER, A_FDEL, A_CARD, A_CARD_OUT,
+enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_USB_SINK, A_DIR, A_FOLDER, A_FDEL, A_CARD, A_CARD_OUT,
        A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_RES_SESS, A_FS_RES, A_SRV, A_SRV_OTHER,
        A_RDR, A_RDR_COPY, A_GET, A_ABOUT, A_CODES };
 #define F_SEP 1
@@ -482,6 +484,7 @@ static void usb_start(const char *a0)
     fcntl(usb_in, F_SETFL, O_NONBLOCK);
     fcntl(usb_in, F_SETFD, FD_CLOEXEC); fcntl(usb_out, F_SETFD, FD_CLOEXEC);
     usb_cmd("auto %d", usb_auto);
+    usb_cmd("sink %d", usb_sink);
 }
 static struct ud *ud_find(const char *sys)
 {
@@ -870,6 +873,9 @@ static int menu_build(int m, int arg, struct mi *it)
         n = SEP(n);
         n = add(it, n, A_USB_AUTO, 0, F_CHK | (usb_auto ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), 0, "%s",
                 TR("Pass drives plugged in to the session", "Передавать вставленные накопители в сеанс"));
+        n = add(it, n, A_USB_SINK, 0, F_CHK | (usb_sink ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), 0, "%s",
+                TR("Pulled out while the session writes: answer for the drive (spares the server, the data are lost)",
+                   "Вынут во время записи — отвечать за накопитель (бережёт сервер, данные теряются)"));
         break;
     case M_DRIVES:
         n = drives_items(it, n);
@@ -1595,6 +1601,13 @@ static void do_action(int a, int arg)
         }
         break;
     case A_USB_AUTO: usb_auto = !usb_auto; usb_cmd("auto %d", usb_auto); break;
+    case A_USB_SINK:
+        usb_sink = !usb_sink; usb_cmd("sink %d", usb_sink); conf_set("unplug", usb_sink ? "answer" : "gone");
+        ui_msg("%s", usb_sink ? TR("A drive pulled out while the session writes: srusb answers for it until the server is quiet",
+                                   "Накопитель вынут во время записи: эмулятор отвечает за него, пока сервер не замолчит")
+                              : TR("A drive pulled out: gone at once, as from a DTU (the server may hang if it was writing)",
+                                   "Вынутый накопитель пропадает сразу, как у DTU (сервер может зависнуть, если писал)"));
+        break;
     case A_CARD: card_insert(arg); break;
     case A_RDR: card_from_reader(arg); break;
     case A_RDR_COPY:
@@ -1707,7 +1720,11 @@ static void ui_init(int argc, char **argv)
     if (!(xim = XOpenIM(dpy, 0, 0, 0))) { XSetLocaleModifiers("@im=none"); xim = XOpenIM(dpy, 0, 0, 0); }
     argv0 = argv[0];                         /* srusb: once the server address is known */
     if (mock) ui_mock();
-    else if (!kiosk) { cards_load(); folders_load(); sv_open(); }
+    else if (!kiosk) {
+        char v[16];
+        cards_load(); folders_load(); sv_open();
+        usb_sink = conf_get("unplug", v, sizeof v) && !strcmp(v, "answer");
+    }
     ui_title();
     XMapWindow(dpy, win); XMapWindow(dpy, top); XFlush(dpy);
 }

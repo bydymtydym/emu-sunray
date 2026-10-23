@@ -265,6 +265,9 @@ struct hd {
     time_t t; unsigned long long size;
 };
 static struct hd hds[64]; static int nhd, autop = 1, ctl;
+static int sinkp;                        /* a drive pulled out of this host while in the session: 0 — gone at
+                                            once, as from a DTU (the server may hang, see dev_unplugged);
+                                            1 — srusb answers for it until the server is quiet ("sink 1") */
 
 static int is_storage(const char *sys)
 {
@@ -602,7 +605,10 @@ static void scan(int first)
         if (j == np) {                                         /* unplugged */
             if (h->storage) {
                 for (j = 0; j < NDEV; j++)
-                    if (devs[j].used && !devs[j].v && !strcmp(devs[j].sys, h->sys)) dev_unplugged(&devs[j]);
+                    if (devs[j].used && !devs[j].v && !strcmp(devs[j].sys, h->sys)) {
+                        if (sinkp) dev_unplugged(&devs[j]);
+                        else dev_gone(&devs[j], "unplugged");
+                    }
                 event("del %s", h->sys);
             }
             hds[i--] = hds[--nhd]; continue;
@@ -634,18 +640,20 @@ static void lost_check(void)
         else dev_gone(d, "not served");
     }
 }
-/* commands of the window (-c): pass SYS, release SYS, auto 0|1, dir PATH */
+/* commands of the window (-c): pass SYS, release SYS, auto 0|1, sink 0|1, dir PATH, unplug SYS (tests) */
 static void command(char *l)
 {
     char c[16], sys[64]; struct hd *h; int i;
     if (!strncmp(l, "dir ", 4)) { vd_add(l + 4); return; }
     if (sscanf(l, "%15s %63s", c, sys) < 2) return;
     if (!strcmp(c, "auto")) { autop = atoi(sys); return; }
+    if (!strcmp(c, "sink")) { sinkp = atoi(sys); return; }
     if (!strcmp(c, "replug")) { vd_replug = atoi(sys); return; }
     if (!strcmp(c, "unplug")) {                              /* tests: as if pulled out of this host */
         for (i = 0; i < NDEV; i++)
             if (devs[i].used && !devs[i].sink && !strcmp(devs[i].sys, sys)) {
-                dev_unplugged(&devs[i]); event("del %s", sys);
+                if (sinkp) dev_unplugged(&devs[i]); else dev_gone(&devs[i], "unplugged");
+                event("del %s", sys);
             }
         return;
     }
