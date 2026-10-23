@@ -712,23 +712,22 @@ static int servers_items(struct mi *it, int n)
 static int drives_items(struct mi *it, int n)
 {
     int i; char sz[40];
+    n = HDR(n, TR("USB drives of this computer", "USB-накопители этого компьютера"));
     if (usb_in < 0 && !mock) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("USB passthrough is off (srusb)", "Проброс USB выключен (srusb)"));
     else {
         int k = 0;
         for (i = 0; i < nud; i++) k += strcmp(uds[i].kind, "dir") != 0;
         if (!k) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("No USB drives on this computer", "На этом компьютере нет USB-накопителей"));
     }
-    {   int g, first = 1;                    /* by kind, a line between: flash drives, CD/DVD; folders below */
+    {   int g;                               /* by kind: flash drives, then CD/DVD under their own title; folders below */
         for (g = 0; g < 2; g++) {
             int any = 0;
             for (i = 0; i < nud; i++) {
                 if (!strcmp(uds[i].kind, "dir") || (g == 1) != !strcmp(uds[i].kind, "cd")) continue;
-                if (!any++ && !first) n = SEP(n);
+                if (!any++ && g) { n = SEP(n); n = HDR(n, TR("USB CD/DVD drives", "USB-приводы CD/DVD")); }
                 fmt_size(uds[i].size, sz, sizeof sz);
-                n = add(it, n, A_USB, i, F_CHK | (uds[i].passed ? F_ON : 0), sz, "%s%s", uds[i].name,
-                        g ? " (CD/DVD)" : "");
+                n = add(it, n, A_USB, i, F_CHK | (uds[i].passed ? F_ON : 0), sz, "%s", uds[i].name);
             }
-            if (any) first = 0;
         }
     }
     if (nfo) n = SEP(n);
