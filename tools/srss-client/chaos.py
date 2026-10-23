@@ -172,7 +172,9 @@ class Chaos:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-s", "--socket", default=os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "srclient.ctl"))
-    ap.add_argument("-l", "--log", default=os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "srclient.log"))
+    # no default: the default log is the user's emulator — dirN of passed folders would be looked up there
+    # (nothing found: releases and the integrity checks silently skipped)
+    ap.add_argument("-l", "--log", required=True, help="the log of the client under test (its dirN of folders)")
     ap.add_argument("-t", "--minutes", type=float, default=120)
     ap.add_argument("-q", "--quiet", type=float, default=5)
     ap.add_argument("--seed", type=int, default=int(time.time()))
@@ -184,6 +186,7 @@ def main():
     ap.add_argument("--usb", default="srusb -c -n 080020fe00c2", help="pmatch pattern of its srusb")
     ap.add_argument("dirs", nargs="+")
     o = ap.parse_args()
+    sys.stdout.reconfigure(errors="backslashreplace")   # file names of odd/: not UTF-8 (surrogates)
     CARDS[0] = o.card
     log("seed", o.seed, "card", o.card)
     sys.exit(Chaos(o).run())
