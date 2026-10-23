@@ -499,6 +499,8 @@ static const struct { const char *key, *en, *ru; int warn; } NOTES[] = {
     { "hostmount", "%s: mounted on this computer (%s) — not passed", "%s: смонтирован на этом компьютере (%s) — не передан", 1 },
     { "notserved", "%s: not in the session any more (logout?) — given back, pass it again",
       "%s: больше не в сеансе (выход?) — возвращён, передайте снова", 1 },
+    { "hostbusy", "%s: mounted on this computer (%s) and in use: %s — close them, then pass it",
+      "%s: смонтирован на этом компьютере (%s) и занят: %s — закройте их и передайте снова", 1 },
     { "nosuch", "%s: no such device", "%s: нет такого устройства" },
     { "notdir", "%s: not a folder", "%s: не каталог" },
     { "locked", "%s: passed already — this folder, one inside it or the one it is inside of (maybe by another emulator)",

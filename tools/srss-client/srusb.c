@@ -518,11 +518,25 @@ static struct hd *hd_find(const char *sys)
     for (i = 0; i < nhd; i++) if (!strcmp(hds[i].sys, sys)) return &hds[i];
     return 0;
 }
+/* who keeps the file system at dir busy (fuser -m): "bash, less", or "" */
+static void dir_users(const char *q, char *out, int sz)
+{
+    char cmd[1300], c[64], f[64]; FILE *pp; int pid, n = 0;
+    out[0] = 0;
+    snprintf(cmd, sizeof cmd, "fuser -m '%s' 2>/dev/null", q);
+    if (!(pp = popen(cmd, "r"))) return;
+    while (fscanf(pp, "%d", &pid) == 1) {
+        snprintf(f, sizeof f, "/proc/%d", pid);
+        if (pid == getpid() || rdfile(f, "comm", c, sizeof c) <= 0 || strstr(out, c)) continue;
+        if ((int)(strlen(out) + strlen(c) + 3) < sz) { if (n++) strcat(out, ", "); strcat(out, c); }
+    }
+    pclose(pp);
+}
 /* pass to the terminal: unmount on this host first — gio (the file managers are told before and leave
    the folder; Thunar showed it empty after udisksctl), then udisksctl (the user's own mounts) */
 static void hd_pass(struct hd *h)
 {
-    char ms[600], *p, cmd[1400], dir[600], q[1200];
+    char ms[600], *p, cmd[1400], dir[600], q[1200], us[200];
     if (h->st == 2) return;
     blkinfo(h);
     if (mounts_of(h, ms, sizeof ms)) {
@@ -532,6 +546,14 @@ static void hd_pass(struct hd *h)
                 for (i = k = 0; dir[i] && k < (int)sizeof q - 5; i++)     /* in '...': ' -> '\'' */
                     if (dir[i] == '\'') { memcpy(q + k, "'\\''", 4); k += 4; } else q[k++] = dir[i];
                 q[k] = 0;
+                /* busy (a shell in it, a file open): refused at once — gio would first tell the file
+                   managers to leave the folder, though the unmount then fails */
+                dir_users(q, us, sizeof us);
+                if (us[0]) {
+                    logm("%s: mounted on this host (%s), busy: %s - not passed", h->sys, dir, us);
+                    event("note hostbusy\t%s\t%s\t%s", h->name, dir, us);
+                    return;
+                }
                 snprintf(cmd, sizeof cmd, "gio mount -u '%s' >&2", q);
                 logm("%s: unmount %s (%s) on this host: gio", h->sys, p, dir);
                 if (!system(cmd) && !mount_dir(p, dir, sizeof dir)) continue;
