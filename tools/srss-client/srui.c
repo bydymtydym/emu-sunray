@@ -63,8 +63,8 @@ static const char *CTYPES[] = { "MicroPayflex" };
 #define NCTYPES (int)(sizeof CTYPES / sizeof CTYPES[0])
 
 /* ---------- menus ---------- */
-enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_RES, M_DEL, M_SRV, M_DRIVES, M_NEWTYPE };
-enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_DIR, A_CARD, A_CARD_OUT,
+enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_RES, M_DEL, M_SRV, M_DRIVES, M_NEWTYPE, M_FDEL };
+enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_DIR, A_FOLDER, A_FDEL, A_CARD, A_CARD_OUT,
        A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_RES_SESS, A_FS_RES, A_SRV, A_SRV_OTHER,
        A_RDR, A_RDR_COPY, A_GET };
 #define F_SEP 1
@@ -207,6 +207,71 @@ static void cards_load(void)
         if (i == ncd && ncd < 64) { snprintf(cds[ncd].tok, sizeof cds[ncd].tok, "%s", t); cds[ncd++].name[0] = 0; cards_save(); }
     }
 }
+/* ---------- folders: ~/.config/srclient/folders.tsv, a path per line — a folder passed once stays in
+   the list (srusb vdisk.c makes it a flash drive); a folder gone (deleted, moved) is shown grey ---------- */
+struct fo { char path[600], serial[24]; };
+static struct fo fos[32]; static int nfo;
+/* the serial number srusb gives the folder (vdisk.c vd_new): FNV-1a 64 of the real path */
+static void folder_serial(const char *p, char *o, int sz)
+{
+    unsigned long long h = 14695981039346656037ULL; const unsigned char *q;
+    for (q = (const unsigned char *)p; *q; q++) { h ^= *q; h *= 1099511628211ULL; }
+    snprintf(o, sz, "SRDIR%015llX", h & 0xfffffffffffffffULL);
+}
+static void folders_file(char *p, int sz)
+{
+    const char *h = getenv("HOME");
+    snprintf(p, sz, "%s/.config/srclient/folders.tsv", h ? h : ".");
+}
+static void folders_save(void)
+{
+    char p[512], d[512]; FILE *f; int i;
+    if (mock) return;
+    folders_file(p, sizeof p); snprintf(d, sizeof d, "%s", p); *strrchr(d, '/') = 0; mkdir(d, 0755);
+    if (!(f = fopen(p, "w"))) { ui_msg("%s: %s", p, strerror(errno)); return; }
+    fprintf(f, "# srclient folders passed as flash drives (srusb): a path per line\n");
+    for (i = 0; i < nfo; i++) fprintf(f, "%s\n", fos[i].path);
+    fclose(f);
+}
+static void folders_load(void)
+{
+    char p[512], l[700]; FILE *f;
+    if (mock) return;
+    folders_file(p, sizeof p); nfo = 0;
+    if (!(f = fopen(p, "r"))) return;
+    while (fgets(l, sizeof l, f) && nfo < 32) {
+        l[strcspn(l, "\r\n")] = 0;
+        if (l[0] != '/') continue;
+        snprintf(fos[nfo].path, sizeof fos[nfo].path, "%s", l); folder_serial(l, fos[nfo].serial, sizeof fos[nfo].serial);
+        nfo++;
+    }
+    fclose(f);
+}
+static int folder_find(const char *p) { int i; for (i = 0; i < nfo; i++) if (!strcmp(fos[i].path, p)) return i; return -1; }
+static void folder_add(const char *p)
+{
+    char rp[PATH_MAX];
+    if (!realpath(p, rp)) snprintf(rp, sizeof rp, "%s", p);
+    if (folder_find(rp) >= 0 || nfo >= 32) return;
+    snprintf(fos[nfo].path, sizeof fos[nfo].path, "%s", rp); folder_serial(rp, fos[nfo].serial, sizeof fos[nfo].serial);
+    nfo++; folders_save();
+}
+static int folder_ok(int i) { struct stat st; return stat(fos[i].path, &st) == 0 && S_ISDIR(st.st_mode); }
+static struct ud *folder_ud(int i)
+{
+    int k;
+    for (k = 0; k < nud; k++) if (!strcmp(uds[k].kind, "dir") && !strcmp(uds[k].path, fos[i].path)) return &uds[k];
+    return 0;
+}
+/* the path to show: ~ for the home directory */
+static const char *folder_show(int i)
+{
+    static char b[620]; const char *h = getenv("HOME"); int hl = h ? strlen(h) : 0;
+    if (hl && !strncmp(fos[i].path, h, hl) && (fos[i].path[hl] == '/' || !fos[i].path[hl])) snprintf(b, sizeof b, "~%s", fos[i].path + hl);
+    else snprintf(b, sizeof b, "%s", fos[i].path);
+    return b;
+}
+
 /* settings: ~/.config/srclient/srclient.conf, KEY=VALUE (resolution=WxH — chosen in the menu) */
 static void conf_path(char *p, int sz)
 {
@@ -407,6 +472,7 @@ static void usb_line(char *l)
         if (tip && tip_kind == H_USB) tip_draw();
     } else if (sscanf(l, "path %63s %n", sys, &off) == 1 && off && (u = ud_find(sys))) {
         snprintf(u->path, sizeof u->path, "%s", l + off);
+        folder_add(u->path);                 /* passed (also srusb -f): kept in the list */
     } else if (sscanf(l, "del %63s", sys) == 1 && (u = ud_find(sys))) {
         if (!strcmp(u->kind, "dir")) ui_msg(TR("%s: given back (the changes are in the folder)", "%s: возвращён (изменения — в каталоге)"), u->name);
         else ui_msg(TR("%s: unplugged", "%s: вынут"), u->name);
@@ -573,11 +639,22 @@ static int drives_items(struct mi *it, int n)
 {
     int i; char sz[40];
     if (usb_in < 0 && !mock) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("USB passthrough is off (srusb)", "Проброс USB выключен (srusb)"));
-    else if (!nud) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("No USB drives on this computer", "На этом компьютере нет USB-накопителей"));
+    else {
+        int k = 0;
+        for (i = 0; i < nud; i++) k += strcmp(uds[i].kind, "dir") != 0;
+        if (!k) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("No USB drives on this computer", "На этом компьютере нет USB-накопителей"));
+    }
     for (i = 0; i < nud; i++) {
+        if (!strcmp(uds[i].kind, "dir")) continue;           /* folders: from their list below */
         fmt_size(uds[i].size, sz, sizeof sz);
         n = add(it, n, A_USB, i, F_CHK | (uds[i].passed ? F_ON : 0), sz, "%s%s", uds[i].name,
-                !strcmp(uds[i].kind, "cd") ? " (CD/DVD)" : !strcmp(uds[i].kind, "dir") ? TR(" (folder)", " (каталог)") : "");
+                !strcmp(uds[i].kind, "cd") ? " (CD/DVD)" : "");
+    }
+    if (nfo) n = HDR(n, TR("Folders of this computer", "Каталоги этого компьютера"));
+    for (i = 0; i < nfo; i++) {
+        struct ud *u = folder_ud(i); int ok = folder_ok(i), on = u && u->passed;
+        n = add(it, n, A_FOLDER, i, F_CHK | (on ? F_ON : 0) | ((!ok && !on) || (usb_in < 0 && !mock) ? F_DIS : 0),
+                fos[i].serial, "%s%s", folder_show(i), ok ? "" : TR(" (no folder)", " (нет каталога)"));
     }
     return n;
 }
@@ -614,12 +691,16 @@ static int menu_build(int m, int arg, struct mi *it)
         n = drives_items(it, n);
         n = SEP(n);
         n = add(it, n, A_DIR, 0, usb_in < 0 && !mock ? F_DIS : 0, 0, "%s", TR("Pass a folder…", "Передать каталог…"));
+        n = add(it, n, A_NONE, M_FDEL, F_SUB | (nfo ? 0 : F_DIS), 0, "%s", TR("Remove a folder from the list", "Убрать каталог из списка"));
         n = SEP(n);
         n = add(it, n, A_USB_AUTO, 0, F_CHK | (usb_auto ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), 0, "%s",
                 TR("Pass drives plugged in to the session", "Передавать вставленные накопители в сеанс"));
         break;
     case M_DRIVES:
         n = drives_items(it, n);
+        break;
+    case M_FDEL:
+        for (i = 0; i < nfo; i++) n = add(it, n, A_FDEL, i, 0, fos[i].serial, "%s", folder_show(i));
         break;
     case M_CARDS:
         n = HDR(n, TR("Virtual cards", "Виртуальные карты"));
@@ -826,23 +907,30 @@ static int tip_lines(int kind, char l[][200], int *bold)
         snprintf(l[n++], 200, "%s", TR("A session keeps the resolution it started with;", "Сеанс сохраняет разрешение, с которым запущен;"));
         snprintf(l[n++], 200, "%s", TR("a new one applies after logout. Click: choose", "новое — после выхода. Щелчок — выбрать"));
     } else if (kind == H_USB) {
-        if (!nud) { snprintf(l[n++], 200, "%s", TR("No USB drives on this computer", "На этом компьютере нет USB-накопителей")); *bold = 0; }
+        if (!nud && !nfo) { snprintf(l[n++], 200, "%s", TR("No USB drives on this computer", "На этом компьютере нет USB-накопителей")); *bold = 0; }
         for (i = 0; i < nud && n < 18; i++) {
             fmt_size(uds[i].size, sz, sizeof sz);
-            if (!strcmp(uds[i].kind, "dir")) {
-                const char *as[] = { "", TR(": transfers", ": обмен данными"),
-                    TR(": the session's changes are being written to the folder", ": изменения сеанса переносятся в каталог"),
-                    TR(": being plugged in again (the folder has changed)", ": переподключается (каталог изменился)") };
-                snprintf(l[n++], 200, TR("%s (folder) — in the session%s", "%s (каталог) — в сеансе%s"), uds[i].name, as[uds[i].act & 3]);
-                snprintf(l[n++], 200, "    %s", uds[i].path[0] ? uds[i].path : uds[i].name);
-                snprintf(l[n++], 200, TR("    serial %s  ·  volume %s", "    серийный %s  ·  том %s"), uds[i].serial, sz);
-                continue;
-            }
+            if (!strcmp(uds[i].kind, "dir")) continue;      /* folders: below */
             snprintf(l[n++], 200, "%s%s — %s%s", uds[i].name, !strcmp(uds[i].kind, "cd") ? " (CD/DVD)" : "",
                      uds[i].passed ? TR("in the session", "в сеансе") : TR("on this computer", "на этом компьютере"),
                      uds[i].passed && uds[i].act == ACT_IO ? TR(": transfers", ": обмен данными") : "");
             snprintf(l[n++], 200, "    %s, %s", uds[i].model[0] ? uds[i].model : uds[i].vp, sz);
             snprintf(l[n++], 200, TR("    serial %s  ·  %s", "    серийный %s  ·  %s"), uds[i].serial[0] ? uds[i].serial : "—", uds[i].vp);
+        }
+        for (i = 0; i < nfo && n < 17; i++) {
+            const char *as[] = { "", TR(": transfers", ": обмен данными"),
+                TR(": the session's changes are being written to the folder", ": изменения сеанса переносятся в каталог"),
+                TR(": being plugged in again (the folder has changed)", ": переподключается (каталог изменился)") };
+            struct ud *u = folder_ud(i);
+            if (u && u->passed) {
+                fmt_size(u->size, sz, sizeof sz);
+                snprintf(l[n++], 200, TR("%s (folder) — in the session%s", "%s (каталог) — в сеансе%s"), folder_show(i), as[u->act & 3]);
+                snprintf(l[n++], 200, TR("    serial %s  ·  volume %s", "    серийный %s  ·  том %s"), fos[i].serial, sz);
+            } else {
+                snprintf(l[n++], 200, TR("%s (folder) — %s", "%s (каталог) — %s"), folder_show(i),
+                         folder_ok(i) ? TR("on this computer", "на этом компьютере") : TR("no such folder", "каталога нет"));
+                snprintf(l[n++], 200, TR("    serial %s", "    серийный %s"), fos[i].serial);
+            }
         }
     } else if (kind == H_CARD) {
         int c = card_cur();
@@ -1097,6 +1185,7 @@ static void dir_pass(const char *t)
     if (t[0] == '~' && (t[1] == '/' || !t[1]) && h) snprintf(p, sizeof p, "%s%s", h, t + 1);
     else snprintf(p, sizeof p, "%s", t);
     conf_set("folder", p);
+    folder_add(p);
     if (mock) {
         struct ud *u = &uds[nud < 32 ? nud++ : 31]; const char *b = strrchr(p, '/');
         memset(u, 0, sizeof *u); snprintf(u->sys, sizeof u->sys, "dir%d", nud); strcpy(u->kind, "dir");
@@ -1215,6 +1304,23 @@ static void do_action(int a, int arg)
     case A_LFLIP: sgroup = !sgroup; sync_layout(); break;
     case A_USB: if (arg < nud) usb_cmd("%s %s", uds[arg].passed ? "release" : "pass", uds[arg].sys); break;
     case A_DIR: dir_dialog(); break;
+    case A_FOLDER:
+        if (arg >= nfo) break;
+        {   struct ud *u = folder_ud(arg);
+            if (u && u->passed) usb_cmd("release %s", u->sys);
+            else if (folder_ok(arg)) dir_pass(fos[arg].path);
+            else ui_msg(TR("%s: no such folder", "%s: каталога нет"), folder_show(arg));
+        }
+        break;
+    case A_FDEL:
+        if (arg >= nfo) break;
+        {   struct ud *u = folder_ud(arg);
+            if (u && u->passed) usb_cmd("release %s", u->sys);
+            ui_msg(TR("%s: removed from the list", "%s: убран из списка"), folder_show(arg));
+            memmove(fos + arg, fos + arg + 1, (nfo - arg - 1) * sizeof *fos); nfo--;
+            folders_save(); menus_refresh();
+        }
+        break;
     case A_USB_AUTO: usb_auto = !usb_auto; usb_cmd("auto %d", usb_auto); break;
     case A_CARD: card_insert(arg); break;
     case A_RDR: card_from_reader(arg); break;
@@ -1327,7 +1433,7 @@ static void ui_init(int argc, char **argv)
     if (!(xim = XOpenIM(dpy, 0, 0, 0))) { XSetLocaleModifiers("@im=none"); xim = XOpenIM(dpy, 0, 0, 0); }
     argv0 = argv[0];                         /* srusb: once the server address is known */
     if (mock) ui_mock();
-    else if (!kiosk) { cards_load(); sv_open(); }
+    else if (!kiosk) { cards_load(); folders_load(); sv_open(); }
     ui_title();
     XMapWindow(dpy, win); XMapWindow(dpy, top); XFlush(dpy);
 }
