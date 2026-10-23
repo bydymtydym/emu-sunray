@@ -762,7 +762,7 @@ static void ui_mock(void)
     uds[0].size = 15728640000ULL; uds[0].passed = 1;
     strcpy(uds[1].sys, "3-2"); strcpy(uds[1].kind, "disk"); strcpy(uds[1].vp, "13fe:6300");
     strcpy(uds[1].serial, "070B3E5A2C4F8812"); strcpy(uds[1].name, "SILICONPWR"); strcpy(uds[1].model, "SP UFD U3");
-    uds[1].size = 31457280000ULL;
+    uds[1].size = 31457280000ULL; uds[1].passed = uds[1].drain = 1;   /* given back, the session still writes */
     strcpy(uds[2].sys, "3-4"); strcpy(uds[2].kind, "cd"); strcpy(uds[2].vp, "0e8d:1806");
     strcpy(uds[2].serial, "K5LH8292449"); strcpy(uds[2].name, "DRIVE01"); strcpy(uds[2].model, "Hitachi-LG Portable Super Multi Drive");
     uds[2].size = 4700000000ULL;
@@ -822,16 +822,19 @@ static int drives_items(struct mi *it, int n)
                 if (!strcmp(uds[i].kind, "dir") || (g == 1) != !strcmp(uds[i].kind, "cd")) continue;
                 if (!any++ && g) { n = SEP(n); n = HDR(n, TR("USB CD/DVD drives", "USB-приводы CD/DVD")); }
                 fmt_size(uds[i].size, sz, sizeof sz);
-                n = add(it, n, A_USB, i, F_CHK | (uds[i].passed ? F_ON : 0), sz, "%s", uds[i].name);
+                /* the tick shows what was asked: given back — off at once, "waiting" while the session writes */
+                n = add(it, n, A_USB, i, F_CHK | (uds[i].passed && !uds[i].drain ? F_ON : 0), sz, "%s%s", uds[i].name,
+                        uds[i].passed && uds[i].drain ? TR(" — waiting until the session has written", " — ждём, пока сеанс допишет") : "");
             }
         }
     }
     if (nfo) n = SEP(n);
     if (nfo) n = HDR(n, TR("Folders of this computer", "Каталоги этого компьютера"));
     for (i = 0; i < nfo; i++) {
-        struct ud *u = folder_ud(i); int ok = folder_ok(i), on = u && u->passed;
-        n = add(it, n, A_FOLDER, i, F_CHK | (on ? F_ON : 0) | ((!ok && !on) || (usb_in < 0 && !mock) ? F_DIS : 0),
-                fos[i].serial, "%s%s", folder_show(i), ok ? "" : TR(" (no folder)", " (нет каталога)"));
+        struct ud *u = folder_ud(i); int ok = folder_ok(i), on = u && u->passed, dr = on && u->drain;
+        n = add(it, n, A_FOLDER, i, F_CHK | (on && !dr ? F_ON : 0) | ((!ok && !on) || (usb_in < 0 && !mock) ? F_DIS : 0),
+                fos[i].serial, "%s%s%s", folder_show(i), ok ? "" : TR(" (no folder)", " (нет каталога)"),
+                dr ? TR(" — waiting until the session has written", " — ждём, пока сеанс допишет") : "");
     }
     return n;
 }
@@ -874,8 +877,7 @@ static int menu_build(int m, int arg, struct mi *it)
         n = add(it, n, A_USB_AUTO, 0, F_CHK | (usb_auto ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), 0, "%s",
                 TR("Pass drives plugged in to the session", "Передавать вставленные накопители в сеанс"));
         n = add(it, n, A_USB_SINK, 0, F_CHK | (usb_sink ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), 0, "%s",
-                TR("Pulled out while the session writes: answer for the drive (spares the server, the data are lost)",
-                   "Вынут во время записи — отвечать за накопитель (бережёт сервер, данные теряются)"));
+                TR("Pulled out while writing: the emulator answers for it", "Вынут при записи — эмулятор отвечает за него"));
         break;
     case M_DRIVES:
         n = drives_items(it, n);
