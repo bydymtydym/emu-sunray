@@ -34,7 +34,7 @@ class Chaos:
     def ctl(self, *cmd):
         try:
             r = subprocess.run([sys.executable, os.path.join(HERE, "srctl.py"), "-s", self.o.socket, " ".join(cmd)],
-                               capture_output=True, text=True, timeout=10)
+                               capture_output=True, text=True, errors="backslashreplace", timeout=10)
             return r.stdout.strip()
         except subprocess.TimeoutExpired:
             return "TIMEOUT"
@@ -149,7 +149,7 @@ class Chaos:
                 continue
             lab = "".join(c for c in os.path.basename(d).upper() if c.isalnum() or c in "-_")[:11]
             r = subprocess.run([os.path.join(HERE, "fsck-pair.sh"), d, "%s/%s" % (self.o.server_dir, lab), self.o.ip],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, errors="backslashreplace")
             log("fsck-pair", d, r.stdout.strip().splitlines()[0] if r.stdout.strip() else r.stderr.strip())
 
     def run(self):
