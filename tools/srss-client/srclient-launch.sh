@@ -1,8 +1,8 @@
 #!/bin/sh
 # srclient-launch.sh — start the software Sun Ray client (srclient.c) on the host against the test
-# terminal server (terminal network on bridge term_test). Builds the client if the source is
+# terminal server (the emulator stand; terminal network 192.168.31.0/24 on bridge term_test). Builds the client if the source is
 # newer. Sound goes to paplay. Log: $XDG_RUNTIME_DIR/srclient.log.
-#   SR_SERVER — server (default 192.168.0.1), SR_SN — terminal "MAC" (default 080020fe00a0),
+#   SR_SERVER — server (default 192.168.31.1), SR_SN — terminal "MAC" (default 080020fe00a0),
 #   SR_CARD — smart card TYPE.ID (default none: cards are chosen in the window, menu Cards, the
 #   list is ~/.config/srclient/cards.tsv), not inserted: Ctrl+Alt+Shift+C in the window
 #   inserts/removes it (also the last card chosen in the menu); SR_CARD_IN=1 — inserted at start. The card is emulated (ATR + APDU: the server reads its ID as
@@ -15,7 +15,7 @@ SRC_DIR=$(cd "$(dirname "$0")" && pwd)
 BIN_DIR=$SRC_DIR/../../build/srss-client/bin
 BIN=$BIN_DIR/srclient
 USB=$BIN_DIR/srusb
-SERVER=${SR_SERVER:-192.168.0.1}
+SERVER=${SR_SERVER:-192.168.31.1}
 SN=${SR_SN:-080020fe00a0}
 LOG=${XDG_RUNTIME_DIR:-/tmp}/srclient.log
 export SR_DOC_DIR=$SRC_DIR/doc                 # the DTU codes page (menu "?", the status bar code)
@@ -34,11 +34,11 @@ fi
 if [ "$SR_USB" != 0 ] && { [ ! -x "$USB" ] || [ "$SRC_DIR/srusb.c" -nt "$USB" ] || [ "$SRC_DIR/vdisk.c" -nt "$USB" ]; }; then
     cc -O2 -o "$USB" "$SRC_DIR/srusb.c" 2>>"$LOG" || { echo "srusb build failed" >>"$LOG"; SR_USB=0; }
 fi
-# the terminal network must be reached directly (an address of 192.168.0.0/20 on term_test,
-# outside the SRSS DHCP range: sudo ip addr add 192.168.14.250/20 dev term_test)
+# the terminal network must be reached directly (an address of the server's terminal network
+# on this host)
 if ip route get "$SERVER" 2>/dev/null | grep -q ' via '; then
     msg "No direct route to $SERVER (terminal network).
-Run: sudo ip addr add 192.168.14.250/20 dev term_test"
+Add an address of the terminal network to this host."
     exit 1
 fi
 
