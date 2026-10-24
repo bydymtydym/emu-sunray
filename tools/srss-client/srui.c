@@ -178,15 +178,26 @@ static int card_cur(void)                   /* the inserted virtual card in the 
 }
 static struct sv *sv_cur(void)
 {
-    int i, k;
+    int i, k; struct sv *b = 0;
     /* the announcement from the address connected to first: servers of other (isolated) terminal
-       networks announce the same 192.168.0.1 among their interfaces (two test servers on one host) */
+       networks announce the same 192.168.0.1 among their interfaces (two test servers on one host) — of
+       those, the freshest (a server gone or renumbered stops announcing: sv_expire) */
     for (i = 0; i < nsv; i++) if (!strcmp(svs[i].addr, srvname)) return &svs[i];
     for (i = 0; i < nsv; i++) {
         for (k = 0; k < svs[i].nif; k++) if (strstr(svs[i].ifs[k], srvname) && strchr(svs[i].ifs[k], ' ') &&
-                                                !strncmp(strchr(svs[i].ifs[k], ' ') + 1, srvname, strlen(srvname))) return &svs[i];
+                                                !strncmp(strchr(svs[i].ifs[k], ' ') + 1, srvname, strlen(srvname)) &&
+                                                (!b || svs[i].seen > b->seen)) { b = &svs[i]; break; }
     }
-    return 0;
+    return b;
+}
+/* servers silent for 2 min (an announcement every 20 s) — off the list */
+#define SV_STALE 120
+static int sv_expire(double t)
+{
+    int i, j = 0, n = nsv;
+    for (i = 0; i < nsv; i++) if (mock || t - svs[i].seen <= SV_STALE) { if (i != j) svs[j] = svs[i]; j++; }
+    nsv = j;
+    return nsv != n;
 }
 
 /* the folder of the file F with its parents (~/.config may be missing in a new home) */
@@ -1995,6 +2006,7 @@ static void ui_tick(double t)
     if (t - last_sb > 1) {                   /* the server LED, the announcement age */
         int i;
         if (mock) for (i = 0; i < nsv; i++) if (t - svs[i].seen > 20) svs[i].seen += 20;
+        if (sv_expire(t)) { ui_title(); menus_refresh(); }
         {   /* the code a DTU would show: shown once it holds 3 s (a reconnect is not an error) */
             static int cand; static double cand_t;
             int c = mock ? 0 : tsock < 0 || tconnecting ? dtu_fail : dtu_denied ? 6 : !act ? 26 : 0;
