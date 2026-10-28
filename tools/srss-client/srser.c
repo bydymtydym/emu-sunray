@@ -3,8 +3,10 @@
  * /dev/ttyUSB0) or a pseudo-terminal (-s pty[:LINK]: its slave is linked as LINK, by default
  * $XDG_RUNTIME_DIR/srserial) is serial port "a" of the session ($UTDEVROOT/dev/term/a on the
  * server, utseriald). SR_SERIAL in the environment — the same as -s; "serial SPEC" on stdin (-c, the
- * window) — another one at any time (SPEC: a path, pty[:LINK] or off). Off: the port stays on the
- * server (a DTU always has it), with nothing attached.
+ * window) — another one at any time (SPEC: a path, pty[:LINK], tcp:HOST:PORT or off). Off: the port
+ * stays on the server (a DTU always has it), with nothing attached. tcp:HOST:PORT — a TCP stream as
+ * the line (e.g. the serial port of a virtual machine: libvirt <serial type='tcp'>, protocol raw);
+ * connected again 3 s after it drops.
  * Protocol (records of a DTU: docs/srss-client/notes.md, "Serial port"):
  *   TCP 7011: "device ... bus=ser addr=0" and "unit ... unitid=0" at connect; "allocate ... bus=ser" —
  *   the same with the owner; the 7777 connection closed — again without the owner (twice, as a DTU).
@@ -18,7 +20,7 @@
  *       a slow reader of this host holds the server back)
  *     1004 read up to [6] bytes: answered when data comes; an empty answer releases it (close)
  *     1001 0c08 (close): value fff0fffc back, then the pending read empty; 0b08 — no answer
- * A pseudo-terminal keeps the server's settings to itself (the program on the slave sets its own);
+ * A pseudo-terminal (and a TCP stream) keeps the server's settings to itself (the program on the slave sets its own);
  * its modem lines: DTR/RTS as the server set them, CTS, DSR and DCD always on; "drained" — when the
  * program has read all (or reads nothing for SER_STALL s); a flush drops only the input. Output the
  * pty does not take for SER_STALL s (nobody reads it) is dropped, as by a wire with nothing attached.
@@ -28,7 +30,9 @@
 static void csend(struct cl *c, unsigned char *m, int n);
 static char *ser_dev, ser_spec[300], ser_link[300], ser_path[300];
 static int ser_announced;
-static int ser_fd = -1, ser_pty, ser_slave = -1, ser_cl = -1, ser_rd;
+static int ser_fd = -1, ser_pty, ser_tcp, ser_slave = -1, ser_cl = -1, ser_rd;
+static time_t ser_tcp_t; static int ser_tcp_err;           /* tcp: the last try to connect, its error told */
+#define SER_VIRT (ser_pty || ser_tcp)                      /* not a tty of this host: no termios, lines made up */
 static unsigned ser_mbits;               /* a pseudo-terminal: DTR/RTS as set by the server */
 /* output: data not yet written to the port, the answers waiting for it (1003 back, 000f drain) */
 #define SER_Q 65536
@@ -47,11 +51,13 @@ static void ser_drop(void)
     ser_qn = 0;
 }
 
-/* a pseudo-terminal: has the program on the slave read all we gave it? */
+/* a pseudo-terminal: has the program on the slave read all we gave it? a TCP stream: has the other
+   end taken all (the send queue empty)? */
 static int ser_pty_drained(void)
 {
     int q = 0;
-    if (ser_slave < 0 || ioctl(ser_slave, TIOCINQ, &q) < 0 || q == 0) { ser_inq = -1; return 1; }
+    if (ser_tcp ? ser_fd < 0 || ioctl(ser_fd, TIOCOUTQ, &q) < 0 || q == 0
+                : ser_slave < 0 || ioctl(ser_slave, TIOCINQ, &q) < 0 || q == 0) { ser_inq = -1; return 1; }
     if (q != ser_inq) { ser_inq = q; ser_inq_t = time(0); return 0; }
     if (time(0) - ser_inq_t < SER_STALL) return 0;
     logm("serial: the program on %s reads nothing (%d bytes unread): drained anyway", ser_path, q);
@@ -75,7 +81,48 @@ static void ser_raw(int fd)
     tcsetattr(fd, TCSANOW, &t);
 }
 
-/* the port of this host behind the terminal's port: SPEC — a path, pty[:LINK] or off */
+/* tcp:HOST:PORT — connect (at most 1 s) */
+static void ser_tcp_connect(void)
+{
+    char h[300], *c; struct addrinfo hi, *ai = 0; int fd = -1, one = 1, e = 0;
+    ser_tcp_t = time(0);
+    snprintf(h, sizeof h, "%s", ser_spec + 4);
+    if (!(c = strrchr(h, ':'))) { e = EINVAL; goto fail; }
+    *c++ = 0;
+    memset(&hi, 0, sizeof hi); hi.ai_family = AF_UNSPEC; hi.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(h, c, &hi, &ai) || !ai) { e = EHOSTUNREACH; goto fail; }
+    if ((fd = socket(ai->ai_family, SOCK_STREAM, 0)) < 0) { e = errno; goto fail; }
+    fcntl(fd, F_SETFL, O_NONBLOCK);
+    if (connect(fd, ai->ai_addr, ai->ai_addrlen) < 0) {
+        struct pollfd p; socklen_t l = sizeof e;
+        if (errno != EINPROGRESS) { e = errno; goto fail; }
+        p.fd = fd; p.events = POLLOUT;
+        if (poll(&p, 1, 1000) <= 0) { e = ETIMEDOUT; goto fail; }
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &l);
+        if (e) goto fail;
+    }
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    freeaddrinfo(ai);
+    ser_fd = fd; ser_tcp_err = 0;
+    snprintf(ser_path, sizeof ser_path, "%s", ser_spec + 4);
+    logm("serial: tcp %s connected", ser_path); event("ser tcp %s", ser_path);
+    return;
+fail:
+    if (fd >= 0) close(fd);
+    if (ai) freeaddrinfo(ai);
+    if (!ser_tcp_err) {                                      /* told once, then tried every 3 s */
+        logm("serial: tcp %s: %s", ser_spec + 4, strerror(e));
+        event("note sernodev\t%s\t%s", ser_spec, strerror(e));
+    }
+    ser_tcp_err = 1;
+}
+/* tcp: connected again after a drop */
+static void ser_tick(void)
+{
+    if (ser_tcp && ser_fd < 0 && time(0) - ser_tcp_t >= 3) ser_tcp_connect();
+}
+
+/* the port of this host behind the terminal's port: SPEC — a path, pty[:LINK], tcp:HOST:PORT or off */
 static void ser_switch(const char *spec)
 {
     if (ser_pty) {                                          /* the old one away */
@@ -84,11 +131,14 @@ static void ser_switch(const char *spec)
         if (ser_link[0]) unlink(ser_link);
         ser_slave = ser_fd = -1; ser_pty = 0; ser_link[0] = 0;
     } else if (ser_fd >= 0) { close(ser_fd); ser_fd = -1; }
+    ser_tcp = 0;
     ser_drop(); ser_path[0] = 0;
     snprintf(ser_spec, sizeof ser_spec, "%s", spec && strcmp(spec, "off") ? spec : "");
     ser_dev = ser_spec[0] ? ser_spec : 0;
     if (!ser_dev) { logm("serial: off"); event("ser off"); return; }
-    if (strncmp(ser_dev, "pty", 3) || (ser_dev[3] && ser_dev[3] != ':')) {         /* a tty of this host */
+    if (!strncmp(ser_dev, "tcp:", 4)) {                     /* a TCP stream */
+        ser_tcp = 1; ser_tcp_err = 0; ser_tcp_connect();
+    } else if (strncmp(ser_dev, "pty", 3) || (ser_dev[3] && ser_dev[3] != ':')) {  /* a tty of this host */
         snprintf(ser_path, sizeof ser_path, "%s", ser_dev);
         logm("serial: %s", ser_path); event("ser dev %s", ser_path);
         if (ser_cl >= 0) {                                   /* the server has the port open: at once */
@@ -144,7 +194,7 @@ static void ser_allocate(const char *l)
     if (!ser_announced) return;
     kv(l, "owner", owner, sizeof owner); kv(l, "uid", uid, sizeof uid);
     ser_line(owner, uid);
-    if (!ser_pty && ser_fd < 0 && ser_path[0]) {          /* off: nothing attached */
+    if (!SER_VIRT && ser_fd < 0 && ser_path[0]) {          /* off: nothing attached */
         if ((ser_fd = open(ser_path, O_RDWR | O_NOCTTY | O_NONBLOCK)) < 0) {
             logm("serial: %s: %s", ser_path, strerror(errno));
             event("note sernodev\t%s\t%s", ser_path, strerror(errno));
@@ -157,7 +207,7 @@ static void ser_closed(void)
     logm("serial: closed by the server");
     ser_cl = -1; ser_rd = 0; ser_na = 0;
     if (ser_qn) { logm("serial: %d bytes not written to the port dropped", ser_qn); ser_qn = 0; }
-    if (!ser_pty && ser_fd >= 0) { close(ser_fd); ser_fd = -1; }
+    if (!SER_VIRT && ser_fd >= 0) { close(ser_fd); ser_fd = -1; }
     ser_line(0, 0); ser_line(0, 0);
 }
 
@@ -175,7 +225,7 @@ static void ser_flush_out(void)
         ser_wr_t = time(0);
         if (ser_stalled) { logm("serial: %s is read again (%lu bytes dropped)", ser_path, (unsigned long)ser_stalled - 1); ser_stalled = 0; }
     }
-    if (ser_qn && ser_pty && (ser_stalled || time(0) - ser_wr_t >= SER_STALL)) {   /* nobody reads the pty */
+    if (ser_qn && SER_VIRT && (ser_stalled || time(0) - ser_wr_t >= SER_STALL)) {   /* nobody reads the pty */
         if (!ser_stalled) { logm("serial: the program on %s reads nothing: output dropped", ser_path); ser_stalled = 1; }
         ser_stalled += ser_qn;
         ser_drop();
@@ -183,7 +233,7 @@ static void ser_flush_out(void)
     if (ser_fd < 0) ser_drop();                             /* off or no device: nothing attached */
     for (k = 0; k < ser_na && ser_a[k].end <= 0; k++) {
         if (ser_a[k].n == 16 && g16(ser_a[k].m + 10) == 0x0f && ser_fd >= 0) {        /* drain */
-            if (ser_pty) { if (!ser_pty_drained()) break; }
+            if (SER_VIRT) { if (!ser_pty_drained()) break; }
             else tcdrain(ser_fd);
         }
         if (verbose) logm("7777> serial op %04x cmd %04x (written, %d queued)", g16(ser_a[k].m + 4), g16(ser_a[k].m + 10), ser_qn);
@@ -211,17 +261,18 @@ static void ser_set(unsigned cmd, unsigned long v)
     if (ser_fd < 0) return;
     if (cmd == 0x0c || cmd == 0x0d) {                       /* modem lines on / off */
         b = v & (TIOCM_DTR | TIOCM_RTS);
-        if (ser_pty) { if (cmd == 0x0c) ser_mbits |= b; else ser_mbits &= ~b; }
+        if (SER_VIRT) { if (cmd == 0x0c) ser_mbits |= b; else ser_mbits &= ~b; }
         else ioctl(ser_fd, cmd == 0x0c ? TIOCMBIS : TIOCMBIC, &b);
         return;
     }
     if (cmd == 0x0a) {                                      /* flush: 1 input, 2 output, 3 both */
-        if (ser_pty) { if (v & 1) tcflush(ser_fd, TCIFLUSH); return; }   /* what the program has stays */
+        if (ser_pty && v & 1) tcflush(ser_fd, TCIFLUSH);    /* what the program has stays */
+        if (SER_VIRT) return;
         tcflush(ser_fd, v == 1 ? TCIFLUSH : v == 2 ? TCOFLUSH : TCIOFLUSH);
         if (v & 2) ser_drop();
         return;
     }
-    if (ser_pty || tcgetattr(ser_fd, &t) < 0) return;
+    if (SER_VIRT || tcgetattr(ser_fd, &t) < 0) return;
     switch (cmd) {
     case 0x01: cfsetispeed(&t, ser_speed(v)); cfsetospeed(&t, ser_speed(v)); break;
     case 0x02: t.c_cflag = (t.c_cflag & ~CSIZE) | (v == 5 ? CS5 : v == 6 ? CS6 : v == 7 ? CS7 : CS8); break;
@@ -258,7 +309,7 @@ static void ser_message(struct cl *c, unsigned char *m, int n)
         p32(o + 12, 0);
         if (cmd == 0x0e) {                                   /* modem lines */
             int b = 0;
-            if (ser_pty) b = ser_mbits | TIOCM_CTS | TIOCM_CAR | TIOCM_DSR;
+            if (SER_VIRT) b = ser_mbits | (ser_fd >= 0 ? TIOCM_CTS | TIOCM_CAR | TIOCM_DSR : 0);
             else if (ser_fd >= 0) ioctl(ser_fd, TIOCMGET, &b);
             p16(o + 2, 20); p16(o + 6, 4); p32(o + 16, b & 0x1ff);
             csend(c, o, 20);
@@ -286,5 +337,9 @@ static void ser_input(void)
     unsigned char d[1024]; int k;
     if (ser_fd < 0 || ser_cl < 0 || !ser_rd) return;
     if ((k = read(ser_fd, d, ser_rd)) > 0) ser_read_answer(k, d);
+    else if (ser_tcp && (k == 0 || (errno != EAGAIN && errno != EINTR))) {   /* the other end has gone */
+        logm("serial: tcp %s: closed by the other end, connecting again", ser_path);
+        close(ser_fd); ser_fd = -1; ser_tcp_t = time(0); ser_tcp_err = 0;
+    }
     else if (k < 0 && errno != EAGAIN && errno != EINTR) logm("serial: read: %s", strerror(errno));
 }

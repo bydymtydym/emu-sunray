@@ -971,6 +971,7 @@ int main(int argc, char **argv)
         if (poll(pf, np, 300) < 0 && errno != EINTR) { perror("poll"); break; }
         if (pf[3 + NCL].revents & POLLIN) ser_input();
         if (pf[3 + NCL].revents & POLLOUT || ser_na) ser_flush_out();      /* also a pty draining */
+        ser_tick();
         if (pf[2 + NCL].revents & (POLLIN | POLLHUP)) {        /* -c: commands of the window */
             int n = read(0, cb + cn, sizeof cb - 1 - cn); char *nl;
             if (n <= 0) break;                                 /* the window is gone */

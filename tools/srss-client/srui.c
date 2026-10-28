@@ -60,11 +60,12 @@ static int usb_clean;                    /* srusb said "exit": gives everything 
 static void usb_snap(void);
 
 /* ---------- RS-232: the serial port of the terminal (srusb srser.c) ---------- */
-struct sp { char spec[300], name[160]; };  /* spec: a path, pty[:LINK]; name: what the port is */
+struct sp { char spec[300], name[160]; };  /* spec: a path, pty[:LINK], tcp:HOST:PORT; name: what the port is */
 static struct sp sps[32], shs[16]; static int nsp, nsh;   /* found on this host; added by hand (serial.tsv) */
 static char ser_cur[300];                /* the chosen one, "" — off (srclient.conf serial=SPEC|off) */
 static int ser_conf;                     /* chosen in the window (else SR_SERIAL of srusb, if any) */
 static char ser_ptyp[300], ser_ptyl[300];  /* srusb's pseudo-terminal now: the slave, the link */
+static int ser_tcp_up;                   /* srusb's TCP line is connected */
 
 /* ---------- servers (SRSS announcements) ---------- */
 struct sv { char addr[32], host[64], ifs[3][80]; int nif, sessions, idles, cpus, clock; double load, seen;
@@ -637,7 +638,7 @@ static void usb_line(char *l)
                   "%s: занят другой программой на этом компьютере (%s) — не передан"), u ? u->name : sys, l + off);
     } else if (!strncmp(l, "ser ", 4)) {          /* the serial port: dev PATH | pty PATH LINK | off */
         char k[8], a1[300], a2[300]; int m = sscanf(l + 4, "%7s %299s %299s", k, a1, a2);
-        ser_ptyp[0] = ser_ptyl[0] = 0;
+        ser_ptyp[0] = ser_ptyl[0] = 0; ser_tcp_up = 0;
         if (m == 3 && !strcmp(k, "pty")) {
             snprintf(ser_ptyp, sizeof ser_ptyp, "%s", a1); snprintf(ser_ptyl, sizeof ser_ptyl, "%s", a2);
             if (!ser_conf) snprintf(ser_cur, sizeof ser_cur, "pty:%.290s", a2);
@@ -645,6 +646,10 @@ static void usb_line(char *l)
         } else if (m >= 2 && !strcmp(k, "dev")) {
             if (!ser_conf) snprintf(ser_cur, sizeof ser_cur, "%s", a1);
             ui_msg(TR("RS-232: %s", "RS-232: %s"), a1);
+        } else if (m >= 2 && !strcmp(k, "tcp")) {
+            ser_tcp_up = 1;
+            if (!ser_conf) snprintf(ser_cur, sizeof ser_cur, "tcp:%.290s", a1);
+            ui_msg(TR("RS-232: TCP %s connected", "RS-232: TCP %s подключено"), a1);
         } else if (!strcmp(k, "off")) ui_msg("%s", TR("RS-232: off", "RS-232 выключен"));
     } else if (!strncmp(l, "note ", 5)) usb_note(l + 5);
     else if (!strncmp(l, "msg ", 4)) ui_msg("%s", l + 4);
@@ -918,7 +923,7 @@ static void ser_hand_load(void)
     if (!(f = fopen(p, "r"))) return;
     while (fgets(l, sizeof l, f) && nsh < 16) {
         l[strcspn(l, "\r\n")] = 0;
-        if (l[0] != '/' && strncmp(l, "pty", 3)) continue;
+        if (l[0] != '/' && strncmp(l, "pty", 3) && strncmp(l, "tcp:", 4)) continue;
         snprintf(shs[nsh].spec, sizeof shs[nsh].spec, "%.299s", l); shs[nsh].name[0] = 0; nsh++;
     }
     fclose(f);
@@ -940,8 +945,9 @@ static void ser_hand_add(const char *t)
     char p[300]; const char *h = getenv("HOME"); int i;
     if (t[0] == '~' && (t[1] == '/' || !t[1]) && h) snprintf(p, sizeof p, "%s%s", h, t + 1);
     else snprintf(p, sizeof p, "%s", t);
-    if (p[0] != '/' && !ser_is_pty(p)) {
-        ui_warn(TR("RS-232: %s — a path (/dev/pts/3) or pty is needed", "RS-232: %s — нужен путь (/dev/pts/3) или pty"), p);
+    if (p[0] != '/' && !ser_is_pty(p) && (strncmp(p, "tcp:", 4) || !strchr(p + 4, ':'))) {
+        ui_warn(TR("RS-232: %s — a path (/dev/pts/3), pty or tcp:HOST:PORT is needed",
+                   "RS-232: %s — нужен путь (/dev/pts/3), pty или tcp:ХОСТ:ПОРТ"), p);
         return;
     }
     for (i = 0; i < nsh && strcmp(shs[i].spec, p); i++) ;
@@ -951,7 +957,9 @@ static void ser_hand_add(const char *t)
 static const char *ser_label(const char *spec)
 {
     static char b[400];
-    if (ser_is_pty(spec)) {
+    if (!strncmp(spec, "tcp:", 4)) {
+        snprintf(b, sizeof b, TR("TCP %s%s", "TCP %s%s"), spec + 4, !strcmp(spec, ser_cur) && !ser_tcp_up ? TR(" (not connected)", " (не подключено)") : "");
+    } else if (ser_is_pty(spec)) {
         const char *lk = spec[3] ? spec + 4 : TR("$XDG_RUNTIME_DIR/srserial", "$XDG_RUNTIME_DIR/srserial");
         if (!strcmp(spec, ser_cur) && ser_ptyp[0]) snprintf(b, sizeof b, TR("Pseudo-terminal %s (%s)", "Псевдотерминал %s (%s)"), ser_ptyp, folder_short(ser_ptyl));
         else snprintf(b, sizeof b, TR("New pseudo-terminal (%s)", "Новый псевдотерминал (%s)"), folder_short(lk));
@@ -1874,8 +1882,8 @@ static void do_action(int a, int arg)
                                  "Порт для RS-232 терминала (на сервере — $UTDEVROOT/dev/term/a)."),
                  TR("A path (/dev/pts/3 — e.g. the serial port of a virtual machine), or pty —",
                     "Путь (/dev/pts/3 — например, последовательный порт виртуальной машины) или pty —"),
-                 TR("a new pseudo-terminal for programs of this computer (pty:LINK — with a link):",
-                    "новый псевдотерминал для программ этого компьютера (pty:ССЫЛКА — со ссылкой):"));
+                 TR("a new pseudo-terminal for programs of this computer (pty:LINK — with a link), or tcp:HOST:PORT:",
+                    "новый псевдотерминал для программ этого компьютера (pty:ССЫЛКА — со ссылкой), или tcp:ХОСТ:ПОРТ:"));
         snprintf(dlg.text, sizeof dlg.text, "pty");
         break;
     case A_SER_DEL:

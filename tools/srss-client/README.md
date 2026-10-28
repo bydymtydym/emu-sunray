@@ -23,7 +23,8 @@
     переподключается. Без сервера: `srusb -T КАТАЛОГ ОБРАЗ`, `srusb -S КАТАЛОГ ОБРАЗ`. Подробно —
     `docs/srss-client/notes.md`, «Каталог хоста как флешка».
 - `srser.c` (включается в srusb) — последовательный порт терминала: `-s /dev/ttyUSB0` (порт хоста) или
-  `-s pty` (псевдотерминал, ссылка `$XDG_RUNTIME_DIR/srserial`); на сервере — `$UTDEVROOT/dev/term/a`.
+  `-s pty` (псевдотерминал, ссылка `$XDG_RUNTIME_DIR/srserial`) или `-s tcp:ХОСТ:ПОРТ` (TCP-поток — например,
+  последовательный порт виртуальной машины); на сервере — `$UTDEVROOT/dev/term/a`.
   В окне — меню «RS-232» (найденные порты, добавленные вручную, выключен), без окна — `SR_SERIAL=…`.
   Подробно — `docs/srss-client/notes.md`, «Последовательный порт», и `docs/srss-client/ui.md`, «RS-232».
 - `sr_client.py`, `srproto.py` — прототип на Python (кадр в PPM, ввод по сценарию `SR_SCRIPT`).
