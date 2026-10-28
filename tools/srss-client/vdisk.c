@@ -15,7 +15,8 @@
  * VD_SETTLE s without writes of the server); made anew in place, the server's FAT and ours differ
  * and its writes fail (I/O error) or would spoil files (experiments: docs/srss-client/notes.md).
  * USB: Bulk-Only Transport, SCSI (INQUIRY, READ CAPACITY, READ/WRITE(6/10) ...).
- * The serial number is made from the folder path: rules of the server (usb-storage.tsv) can name it.
+ * The serial number is made from HOSTNAME:/real/path of the folder: rules of the server (usb-storage.tsv)
+ * can name it; the same path on another host is another drive.
  * Not in the volume: symbolic links to directories, special files, files of 4 GiB and more, names
  * FAT cannot hold (\ / : * ? " < > |, a trailing dot or space), what this host cannot read, a name
  * equal to an earlier one of its directory but for the case.
@@ -873,7 +874,11 @@ static struct vdisk *vd_new(const char *path)
         event("note locked\t%s", rp);
         vd_free(v); return 0;
     }
-    hs = fnv(rp, strlen(rp), 14695981039346656037ULL);
+    {   char key[PATH_MAX + 300];                         /* host:/path — the same folder of another host differs */
+        gethostname(key, 256); key[255] = 0;
+        snprintf(key + strlen(key), sizeof key - strlen(key), ":%s", rp);
+        hs = fnv(key, strlen(key), 14695981039346656037ULL);
+    }
     v->volid = hs >> 32;
     snprintf(v->serial, sizeof v->serial, "SRDIR%015llX", hs & 0xfffffffffffffffULL);
     /* the label: the folder name, A-Z 0-9 _ - (the server mounts it at /rmdisk/USER/LABEL) */

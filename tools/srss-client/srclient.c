@@ -5,6 +5,8 @@
  *   Solaris 10: cc -O -o srclient srclient.c -I/usr/openwin/include -L/usr/openwin/lib \
  *               -R/usr/openwin/lib -lX11 -lsocket -lnsl
  * Usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] [-L] SERVER
+ *   -n: the terminal's SN ("MAC", 12 hex); by default it is made from this host and the terminal
+ *   network the server is reached by (sn_pick), shown in the status bar.
  *   -c: emulated smart card, inserted at start; -C: the same card, not inserted. Insert/remove while
  *   running: Ctrl+Alt+Shift+C (toggle), SIGUSR1 (insert), SIGUSR2 (remove). -e: emulate the card
  *   itself (ATR + APDU, the server reads the ID as from a real card; MicroPayflex only), else the
@@ -38,8 +40,10 @@
 #include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/file.h>
-#ifdef __sun
 #include <sys/ioctl.h>
+#include <net/if.h>
+#ifdef __sun
+#include <sys/sockio.h>
 #include <sys/audioio.h>
 #endif
 #include <X11/Xlib.h>
@@ -52,7 +56,8 @@
 #define HW "SunRayP9"
 
 static int W = 1024, H = 768;
-static char SN[32] = "080020fe0002";
+static char SN[32];                   /* the terminal's "MAC": -n, else sn_pick */
+static int sn_auto = 1;               /* no -n */
 static char CARD[128];                /* emulated smart card (-c/-C TYPE.ID): type, id */
 static char CARDID[128];
 static int card_in;                   /* card inserted (token CARD.CARDID, else pseudo.SN) */
@@ -868,20 +873,56 @@ static void connect_done(void)
 }
 /* one SN, one client on this host: two with the same SN take the terminal from each other on the
    server without end (each connection drops the other's) and their srusb fight for the port */
-static int sn_busy;
+static int sn_busy, sn_fd = -1;
 static int sn_lock(void)
 {
     char p[256]; const char *d = getenv("XDG_RUNTIME_DIR"); int fd;
+    if (sn_fd >= 0) { close(sn_fd); sn_fd = -1; }                     /* the SN before (another network) */
     if (d && *d) snprintf(p, sizeof p, "%s/srclient-%s.lock", d, SN);
     else snprintf(p, sizeof p, "/tmp/srclient-%s-%d.lock", SN, (int)getuid());
     if ((fd = open(p, O_RDWR | O_CREAT, 0600)) < 0) return 0;          /* cannot tell: go on */
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     if (lockf(fd, F_TLOCK, 0) < 0) { close(fd); return -1; }   /* POSIX: Solaris 10 has no flock */
-    return 0;                                                          /* held while running */
+    sn_fd = fd; return 0;                                              /* held while running */
+}
+/* the SN without -n: 08:00:20 (Sun) + 3 bytes of FNV-1a of "HOSTNAME NETWORK/PREFIX" — the network
+   of this host's address towards the server (the mask of its interface). A terminal network sees
+   one SN of this host (all its servers), another network — another one; the same after a restart.
+   Made at each connection to the server; another one (the server elsewhere): sn_changed — srusb
+   starts again with it (srui.c) */
+static int sn_changed;
+static void sn_pick(void)
+{
+    struct sockaddr_in l; socklen_t ll = sizeof l; struct ifconf ic; struct ifreq ifr[64];
+    char key[400], sn[16]; const char *p; unsigned long m = 0xffffffffUL, net; unsigned h = 2166136261U;
+    int s, i, pre;
+    if (!sn_auto || mock || (s = socket(AF_INET, SOCK_DGRAM, 0)) < 0) return;
+    memset(&l, 0, sizeof l);
+    if (connect(s, (struct sockaddr *)&srv, sizeof srv) < 0 || getsockname(s, (struct sockaddr *)&l, &ll) < 0) {
+        close(s); return;                     /* no route yet: the next connection */
+    }
+    ic.ifc_len = sizeof ifr; ic.ifc_req = ifr;
+    if (ioctl(s, SIOCGIFCONF, &ic) == 0)
+        for (i = 0; i < ic.ifc_len / (int)sizeof ifr[0]; i++)
+            if (((struct sockaddr_in *)&ifr[i].ifr_addr)->sin_addr.s_addr == l.sin_addr.s_addr &&
+                ioctl(s, SIOCGIFNETMASK, &ifr[i]) == 0) {
+                m = ntohl(((struct sockaddr_in *)&ifr[i].ifr_addr)->sin_addr.s_addr); break;
+            }
+    close(s);
+    for (pre = 0; pre < 32 && m & 0x80000000UL >> pre; pre++) ;
+    net = ntohl(l.sin_addr.s_addr) & m;
+    gethostname(key, 256); key[255] = 0;
+    snprintf(key + strlen(key), sizeof key - strlen(key), " %lu.%lu.%lu.%lu/%d",
+             net >> 24 & 255, net >> 16 & 255, net >> 8 & 255, net & 255, pre);
+    for (p = key; *p; p++) { h ^= (unsigned char)*p; h *= 16777619U; }
+    snprintf(sn, sizeof sn, "080020%06x", h & 0xffffff);
+    if (!strcmp(sn, SN)) return;
+    fprintf(stderr, "terminal %s (%s)\n", sn, key);
+    strcpy(SN, sn); sn_changed = 1;
+    sn_busy = sn_lock() < 0;
 }
 static void connect_7009(void)
 {
-    if (sn_busy) return;
     if (tsock >= 0) close(tsock);
     tsock = -1; tn = 0; tokseq = 1; reconnect_t = 0; tconnecting = 0;
     if (srvarg[0]) {                          /* a name: the resolver may answer now */
@@ -891,6 +932,9 @@ static void connect_7009(void)
         snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
         title();
     }
+    sn_pick();
+    if (sn_busy) return;
+    if (!SN[0]) { connect_fail("no route", 27); return; }
     if ((tsock = socket(AF_INET, SOCK_STREAM, 0)) < 0) die("socket");
     fcntl(tsock, F_SETFL, fcntl(tsock, F_GETFL) | O_NONBLOCK);
     if (connect(tsock, (struct sockaddr *)&srv, sizeof srv) < 0) {
@@ -1128,7 +1172,7 @@ int main(int argc, char **argv)
         else if (c == 'D') dpath = optarg;
         else if (c == 'M') mock = 1;
         else if (c == 'K') kiosk = 1;
-        else if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
+        else if (c == 'n') { strncpy(SN, optarg, sizeof SN - 1); sn_auto = 0; }
         else if ((c == 'c' || c == 'C') && strchr(optarg, '.')) {
             strncpy(CARD, optarg, sizeof CARD - 1); *strchr(CARD, '.') = 0;
             strncpy(CARDID, strchr(optarg, '.') + 1, sizeof CARDID - 1);
@@ -1148,6 +1192,7 @@ int main(int argc, char **argv)
         else optind = argc;
     }
     if (mock && optind >= argc) argv[--optind] = "192.168.0.1";
+    if (mock && !SN[0]) strcpy(SN, "080020fe0002");
     if (optind >= argc) {
         fprintf(stderr, "usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] [-L] [-K] [-D SOCKET] [-M] SERVER\n");
         return 2;
@@ -1187,7 +1232,7 @@ int main(int argc, char **argv)
     for (c = 8 << 20; c >= 256 << 10; c /= 2)
         if (setsockopt(usock, SOL_SOCKET, SO_RCVBUF, (char *)&c, sizeof c) == 0) break;
     al = sizeof a; getsockname(usock, (struct sockaddr *)&a, &al); pn = ntohs(a.sin_port);
-    if (!mock && sn_lock() < 0) {
+    if (!mock && !sn_auto && sn_lock() < 0) {
         fprintf(stderr, "terminal %s: another srclient on this host has it: not connecting\n", SN);
 #ifdef NO_UI
         return 1;

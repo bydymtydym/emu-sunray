@@ -264,10 +264,13 @@ static void cards_load(void)
    the list (srusb vdisk.c makes it a flash drive); a folder gone (deleted, moved) is shown grey ---------- */
 struct fo { char path[600], serial[24]; };
 static struct fo fos[32]; static int nfo;
-/* the serial number srusb gives the folder (vdisk.c vd_new): FNV-1a 64 of the real path */
+/* the serial number srusb gives the folder (vdisk.c vd_new): FNV-1a 64 of HOSTNAME:/real/path */
 static void folder_serial(const char *p, char *o, int sz)
 {
-    unsigned long long h = 14695981039346656037ULL; const unsigned char *q;
+    unsigned long long h = 14695981039346656037ULL; const unsigned char *q; char hn[256];
+    gethostname(hn, sizeof hn); hn[sizeof hn - 1] = 0;
+    for (q = (const unsigned char *)hn; *q; q++) { h ^= *q; h *= 1099511628211ULL; }
+    h ^= ':'; h *= 1099511628211ULL;
     for (q = (const unsigned char *)p; *q; q++) { h ^= *q; h *= 1099511628211ULL; }
     snprintf(o, sz, "SRDIR%015llX", h & 0xfffffffffffffffULL);
 }
@@ -766,7 +769,8 @@ static void server_switch(const char *addr)
     if (!mock) {
         memset(conns, 0, sizeof conns); cc = act = 0;
         connect_7009();
-        usb_stop(); usb_start(argv0);         /* USB to the new server */
+        usb_stop(); usb_start(argv0);         /* USB to the new server (and its SN: sn_pick) */
+        sn_changed = 0;
     }
     ui_title(); ui_msg(TR("Connected to %s", "Подключение к %s"), srvname);
 }
@@ -1205,7 +1209,7 @@ static void wm_icon(void)
 static void ui_title(void)
 {
     char t[300]; struct sv *s = sv_cur();
-    snprintf(t, sizeof t, TR("Sun Ray DTU emulator %s — %s", "Эмулятор Sun Ray DTU %s — %s"), mac(), s ? s->host : srvname);
+    snprintf(t, sizeof t, TR("Sun Ray DTU emulator — %s", "Эмулятор Sun Ray DTU — %s"), s ? s->host : srvname);
     {   XTextProperty tp; char *l = t;
         if (Xutf8TextListToTextProperty(dpy, &l, 1, XUTF8StringStyle, &tp) == Success) { XSetWMName(dpy, top, &tp); XFree(tp.value); }
         XChangeProperty(dpy, top, XInternAtom(dpy, "_NET_WM_NAME", False), XInternAtom(dpy, "UTF8_STRING", False), 8,
@@ -1276,8 +1280,8 @@ static void ui_status_redraw(void)
     y = th - SH; ty = y + (SH - fh) / 2; nhit = 0;
     XSetForeground(dpy, ugc, px_bar); XFillRectangle(dpy, top, ugc, 0, y, tw, SH);
     XSetForeground(dpy, ugc, px_line); XDrawLine(dpy, top, ugc, 0, y, tw, y);
-    /* left: the server, the resolution */
-    snprintf(l, sizeof l, "%s%s%s%s", s ? s->host : "", s ? " (" : "", srvname, s ? ")" : "");
+    /* left: the server and the terminal's MAC towards it (sn_pick: one per network), the resolution */
+    snprintf(l, sizeof l, "%s%s%s%s%s%s", s ? s->host : "", s ? " (" : "", srvname, s ? ")" : "", SN[0] ? " · " : "", SN[0] ? mac() : "");
     w = 6 + 12 + 6 + textw(l) + 6;
     sb_item_bg(2, 2 + w, H_SRV);
     icon_server(top, 8, y + (SH - 15) / 2, act ? px_green : mock ? px_green : px_red);
@@ -1767,6 +1771,31 @@ static void dlg_close(int ok)
     else if (kind == D_SERIAL && t[0]) ser_hand_add(t);
     ui_status_redraw();
 }
+static int dlg_max(void) { return dlg.kind == D_DIR || dlg.kind == D_SERIAL ? 190 : 60; }
+/* paste into the text: CLIPBOARD (Ctrl+V, Shift+Insert; empty — PRIMARY) or PRIMARY (the middle
+   button); the answer — SelectionNotify to the dialog (dlg_paste) */
+static void dlg_paste_req(Atom sel)
+{
+    if (dlg.kind == D_INFO || dlg.kind == D_DELCARD) return;
+    XConvertSelection(dpy, sel, XInternAtom(dpy, "UTF8_STRING", False), XInternAtom(dpy, "SRCLIENT_DLG", False),
+                      dlg.w, CurrentTime);
+}
+static void dlg_paste(XSelectionEvent *s)
+{
+    Atom ty; int fmt; unsigned long nit = 0, rest, i; unsigned char *d = 0; int l = strlen(dlg.text), k;
+    if (s->property != None && XGetWindowProperty(dpy, dlg.w, s->property, 0, 16384, True, AnyPropertyType,
+                                                  &ty, &fmt, &nit, &rest, &d) == Success && d && fmt == 8 && nit) {
+        for (i = 0; i < nit && d[i] != '\n' && d[i] != '\r'; i += k) {     /* the first line; whole UTF-8 chars */
+            k = d[i] < 0x80 ? 1 : d[i] >= 0xf0 ? 4 : d[i] >= 0xe0 ? 3 : d[i] >= 0xc0 ? 2 : 1;
+            if (i + k > nit || l + k >= dlg_max()) break;
+            if (d[i] < ' ' || d[i] == 127) continue;
+            memcpy(dlg.text + l, d + i, k); l += k;
+        }
+        dlg.text[l] = 0;
+    } else if (s->selection != XA_PRIMARY) dlg_paste_req(XA_PRIMARY);
+    if (d) XFree(d);
+    dlg_draw();
+}
 static void dlg_key(XKeyEvent *e)
 {
     char b[64]; KeySym k = 0; Status st; int n;
@@ -1775,12 +1804,16 @@ static void dlg_key(XKeyEvent *e)
     if (k == XK_Escape) { dlg_close(0); return; }
     if (k == XK_Return || k == XK_KP_Enter) { dlg_close(1); return; }
     if (dlg.kind == D_INFO || dlg.kind == D_DELCARD) return;
+    if ((e->state & ControlMask && e->keycode == XKeysymToKeycode(dpy, XK_v)) ||   /* any layout */
+        (e->state & ShiftMask && (k == XK_Insert || k == XK_KP_Insert))) {
+        dlg_paste_req(XInternAtom(dpy, "CLIPBOARD", False)); return;
+    }
     if (k == XK_BackSpace) {
         int l = strlen(dlg.text);
         while (l > 0 && (dlg.text[l - 1] & 0xc0) == 0x80) l--;          /* UTF-8 continuation */
         if (l > 0) l--;
         dlg.text[l] = 0;
-    } else if (n > 0 && (unsigned char)b[0] >= ' ' && b[0] != 127 && strlen(dlg.text) + n < (dlg.kind == D_DIR || dlg.kind == D_SERIAL ? 190 : 60)) {
+    } else if (n > 0 && (unsigned char)b[0] >= ' ' && b[0] != 127 && (int)strlen(dlg.text) + n < dlg_max()) {
         b[n] = 0;
         if (!strchr(b, '\t')) strcat(dlg.text, b);
     }
@@ -1800,8 +1833,8 @@ static void do_action(int a, int arg)
                                "Эмулятор Sun Ray DTU (srclient, srusb)"),
                  TR("A software terminal for Sun Ray Server Software 4.0: screen, keyboard, sound, cards, USB drives, folders",
                     "Программный терминал для Sun Ray Server Software 4.0: экран, клавиатура, звук, карты, накопители, каталоги"),
-                 TR("Built " __DATE__ " " __TIME__ "; the terminal's SN is in the window title",
-                    "Собран " __DATE__ " " __TIME__ "; серийный номер терминала — в заголовке окна"));
+                 TR("Built " __DATE__ " " __TIME__ "; the terminal's MAC (one per network) is in the status bar",
+                    "Собран " __DATE__ " " __TIME__ "; MAC терминала (свой для каждой сети) — в строке состояния"));
         break;
     case A_RECONNECT:
         if (!mock) { memset(conns, 0, sizeof conns); cc = act = 0; connect_7009(); }
@@ -2115,6 +2148,8 @@ static int ui_event(XEvent *e)
         if (e->xany.window == dlg.w) {
             if (e->type == Expose && !e->xexpose.count) dlg_draw();
             else if (e->type == KeyPress) dlg_key(&e->xkey);
+            else if (e->type == SelectionNotify) dlg_paste(&e->xselection);
+            else if (e->type == ButtonPress && e->xbutton.button == Button2) dlg_paste_req(XA_PRIMARY);
             else if (e->type == ButtonPress) {
                 int yb = dlg.ht - 14 - (fh + 10);
                 if (e->xbutton.y >= yb && e->xbutton.y < yb + fh + 10) {
@@ -2183,8 +2218,11 @@ static void ui_tick(double t)
 {
     static double last_sb;
     leave_tick(t);
-    if (!usb_tried && !kiosk && !mock && srvname[0]) {
-        usb_tried = 1;
+    if (sn_changed && usb_tried && !sn_busy) {        /* another network: srusb with the new SN */
+        sn_changed = 0; usb_stop(); usb_start(argv0); ui_title(); menus_refresh(); ui_status_redraw();
+    }
+    if (!usb_tried && !kiosk && !mock && srvname[0] && (SN[0] || sn_busy)) {
+        usb_tried = 1; sn_changed = 0;
         if (sn_busy) ui_warn(TR("Terminal %s is running already on this computer (another window): not connecting",
                                "Терминал %s уже запущен на этом компьютере (другое окно) — подключения нет"), SN);
         else { usb_start(argv0); menus_refresh(); ui_status_redraw(); }

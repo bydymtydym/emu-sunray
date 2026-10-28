@@ -2,7 +2,8 @@
 # srclient-launch.sh — start the software Sun Ray client (srclient.c) on the host against the test
 # terminal server (the emulator stand; terminal network 192.168.31.0/24 on bridge term_test). Builds the client if the source is
 # newer. Sound goes to paplay. Log: $XDG_RUNTIME_DIR/srclient.log.
-#   SR_SERVER — server (default 192.168.31.1), SR_SN — terminal "MAC" (default 080020fe00a0),
+#   SR_SERVER — server (default 192.168.31.1), SR_SN — terminal "MAC" (12 hex; by default made from
+#   this host and the terminal network of the server: one per network, shown in the status bar),
 #   SR_CARD — smart card TYPE.ID (default none: cards are chosen in the window, menu Cards, the
 #   list is ~/.config/srclient/cards.tsv), not inserted: Ctrl+Alt+Shift+C in the window
 #   inserts/removes it (also the last card chosen in the menu); SR_CARD_IN=1 — inserted at start. The card is emulated (ATR + APDU: the server reads its ID as
@@ -17,7 +18,7 @@ BIN_DIR=$SRC_DIR/../../build/srss-client/bin
 BIN=$BIN_DIR/srclient
 USB=$BIN_DIR/srusb
 SERVER=${SR_SERVER:-192.168.31.1}
-SN=${SR_SN:-080020fe00a0}
+SN=${SR_SN:+-n $SR_SN}
 LOG=${XDG_RUNTIME_DIR:-/tmp}/srclient.log
 export SR_DOC_DIR=$SRC_DIR/doc                 # the DTU codes page (menu "?", the status bar code)
 
@@ -47,6 +48,6 @@ CO=
 if [ -n "$SR_CARD" ]; then [ "$SR_CARD_IN" = 1 ] && CO="-c $SR_CARD" || CO="-C $SR_CARD"; fi
 EMUL=-e
 [ "$SR_CARD_EMUL" = 0 ] && EMUL=
-echo "=== $(date) srclient -n $SN $CO $EMUL $SERVER" >>"$LOG"
-"$BIN" -n "$SN" $CO $EMUL -D "${XDG_RUNTIME_DIR:-/tmp}/srclient.ctl" -a /dev/stdout "$SERVER" 2>>"$LOG" |
+echo "=== $(date) srclient $SN $CO $EMUL $SERVER" >>"$LOG"
+"$BIN" $SN $CO $EMUL -D "${XDG_RUNTIME_DIR:-/tmp}/srclient.ctl" -a /dev/stdout "$SERVER" 2>>"$LOG" |
     paplay --raw --format=s16le --rate=48000 --channels=2 --latency-msec=80 2>>"$LOG"
