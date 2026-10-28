@@ -5,7 +5,8 @@
  * menu). Design notes and decisions: docs/srss-client/ui.md.
  *   Menus: DTU (servers, another server, reconnect, exit), Keyboard (type the clipboard, layout
  *   sync), USB drives (the drives of this host: pass to the session / give back), Cards (virtual
- *   cards, card readers of this host, create, delete), View (full screen, resolution).
+ *   cards, card readers of this host, create, delete), RS-232 (the serial port of the terminal: off,
+ *   a port of this host, one added by hand — a path or a pseudo-terminal), View (full screen, resolution).
  *   Status bar: the server (click: servers, hover: its announcement), the resolution, a message,
  *   the drives icon (click: the drives, hover: their details), the card (click: cards, hover).
  *   USB: srusb -c as a child (stdin: commands, stdout: events). Servers: the SRSS announcements
@@ -20,6 +21,8 @@
 #include <time.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <glob.h>
+#include <dirent.h>
 
 static int ui;                              /* menu and status bar shown (not -K, not full screen) */
 static int ru;                              /* Russian text */
@@ -56,6 +59,13 @@ static char usb_repass[32][600]; static int nrepass;     /* "/path" — a folder
 static int usb_clean;                    /* srusb said "exit": gives everything back, folders' changes applied */
 static void usb_snap(void);
 
+/* ---------- RS-232: the serial port of the terminal (srusb srser.c) ---------- */
+struct sp { char spec[300], name[160]; };  /* spec: a path, pty[:LINK]; name: what the port is */
+static struct sp sps[32], shs[16]; static int nsp, nsh;   /* found on this host; added by hand (serial.tsv) */
+static char ser_cur[300];                /* the chosen one, "" — off (srclient.conf serial=SPEC|off) */
+static int ser_conf;                     /* chosen in the window (else SR_SERIAL of srusb, if any) */
+static char ser_ptyp[300], ser_ptyl[300];  /* srusb's pseudo-terminal now: the slave, the link */
+
 /* ---------- servers (SRSS announcements) ---------- */
 struct sv { char addr[32], host[64], ifs[3][80]; int nif, sessions, idles, cpus, clock; double load, seen;
             long up; };
@@ -72,10 +82,12 @@ static const char *CTYPES[] = { "MicroPayflex", "acos3_16k" };
 #define NCTYPES (int)(sizeof CTYPES / sizeof CTYPES[0])
 
 /* ---------- menus ---------- */
-enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_HELP, M_RES, M_DEL, M_SRV, M_DRIVES, M_NEWTYPE, M_FDEL, M_LANG };
+enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_HELP, M_RES, M_DEL, M_SRV, M_DRIVES, M_NEWTYPE, M_FDEL, M_LANG,
+       M_RS232, M_SDEL };
 enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_USB_SINK, A_DIR, A_FOLDER, A_FDEL, A_CARD, A_CARD_OUT,
        A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_RES_SESS, A_FS_RES, A_SRV, A_SRV_OTHER,
-       A_RDR, A_RDR_COPY, A_RDR_AUTO, A_RDR_MODE, A_GET, A_ABOUT, A_CODES, A_LANG };
+       A_RDR, A_RDR_COPY, A_RDR_AUTO, A_RDR_MODE, A_GET, A_ABOUT, A_CODES, A_LANG,
+       A_SER_OFF, A_SER, A_SER_HAND, A_SER_ADD, A_SER_DEL };
 #define F_SEP 1
 #define F_DIS 2
 #define F_CHK 4                             /* check box */
@@ -86,8 +98,8 @@ enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO
 struct mi { char text[220], key[60]; int act, arg, fl; };
 struct pop { Window w; XftDraw *d; int menu, arg, n, sel, x, y, wd, ht; struct mi it[48]; };
 static struct pop pops[4]; static int npop, mb_cur = -1;
-static const int mbar[] = { M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_HELP };
-#define NMB 6
+static const int mbar[] = { M_DTU, M_KBD, M_USB, M_CARDS, M_RS232, M_VIEW, M_HELP };
+#define NMB 7
 static int mbx[NMB + 1];                    /* x of the menu bar titles */
 static const char *mb_title(int i);
 static int dtu_shown;                       /* the DTU code in the status bar (held 3 s), 0 — none */
@@ -105,7 +117,7 @@ static Window tip; static XftDraw *tipd; static int tip_kind = -1;
 static void tip_draw(void);
 
 /* ---------- dialog ---------- */
-enum { D_NEWCARD, D_DELCARD, D_INFO, D_SERVER, D_COPYCARD, D_DIR };
+enum { D_NEWCARD, D_DELCARD, D_INFO, D_SERVER, D_COPYCARD, D_DIR, D_SERIAL };
 static struct { Window w; XftDraw *d; XIC ic; int open, kind, arg, wd, ht, bx[2]; char text[200], line[3][300]; } dlg;
 static XIM xim;
 
@@ -522,6 +534,7 @@ static void usb_start(const char *a0)
     fcntl(usb_in, F_SETFD, FD_CLOEXEC); fcntl(usb_out, F_SETFD, FD_CLOEXEC);
     usb_cmd("auto %d", usb_auto);
     usb_cmd("sink %d", usb_sink);
+    if (ser_conf) usb_cmd("serial %s", ser_cur[0] ? ser_cur : "off");
 }
 static struct ud *ud_find(const char *sys)
 {
@@ -546,6 +559,7 @@ static const struct { const char *key, *en, *ru; int warn; } NOTES[] = {
     { "replug", "%s: plugged in again", "%s: подключён заново" },
     { "gone", "%s: the folder is gone — given back", "%s: каталога больше нет — возвращён", 1 },
     { "lost", "%s: the folder is gone — the session's changes are NOT saved", "%s: каталога нет — изменения сеанса НЕ сохранены", 1 },
+    { "sernodev", "RS-232: %s: %s", "RS-232: %s: %s", 1 },
     { "werr", "%s: the session's writes are refused — no room for them on this computer (%s)",
       "%s: запись сеанса отклонена — на этом компьютере нет для неё места (%s)", 1 },
 };
@@ -621,6 +635,17 @@ static void usb_line(char *l)
         u = ud_find(sys);
         ui_warn(TR("%s: used by another program on this computer (%s) — not passed",
                   "%s: занят другой программой на этом компьютере (%s) — не передан"), u ? u->name : sys, l + off);
+    } else if (!strncmp(l, "ser ", 4)) {          /* the serial port: dev PATH | pty PATH LINK | off */
+        char k[8], a1[300], a2[300]; int m = sscanf(l + 4, "%7s %299s %299s", k, a1, a2);
+        ser_ptyp[0] = ser_ptyl[0] = 0;
+        if (m == 3 && !strcmp(k, "pty")) {
+            snprintf(ser_ptyp, sizeof ser_ptyp, "%s", a1); snprintf(ser_ptyl, sizeof ser_ptyl, "%s", a2);
+            if (!ser_conf) snprintf(ser_cur, sizeof ser_cur, "pty:%.290s", a2);
+            ui_msg(TR("RS-232: pseudo-terminal %s (link %s)", "RS-232: псевдотерминал %s (ссылка %s)"), a1, folder_short(a2));
+        } else if (m >= 2 && !strcmp(k, "dev")) {
+            if (!ser_conf) snprintf(ser_cur, sizeof ser_cur, "%s", a1);
+            ui_msg(TR("RS-232: %s", "RS-232: %s"), a1);
+        } else if (!strcmp(k, "off")) ui_msg("%s", TR("RS-232: off", "RS-232 выключен"));
     } else if (!strncmp(l, "note ", 5)) usb_note(l + 5);
     else if (!strncmp(l, "msg ", 4)) ui_msg("%s", l + 4);
     menus_refresh(); ui_status_redraw();
@@ -815,8 +840,127 @@ static void ui_mock(void)
     strcpy(rds[1].name, "HID Global OMNIKEY 3x21"); rds[1].present = 0;
     nrd = 2;
     card_set(cds[0].tok); card_in = 1;
+    strcpy(sps[0].spec, "/dev/ttyUSB0"); strcpy(sps[0].name, "FTDI USB Serial Converter FTEKO1C8");
+    strcpy(sps[1].spec, "/dev/ttyS0"); strcpy(sps[1].name, "serial8250");
+    nsp = 2;
+    strcpy(shs[0].spec, "/dev/pts/3"); strcpy(shs[1].spec, "pty");
+    nsh = 2;
+    strcpy(ser_cur, "pty"); strcpy(ser_ptyp, "/dev/pts/7"); strcpy(ser_ptyl, "/run/user/1000/srserial");
 }
 
+/* ---------- RS-232 ---------- */
+/* the ports of this host: USB adapters, modems (ACM), the real ones of /dev/ttyS* (a UART behind it);
+   the name — from /dev/serial/by-id, else the driver */
+static void ser_scan(void)
+{
+    static const char *pat[] = { "/dev/ttyUSB*", "/dev/ttyACM*", "/dev/ttyS*", "/dev/ttyAMA*" };
+    char ids[16][2][300]; int nid = 0, k; size_t i; glob_t g; DIR *d; struct dirent *e;
+    if (mock) return;
+    if ((d = opendir("/dev/serial/by-id"))) {
+        while ((e = readdir(d)) && nid < 16) {
+            char l[600];
+            if (e->d_name[0] == '.') continue;
+            snprintf(l, sizeof l, "/dev/serial/by-id/%s", e->d_name);
+            if (!realpath(l, ids[nid][0])) continue;
+            {   char *n = ids[nid][1], *q;             /* usb-FTDI_USB_Serial_Converter_X-if00-port0 */
+                snprintf(n, 300, "%s", strncmp(e->d_name, "usb-", 4) ? e->d_name : e->d_name + 4);
+                if ((q = strstr(n, "-if"))) *q = 0;
+                for (q = n; *q; q++) if (*q == '_') *q = ' ';
+            }
+            nid++;
+        }
+        closedir(d);
+    }
+    nsp = 0;
+    for (k = 0; k < 4; k++) {
+        if (glob(pat[k], 0, 0, &g)) continue;
+        for (i = 0; i < g.gl_pathc && nsp < 32; i++) {
+            const char *p = g.gl_pathv[i], *b = strrchr(p, '/') + 1; char f[300], v[64] = "", *name = sps[nsp].name; int j;
+            snprintf(f, sizeof f, "/sys/class/tty/%s/type", b);
+            if (k == 2) {                            /* ttyS: only with a UART behind (type != 0) */
+                FILE *t = fopen(f, "r");
+                if (!t) continue;
+                if (!fgets(v, sizeof v, t)) v[0] = 0;
+                fclose(t);
+                if (atoi(v) == 0) continue;
+            }
+            snprintf(sps[nsp].spec, sizeof sps[nsp].spec, "%s", p); name[0] = 0;
+            for (j = 0; j < nid; j++) if (!strcmp(ids[j][0], p)) snprintf(name, 160, "%.159s", ids[j][1]);
+            if (!name[0]) {
+                char l[300]; ssize_t r;
+                snprintf(f, sizeof f, "/sys/class/tty/%s/device/driver", b);
+                if ((r = readlink(f, l, sizeof l - 1)) > 0) { l[r] = 0; snprintf(name, 160, "%.159s", strrchr(l, '/') ? strrchr(l, '/') + 1 : l); }
+            }
+            nsp++;
+        }
+        globfree(&g);
+    }
+}
+static void ser_hand_file(char *p, int sz)
+{
+    const char *h = getenv("HOME");
+    snprintf(p, sz, "%s/.config/srclient/serial.tsv", h ? h : ".");
+}
+static void ser_hand_save(void)
+{
+    char p[512]; FILE *f; int i;
+    if (mock) return;
+    ser_hand_file(p, sizeof p); mkdir_for(p);
+    if (!(f = fopen(p, "w"))) { ui_warn("%s: %s", p, strerror(errno)); return; }
+    fprintf(f, "# srclient serial ports added by hand (RS-232 menu): a path or pty[:LINK] per line\n");
+    for (i = 0; i < nsh; i++) fprintf(f, "%s\n", shs[i].spec);
+    fclose(f);
+}
+static void ser_hand_load(void)
+{
+    char p[512], l[400]; FILE *f;
+    ser_hand_file(p, sizeof p); nsh = 0;
+    if (!(f = fopen(p, "r"))) return;
+    while (fgets(l, sizeof l, f) && nsh < 16) {
+        l[strcspn(l, "\r\n")] = 0;
+        if (l[0] != '/' && strncmp(l, "pty", 3)) continue;
+        snprintf(shs[nsh].spec, sizeof shs[nsh].spec, "%.299s", l); shs[nsh].name[0] = 0; nsh++;
+    }
+    fclose(f);
+}
+static int ser_is_pty(const char *spec) { return !strncmp(spec, "pty", 3) && (!spec[3] || spec[3] == ':'); }
+static void ser_choose(const char *spec)
+{
+    snprintf(ser_cur, sizeof ser_cur, "%s", spec);
+    ser_conf = 1; conf_set("serial", spec[0] ? spec : "off");
+    if (mock) {
+        if (ser_is_pty(spec)) { strcpy(ser_ptyp, "/dev/pts/7"); snprintf(ser_ptyl, sizeof ser_ptyl, "%s", spec[3] ? spec + 4 : "/run/user/1000/srserial"); }
+        ui_msg(spec[0] ? TR("RS-232: %s", "RS-232: %s") : "%s", spec[0] ? spec : TR("RS-232: off", "RS-232 выключен"));
+    } else usb_cmd("serial %s", spec[0] ? spec : "off");
+    menus_refresh();
+}
+/* added in the dialog: a path (~ — home) or pty[:LINK]; chosen at once */
+static void ser_hand_add(const char *t)
+{
+    char p[300]; const char *h = getenv("HOME"); int i;
+    if (t[0] == '~' && (t[1] == '/' || !t[1]) && h) snprintf(p, sizeof p, "%s%s", h, t + 1);
+    else snprintf(p, sizeof p, "%s", t);
+    if (p[0] != '/' && !ser_is_pty(p)) {
+        ui_warn(TR("RS-232: %s — a path (/dev/pts/3) or pty is needed", "RS-232: %s — нужен путь (/dev/pts/3) или pty"), p);
+        return;
+    }
+    for (i = 0; i < nsh && strcmp(shs[i].spec, p); i++) ;
+    if (i == nsh && nsh < 16) { snprintf(shs[nsh].spec, sizeof shs[nsh].spec, "%s", p); shs[nsh++].name[0] = 0; ser_hand_save(); }
+    ser_choose(p);
+}
+static const char *ser_label(const char *spec)
+{
+    static char b[400];
+    if (ser_is_pty(spec)) {
+        const char *lk = spec[3] ? spec + 4 : TR("$XDG_RUNTIME_DIR/srserial", "$XDG_RUNTIME_DIR/srserial");
+        if (!strcmp(spec, ser_cur) && ser_ptyp[0]) snprintf(b, sizeof b, TR("Pseudo-terminal %s (%s)", "Псевдотерминал %s (%s)"), ser_ptyp, folder_short(ser_ptyl));
+        else snprintf(b, sizeof b, TR("New pseudo-terminal (%s)", "Новый псевдотерминал (%s)"), folder_short(lk));
+    } else {
+        struct stat st;
+        snprintf(b, sizeof b, "%s%s", folder_short(spec), stat(spec, &st) ? TR(" (no device)", " (нет устройства)") : "");
+    }
+    return b;
+}
 /* ---------- menu contents ---------- */
 static int add(struct mi *it, int n, int act, int arg, int fl, const char *key, const char *f, ...)
     __attribute__((format(printf, 7, 8)));
@@ -831,6 +975,26 @@ static int add(struct mi *it, int n, int act, int arg, int fl, const char *key, 
 }
 #define SEP(n) add(it, n, A_NONE, 0, F_SEP, 0, " ")
 #define HDR(n, s) add(it, n, A_NONE, 0, F_HDR, 0, "%s", s)
+static int ser_items(struct mi *it, int n)
+{
+    int i, off = usb_in < 0 && !mock ? F_DIS : 0;
+    ser_scan();
+    if (off) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("The port needs srusb (it is off)", "Порту нужен srusb (он выключен)"));
+    n = add(it, n, A_SER_OFF, 0, F_RAD | (!ser_cur[0] ? F_ON : 0) | off, 0, "%s",
+            TR("Off (nothing attached)", "Выключен (ничего не подключено)"));
+    n = HDR(n, TR("Ports of this computer", "Порты этого компьютера"));
+    if (!nsp) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("none found", "не найдено"));
+    for (i = 0; i < nsp; i++)
+        n = add(it, n, A_SER, i, F_RAD | (!strcmp(sps[i].spec, ser_cur) ? F_ON : 0) | off, sps[i].name, "%s", sps[i].spec);
+    if (nsh) n = HDR(n, TR("Added by hand", "Добавленные вручную"));
+    for (i = 0; i < nsh; i++)
+        n = add(it, n, A_SER_HAND, i, F_RAD | (!strcmp(shs[i].spec, ser_cur) ? F_ON : 0) | off, 0, "%s", ser_label(shs[i].spec));
+    n = SEP(n);
+    n = add(it, n, A_SER_ADD, 0, off, 0, "%s", TR("Add a port…", "Добавить порт…"));
+    n = add(it, n, A_NONE, M_SDEL, F_SUB | (nsh ? 0 : F_DIS), 0, "%s", TR("Remove from the list", "Убрать из списка"));
+    return n;
+}
+
 static int servers_items(struct mi *it, int n)
 {
     int i, cur = 0; char k[60];
@@ -932,6 +1096,12 @@ static int menu_build(int m, int arg, struct mi *it)
         break;
     case M_FDEL:
         for (i = 0; i < nfo; i++) n = add(it, n, A_FDEL, i, 0, fos[i].serial, "%s", folder_show(i));
+        break;
+    case M_RS232:
+        n = ser_items(it, n);
+        break;
+    case M_SDEL:
+        for (i = 0; i < nsh; i++) n = add(it, n, A_SER_DEL, i, 0, 0, "%s", ser_label(shs[i].spec));
         break;
     case M_CARDS:
         n = HDR(n, TR("Virtual cards", "Виртуальные карты"));
@@ -1079,7 +1249,7 @@ static void doc_open(int code)
 static const char *mb_title(int i)
 {
     return i == 0 ? TR("Server", "Сервер") : i == 1 ? TR("Keyboard", "Клавиатура") : i == 2 ? TR("Storage", "Накопители") :
-           i == 3 ? TR("Cards", "Карты") : i == 4 ? TR("Display", "Экран") : "?";
+           i == 3 ? TR("Cards", "Карты") : i == 4 ? "RS-232" : i == 5 ? TR("Display", "Экран") : "?";
 }
 static void sb_hit(int x0, int x1, int kind)
 {
@@ -1455,7 +1625,7 @@ static void dlg_draw(void)
     XSetForeground(dpy, ugc, px_menu); XFillRectangle(dpy, dlg.w, ugc, 0, 0, dlg.wd, dlg.ht);
     XSetForeground(dpy, ugc, px_line); XDrawRectangle(dpy, dlg.w, ugc, 0, 0, dlg.wd - 1, dlg.ht - 1);
     for (i = 0; i < 3; i++) if (dlg.line[i][0]) { text(dlg.d, &c_text, 16, y, dlg.line[i]); y += fh + 4; }
-    if (dlg.kind == D_NEWCARD || dlg.kind == D_SERVER || dlg.kind == D_COPYCARD || dlg.kind == D_DIR) {
+    if (dlg.kind == D_NEWCARD || dlg.kind == D_SERVER || dlg.kind == D_COPYCARD || dlg.kind == D_DIR || dlg.kind == D_SERIAL) {
         const char *vt = dlg.text;                       /* a long text: its end */
         while (*vt && textw(vt) > dlg.wd - 44) { vt++; while ((*vt & 0xc0) == 0x80) vt++; }
         y += 4;
@@ -1468,7 +1638,8 @@ static void dlg_draw(void)
         const char *s = i == 0 ? (dlg.kind == D_DELCARD ? TR("Delete", "Удалить") :
                                   dlg.kind == D_NEWCARD || dlg.kind == D_COPYCARD ? TR("Create", "Создать") :
                                   dlg.kind == D_SERVER ? TR("Connect", "Подключить") :
-                                  dlg.kind == D_DIR ? TR("Pass", "Передать") : "OK")
+                                  dlg.kind == D_DIR ? TR("Pass", "Передать") :
+                                  dlg.kind == D_SERIAL ? TR("Add", "Добавить") : "OK")
                                : TR("Cancel", "Отмена");
         int x = dlg.wd - 16 - (i + 1) * bw - i * 8, yb = dlg.ht - 14 - (fh + 10);
         dlg.bx[i] = x;
@@ -1585,6 +1756,7 @@ static void dlg_close(int ok)
     } else if (kind == D_DELCARD) card_delete(arg);
     else if (kind == D_SERVER && t[0]) leave(1, t);
     else if (kind == D_DIR && t[0]) dir_pass(t);
+    else if (kind == D_SERIAL && t[0]) ser_hand_add(t);
     ui_status_redraw();
 }
 static void dlg_key(XKeyEvent *e)
@@ -1600,7 +1772,7 @@ static void dlg_key(XKeyEvent *e)
         while (l > 0 && (dlg.text[l - 1] & 0xc0) == 0x80) l--;          /* UTF-8 continuation */
         if (l > 0) l--;
         dlg.text[l] = 0;
-    } else if (n > 0 && (unsigned char)b[0] >= ' ' && b[0] != 127 && strlen(dlg.text) + n < (dlg.kind == D_DIR ? 190 : 60)) {
+    } else if (n > 0 && (unsigned char)b[0] >= ' ' && b[0] != 127 && strlen(dlg.text) + n < (dlg.kind == D_DIR || dlg.kind == D_SERIAL ? 190 : 60)) {
         b[n] = 0;
         if (!strchr(b, '\t')) strcat(dlg.text, b);
     }
@@ -1693,6 +1865,25 @@ static void do_action(int a, int arg)
             snprintf(l, sizeof l, TR("Delete the card %s?", "Удалить карту %s?"), card_label(arg));
             dlg_open(D_DELCARD, arg, l, TR("Its registration on the server stays.", "Регистрация на сервере останется."), 0);
         }
+        break;
+    case A_SER_OFF: ser_choose(""); break;
+    case A_SER: if (arg < nsp) ser_choose(sps[arg].spec); break;
+    case A_SER_HAND: if (arg < nsh) ser_choose(shs[arg].spec); break;
+    case A_SER_ADD:
+        dlg_open(D_SERIAL, 0, TR("A port for the terminal's RS-232 (its port on the server: $UTDEVROOT/dev/term/a).",
+                                 "Порт для RS-232 терминала (на сервере — $UTDEVROOT/dev/term/a)."),
+                 TR("A path (/dev/pts/3 — e.g. the serial port of a virtual machine), or pty —",
+                    "Путь (/dev/pts/3 — например, последовательный порт виртуальной машины) или pty —"),
+                 TR("a new pseudo-terminal for programs of this computer (pty:LINK — with a link):",
+                    "новый псевдотерминал для программ этого компьютера (pty:ССЫЛКА — со ссылкой):"));
+        snprintf(dlg.text, sizeof dlg.text, "pty");
+        break;
+    case A_SER_DEL:
+        if (arg >= nsh) break;
+        ui_msg(TR("RS-232: %s removed from the list", "RS-232: %s убран из списка"), ser_label(shs[arg].spec));
+        if (!strcmp(shs[arg].spec, ser_cur)) ser_choose("");
+        memmove(shs + arg, shs + arg + 1, (nsh - arg - 1) * sizeof *shs); nsh--;
+        ser_hand_save(); menus_refresh();
         break;
     case A_FULL: ui_fullscreen(!fullscr); break;
     case A_FS_RES: fs_res = !fs_res; break;
@@ -1820,6 +2011,10 @@ static void ui_init(int argc, char **argv)
         usb_sink = conf_get("unplug", v, sizeof v) && !strcmp(v, "answer");
         rdr_auto = !(conf_get("reader", v, sizeof v) && !strcmp(v, "manual"));
         rdr_asis = conf_get("reader_mode", v, sizeof v) && !strcmp(v, "asis");
+        ser_hand_load();
+        {   char sv[300];
+            if (conf_get("serial", sv, sizeof sv)) { ser_conf = 1; snprintf(ser_cur, sizeof ser_cur, "%s", strcmp(sv, "off") ? sv : ""); }
+        }
     }
     ui_title();
     XMapWindow(dpy, win); XMapWindow(dpy, top); XFlush(dpy);

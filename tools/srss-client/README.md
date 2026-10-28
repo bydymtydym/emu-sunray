@@ -24,7 +24,8 @@
     `docs/srss-client/notes.md`, «Каталог хоста как флешка».
 - `srser.c` (включается в srusb) — последовательный порт терминала: `-s /dev/ttyUSB0` (порт хоста) или
   `-s pty` (псевдотерминал, ссылка `$XDG_RUNTIME_DIR/srserial`); на сервере — `$UTDEVROOT/dev/term/a`.
-  Ярлык: `SR_SERIAL=…`. Подробно — `docs/srss-client/notes.md`, «Последовательный порт».
+  В окне — меню «RS-232» (найденные порты, добавленные вручную, выключен), без окна — `SR_SERIAL=…`.
+  Подробно — `docs/srss-client/notes.md`, «Последовательный порт», и `docs/srss-client/ui.md`, «RS-232».
 - `sr_client.py`, `srproto.py` — прототип на Python (кадр в PPM, ввод по сценарию `SR_SCRIPT`).
 - `srcopy.c` — копирование из сеанса в буфер хоста (через пиксели окна): `команда | srcopy`, `srcopy`
   (выделение), `srcopy -c` (CLIPBOARD); собирать на Solaris 10, ставить на сервер в каталог из PATH.

@@ -18,7 +18,8 @@
  *   -c: run by the window (srclient): events on stdout — "dev SYS host|passed disk|cd VID:PID SERIAL
  *   BYTES NAME", "del SYS", "msg TEXT", "act SYS io|sync|replug|idle" (transfers; a folder: also its
  *   changes not yet applied or the folder not yet re-read, plugging in again); commands on stdin — "pass SYS", "release SYS", "auto 0|1"
- *   (pass new devices when plugged in); exits when stdin is closed.
+ *   (pass new devices when plugged in), "serial PATH|pty[:LINK]|off" (srser.c; events "ser dev PATH",
+ *   "ser pty PATH LINK", "ser off"); exits when stdin is closed.
  *   Folders as drives (vdisk.c): -f DIR (repeated), "dir PATH" on stdin ("release dirN"); the
  *   changes made on the server come back to the folder. Tests without a server: -T DIR IMG (the
  *   volume into a file), -S DIR IMG (IMG changed by mtools as the server's writes -> DIR).
@@ -108,6 +109,7 @@ static int rdfile(const char *dir, const char *name, char *buf, int sz)
 static void tok(char *s) { for (; *s; s++) if (*s <= ' ' || *s == '=' || *s == ';' || *s > '~') *s = '_'; }
 static void ser_announce(void);           /* srser.c */
 static void ser_allocate(const char *l);
+static void ser_switch(const char *spec);
 
 /* ---------- TCP 7011 ---------- */
 static void dmsend(const char *s)
@@ -701,11 +703,12 @@ static void lost_check(void)
         else dev_gone(d, "not served");
     }
 }
-/* commands of the window (-c): pass SYS, release SYS, auto 0|1, sink 0|1, dir PATH, unplug SYS (tests) */
+/* commands of the window (-c): pass SYS, release SYS, auto 0|1, sink 0|1, dir PATH, serial SPEC, unplug SYS (tests) */
 static void command(char *l)
 {
     char c[16], sys[64]; struct hd *h; int i;
     if (!strncmp(l, "dir ", 4)) { vd_add(l + 4); return; }
+    if (!strncmp(l, "serial ", 7)) { ser_switch(l + 7); return; }
     if (sscanf(l, "%15s %63s", c, sys) < 2) return;
     if (!strcmp(c, "auto")) { autop = atoi(sys); return; }
     if (!strcmp(c, "sink")) { sinkp = atoi(sys); return; }

@@ -2,7 +2,9 @@
  * srser.c — the serial port of the terminal (included by srusb.c): a tty of this host (-s DEV, e.g.
  * /dev/ttyUSB0) or a pseudo-terminal (-s pty[:LINK]: its slave is linked as LINK, by default
  * $XDG_RUNTIME_DIR/srserial) is serial port "a" of the session ($UTDEVROOT/dev/term/a on the
- * server, utseriald). SR_SERIAL in the environment — the same as -s.
+ * server, utseriald). SR_SERIAL in the environment — the same as -s; "serial SPEC" on stdin (-c, the
+ * window) — another one at any time (SPEC: a path, pty[:LINK] or off). Off: the port stays on the
+ * server (a DTU always has it), with nothing attached.
  * Protocol (records of a DTU: docs/srss-client/notes.md, "Serial port"):
  *   TCP 7011: "device ... bus=ser addr=0" and "unit ... unitid=0" at connect; "allocate ... bus=ser" —
  *   the same with the owner; the 7777 connection closed — again without the owner (twice, as a DTU).
@@ -24,7 +26,8 @@
 #include <termios.h>
 
 static void csend(struct cl *c, unsigned char *m, int n);
-static char *ser_dev, ser_link[300], ser_path[300];
+static char *ser_dev, ser_spec[300], ser_link[300], ser_path[300];
+static int ser_announced;
 static int ser_fd = -1, ser_pty, ser_slave = -1, ser_cl = -1, ser_rd;
 static unsigned ser_mbits;               /* a pseudo-terminal: DTR/RTS as set by the server */
 /* output: data not yet written to the port, the answers waiting for it (1003 back, 000f drain) */
@@ -36,6 +39,13 @@ static struct { unsigned char m[16 + 1024]; int n, end; } ser_a[SER_NA]; static 
 static int ser_inq = -1; static time_t ser_inq_t;          /* a pty draining: unread bytes, since when */
 static time_t ser_wr_t;                                    /* the last write the port took */
 static int ser_stalled;                                    /* a pty nobody reads: output dropped until it takes again */
+/* the output not written dropped: the answers waiting for it go back */
+static void ser_drop(void)
+{
+    int i;
+    for (i = 0; i < ser_na; i++) ser_a[i].end = 0;
+    ser_qn = 0;
+}
 
 /* a pseudo-terminal: has the program on the slave read all we gave it? */
 static int ser_pty_drained(void)
@@ -65,25 +75,52 @@ static void ser_raw(int fd)
     tcsetattr(fd, TCSANOW, &t);
 }
 
-static int ser_init(void)
+/* the port of this host behind the terminal's port: SPEC — a path, pty[:LINK] or off */
+static void ser_switch(const char *spec)
+{
+    if (ser_pty) {                                          /* the old one away */
+        if (ser_slave >= 0) close(ser_slave);
+        if (ser_fd >= 0) close(ser_fd);
+        if (ser_link[0]) unlink(ser_link);
+        ser_slave = ser_fd = -1; ser_pty = 0; ser_link[0] = 0;
+    } else if (ser_fd >= 0) { close(ser_fd); ser_fd = -1; }
+    ser_drop(); ser_path[0] = 0;
+    snprintf(ser_spec, sizeof ser_spec, "%s", spec && strcmp(spec, "off") ? spec : "");
+    ser_dev = ser_spec[0] ? ser_spec : 0;
+    if (!ser_dev) { logm("serial: off"); event("ser off"); return; }
+    if (strncmp(ser_dev, "pty", 3) || (ser_dev[3] && ser_dev[3] != ':')) {         /* a tty of this host */
+        snprintf(ser_path, sizeof ser_path, "%s", ser_dev);
+        logm("serial: %s", ser_path); event("ser dev %s", ser_path);
+        if (ser_cl >= 0) {                                   /* the server has the port open: at once */
+            if ((ser_fd = open(ser_path, O_RDWR | O_NOCTTY | O_NONBLOCK)) < 0) {
+                logm("serial: %s: %s", ser_path, strerror(errno));
+                event("note sernodev\t%s\t%s", ser_path, strerror(errno));
+            } else ser_raw(ser_fd);
+        }
+    } else {
+        if (ser_dev[3] == ':' && ser_dev[4]) snprintf(ser_link, sizeof ser_link, "%s", ser_dev + 4);
+        else snprintf(ser_link, sizeof ser_link, "%s/srserial", getenv("XDG_RUNTIME_DIR") ? getenv("XDG_RUNTIME_DIR") : "/tmp");
+        if ((ser_fd = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK)) < 0 || grantpt(ser_fd) < 0 || unlockpt(ser_fd) < 0) {
+            logm("serial: pty: %s", strerror(errno));
+            event("note sernodev\tpty\t%s", strerror(errno));
+            if (ser_fd >= 0) close(ser_fd);
+            ser_fd = -1; ser_dev = 0; ser_link[0] = 0; return;
+        }
+        snprintf(ser_path, sizeof ser_path, "%s", ptsname(ser_fd));
+        /* our own open of the slave: the master does not get EIO/HUP while no program has it open */
+        if ((ser_slave = open(ser_path, O_RDWR | O_NOCTTY)) >= 0) ser_raw(ser_slave);
+        ser_pty = 1;
+        unlink(ser_link);
+        if (symlink(ser_path, ser_link) < 0) logm("serial: link %s: %s", ser_link, strerror(errno));
+        logm("serial: pty %s (link %s)", ser_path, ser_link);
+        event("ser pty %s %s", ser_path, ser_link);
+    }
+    if (dm >= 0 && !ser_announced) ser_announce();          /* on now: the server learns of the port */
+}
+static void ser_init(void)
 {
     if (!ser_dev && getenv("SR_SERIAL") && *getenv("SR_SERIAL")) ser_dev = getenv("SR_SERIAL");
-    if (!ser_dev) return 0;
-    if (strncmp(ser_dev, "pty", 3)) { snprintf(ser_path, sizeof ser_path, "%s", ser_dev); return 0; }
-    if (ser_dev[3] == ':' && ser_dev[4]) snprintf(ser_link, sizeof ser_link, "%s", ser_dev + 4);
-    else snprintf(ser_link, sizeof ser_link, "%s/srserial", getenv("XDG_RUNTIME_DIR") ? getenv("XDG_RUNTIME_DIR") : "/tmp");
-    if ((ser_fd = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK)) < 0 || grantpt(ser_fd) < 0 || unlockpt(ser_fd) < 0) {
-        logm("serial: pty: %s", strerror(errno)); ser_dev = 0; return -1;
-    }
-    snprintf(ser_path, sizeof ser_path, "%s", ptsname(ser_fd));
-    /* our own open of the slave: the master does not get EIO/HUP while no program has it open */
-    if ((ser_slave = open(ser_path, O_RDWR | O_NOCTTY)) >= 0) ser_raw(ser_slave);
-    ser_pty = 1;
-    unlink(ser_link);
-    if (symlink(ser_path, ser_link) < 0) logm("serial: link %s: %s", ser_link, strerror(errno));
-    logm("serial: pty %s (link %s)", ser_path, ser_link);
-    event("ser pty %s %s", ser_path, ser_link);
-    return 0;
+    if (ser_dev) ser_switch(ser_dev);
 }
 
 static void ser_line(const char *owner, const char *uid)
@@ -98,16 +135,16 @@ static void ser_line(const char *owner, const char *uid)
                 "unit term=IEEE802.%s bus=ser addr=0 unitid=0 owner fda=no t=%x\n", SN, termip, tsec(), SN, tsec());
     dmsend(l);
 }
-static void ser_announce(void) { if (ser_dev) ser_line(0, 0); }
+static void ser_announce(void) { ser_announced = ser_dev != 0; if (ser_dev) ser_line(0, 0); }
 
 /* "allocate ... bus=ser": the server opens the port */
 static void ser_allocate(const char *l)
 {
     char owner[64], uid[16];
-    if (!ser_dev) return;
+    if (!ser_announced) return;
     kv(l, "owner", owner, sizeof owner); kv(l, "uid", uid, sizeof uid);
     ser_line(owner, uid);
-    if (!ser_pty && ser_fd < 0) {
+    if (!ser_pty && ser_fd < 0 && ser_path[0]) {          /* off: nothing attached */
         if ((ser_fd = open(ser_path, O_RDWR | O_NOCTTY | O_NONBLOCK)) < 0) {
             logm("serial: %s: %s", ser_path, strerror(errno));
             event("note sernodev\t%s\t%s", ser_path, strerror(errno));
@@ -130,7 +167,7 @@ static void ser_flush_out(void)
     int w, i, k;
     while (ser_qn > 0 && ser_fd >= 0) {
         if ((w = write(ser_fd, ser_q, ser_qn)) <= 0) {
-            if (w < 0 && errno != EAGAIN && errno != EINTR) { logm("serial: write: %s", strerror(errno)); ser_qn = 0; }
+            if (w < 0 && errno != EAGAIN && errno != EINTR) { logm("serial: write: %s", strerror(errno)); ser_drop(); }
             break;
         }
         memmove(ser_q, ser_q + w, ser_qn - w); ser_qn -= w;
@@ -141,10 +178,9 @@ static void ser_flush_out(void)
     if (ser_qn && ser_pty && (ser_stalled || time(0) - ser_wr_t >= SER_STALL)) {   /* nobody reads the pty */
         if (!ser_stalled) { logm("serial: the program on %s reads nothing: output dropped", ser_path); ser_stalled = 1; }
         ser_stalled += ser_qn;
-        for (i = 0; i < ser_na; i++) ser_a[i].end = 0;
-        ser_qn = 0;
+        ser_drop();
     }
-    if (ser_fd < 0) ser_qn = 0;
+    if (ser_fd < 0) ser_drop();                             /* off or no device: nothing attached */
     for (k = 0; k < ser_na && ser_a[k].end <= 0; k++) {
         if (ser_a[k].n == 16 && g16(ser_a[k].m + 10) == 0x0f && ser_fd >= 0) {        /* drain */
             if (ser_pty) { if (!ser_pty_drained()) break; }
@@ -182,7 +218,7 @@ static void ser_set(unsigned cmd, unsigned long v)
     if (cmd == 0x0a) {                                      /* flush: 1 input, 2 output, 3 both */
         if (ser_pty) { if (v & 1) tcflush(ser_fd, TCIFLUSH); return; }   /* what the program has stays */
         tcflush(ser_fd, v == 1 ? TCIFLUSH : v == 2 ? TCOFLUSH : TCIOFLUSH);
-        if (v & 2) ser_qn = 0;
+        if (v & 2) ser_drop();
         return;
     }
     if (ser_pty || tcgetattr(ser_fd, &t) < 0) return;
