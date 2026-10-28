@@ -966,8 +966,9 @@ int main(int argc, char **argv)
         pf[np].fd = dm; pf[np++].events = POLLIN;
         for (i = 0; i < NCL; i++) { pf[np].fd = cls[i].fd; pf[np++].events = POLLIN; }
         pf[np].fd = ctl ? 0 : -1; pf[np++].events = POLLIN;
-        pf[np].fd = ser_cl >= 0 && (ser_rd || ser_qn) ? ser_fd : -1;                 /* the serial port */
-        pf[np++].events = (ser_rd ? POLLIN : 0) | (ser_qn ? POLLOUT : 0);
+        /* the serial port; a pty or TCP not open on the server: read to throw away (ser_input) */
+        pf[np].fd = ser_cl >= 0 ? (ser_rd || ser_qn ? ser_fd : -1) : SER_VIRT ? ser_fd : -1;
+        pf[np++].events = (ser_rd || ser_cl < 0 ? POLLIN : 0) | (ser_qn ? POLLOUT : 0);
         if (poll(pf, np, 300) < 0 && errno != EINTR) { perror("poll"); break; }
         if (pf[3 + NCL].revents & POLLIN) ser_input();
         if (pf[3 + NCL].revents & POLLOUT || ser_na) ser_flush_out();      /* also a pty draining */

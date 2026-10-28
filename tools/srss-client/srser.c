@@ -24,6 +24,9 @@
  * its modem lines: DTR/RTS as the server set them, CTS, DSR and DCD always on; "drained" — when the
  * program has read all (or reads nothing for SER_STALL s); a flush drops only the input. Output the
  * pty does not take for SER_STALL s (nobody reads it) is dropped, as by a wire with nothing attached.
+ * What comes from a pty or a TCP stream while the port is not open on the server is thrown away, as
+ * by a closed port: kept, it came all at once at the next open, before the program there turned the
+ * echo off, and went back to the line (a login on the other end took its own prompts as input).
  */
 #include <termios.h>
 
@@ -334,9 +337,12 @@ static void ser_message(struct cl *c, unsigned char *m, int n)
 /* the port readable and a read pending: the data to the server */
 static void ser_input(void)
 {
-    unsigned char d[1024]; int k;
-    if (ser_fd < 0 || ser_cl < 0 || !ser_rd) return;
-    if ((k = read(ser_fd, d, ser_rd)) > 0) ser_read_answer(k, d);
+    unsigned char d[1024]; int k, idle = ser_cl < 0;      /* idle: not open on the server */
+    if (ser_fd < 0 || (!idle && !ser_rd)) return;
+    if ((k = read(ser_fd, d, idle ? (int)sizeof d : ser_rd)) > 0) {
+        if (!idle) ser_read_answer(k, d);
+        else if (verbose) logm("serial: not open on the server, %d bytes thrown away", k);
+    }
     else if (ser_tcp && (k == 0 || (errno != EAGAIN && errno != EINTR))) {   /* the other end has gone */
         logm("serial: tcp %s: closed by the other end, connecting again", ser_path);
         close(ser_fd); ser_fd = -1; ser_tcp_t = time(0); ser_tcp_err = 0;
