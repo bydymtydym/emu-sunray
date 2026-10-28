@@ -22,6 +22,8 @@
  *   Folders as drives (vdisk.c): -f DIR (repeated), "dir PATH" on stdin ("release dirN"); the
  *   changes made on the server come back to the folder. Tests without a server: -T DIR IMG (the
  *   volume into a file), -S DIR IMG (IMG changed by mtools as the server's writes -> DIR).
+ *   Serial port (srser.c): -s DEV — a tty of this host (/dev/ttyUSB0), -s pty[:LINK] — a
+ *   pseudo-terminal (LINK — a symbolic link to its slave); SR_SERIAL — the same.
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -104,6 +106,8 @@ static int rdfile(const char *dir, const char *name, char *buf, int sz)
 }
 /* string for the 7011 line: no spaces (DTU writes "_") */
 static void tok(char *s) { for (; *s; s++) if (*s <= ' ' || *s == '=' || *s == ';' || *s > '~') *s = '_'; }
+static void ser_announce(void);           /* srser.c */
+static void ser_allocate(const char *l);
 
 /* ---------- TCP 7011 ---------- */
 static void dmsend(const char *s)
@@ -200,6 +204,7 @@ static void dm_connect(void)
         sprintf(l, "unit term=IEEE802.%s bus=usb rddver=1,2 addr=1.1.2 devid=2 unitid=1.0.0 class=9.0.0 "
                 "owner=DTU usb.conf=+CQIZAAEBAOAyCQQAAAEJAAAABwWBAwEA/w- t=%x\n", SN, tsec()); dmsend(l);
     }
+    ser_announce();
     for (i = 0; i < NDEV; i++) if (devs[i].used && !devs[i].sink) announce(&devs[i]);
 }
 
@@ -228,6 +233,7 @@ static void dm_line(char *l)
     char addr[64], unit[32], uid[16], cl[64]; struct dev *d; const char *q;
     if (!*l) return;
     if (verbose || strncmp(l, "beat", 4)) logm("7011< %s", l);
+    if (!strncmp(l, "allocate ", 9) && strstr(l, " bus=ser ")) { ser_allocate(l); return; }
     if (strncmp(l, "allocate ", 9) || !kv(l, "addr", addr, sizeof addr)) return;
     if (strncmp(addr, "1.1.2.", 6) || !(d = dev_by_n(atoi(addr + 6)))) return;
     kv(l, "owner", d->owner, sizeof d->owner); kv(l, "uid", uid, sizeof uid);
@@ -583,6 +589,7 @@ static void hd_release(struct hd *h, const char *why)
     if (h->st == 2) h->st = 1;
 }
 #include "vdisk.c"
+#include "srser.c"
 /* Given back while the session may still write. pcfs on the server writes later (the copy is
    "done" while the data is still in its page cache); the drive gone then — its pageout thread
    loops for ever in pcfs_putapage (the write fails, the page is dirty again), holds the file
@@ -795,6 +802,7 @@ static void message(struct cl *c, unsigned char *m, int n)
     struct dev *d = dev_by_n(m[8]); unsigned char ep = m[9];
     unsigned long st;
     if (op == 0x34) { csend(c, m, n < 16 ? n : 16); return; }       /* heartbeat: echo */
+    if (op >= 0x1001 && op <= 0x1004) { ser_message(c, m, n); return; }   /* the serial port */
     memcpy(o, m, 16);
     if (d) { struct timeval tv; gettimeofday(&tv, 0); d->io_t = tv.tv_sec + tv.tv_usec / 1e6; }
     if (d && d->v) d->v->waiting = 0;                                 /* the server uses the folder */
@@ -867,6 +875,7 @@ static void cl_read(struct cl *c)
     if (n <= 0) {
         int i;
         logm("7777: server closed a connection"); close(c->fd); c->fd = -1;
+        if (c - cls == ser_cl) ser_closed();
         /* the devices it served: if no connection comes back for them (the session ended — the
            server does not mount them for the next one), they are given back */
         for (i = 0; i < NDEV; i++)
@@ -913,7 +922,7 @@ int main(int argc, char **argv)
     char cb[1024]; int cn = 0, nf = 0; char *fdirs[8];
     if (argc == 4 && !strcmp(argv[1], "-T")) return vd_test_dump(argv[2], argv[3]);
     if (argc == 4 && !strcmp(argv[1], "-S")) return vd_test_sync(argv[2], argv[3]);
-    while ((c = getopt(argc, argv, "n:p:ad:lvcf:")) != -1) {
+    while ((c = getopt(argc, argv, "n:p:ad:lvcf:s:")) != -1) {
         if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
         else if (c == 'p') port = atoi(optarg);
         else if (c == 'a') all = 1;
@@ -922,16 +931,18 @@ int main(int argc, char **argv)
         else if (c == 'v') verbose = 1;
         else if (c == 'c') ctl = 1;
         else if (c == 'f' && nf < 8) fdirs[nf++] = optarg;
+        else if (c == 's') ser_dev = optarg;
         else optind = argc;
     }
     if (optind >= argc) {
-        fprintf(stderr, "usage: srusb [-n SN] [-p PORT] [-a] [-d VID:PID|SERIAL|BUS-PORT]... [-f DIR]... [-v] [-c] SERVER\n"
+        fprintf(stderr, "usage: srusb [-n SN] [-p PORT] [-a] [-d VID:PID|SERIAL|BUS-PORT]... [-f DIR]... [-s DEV|pty[:LINK]] [-v] [-c] SERVER\n"
                         "       srusb -l | -T DIR IMG | -S DIR IMG\n");
         return 2;
     }
     server = argv[optind]; t0 = time(0);
     signal(SIGPIPE, SIG_IGN); signal(SIGINT, on_sig); signal(SIGTERM, on_sig); signal(SIGHUP, on_sig);
     if (getenv("SRUSB_TEST_DELAY")) test_delay = atoi(getenv("SRUSB_TEST_DELAY"));
+    if (getenv("SRUSB_VERBOSE") && *getenv("SRUSB_VERBOSE") == '1') verbose = 1;   /* run by the window: -v */
     for (i = 0; i < NCL; i++) cls[i].fd = -1;
     if ((lsn = socket(AF_INET, SOCK_STREAM, 0)) < 0) { perror("socket"); return 1; }
     setsockopt(lsn, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -940,9 +951,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "srusb: port %d: %s\n", port, strerror(errno)); return 1;
     }
     scan(1);
+    ser_init();
     for (i = 0; i < nf; i++) vd_add(fdirs[i]);
     while (!quit) {
-        struct pollfd pf[3 + NCL]; int np = 0; time_t t = time(0);
+        struct pollfd pf[4 + NCL]; int np = 0; time_t t = time(0);
         if (dm < 0 && t - last_try >= 5) { last_try = t; dm_connect(); }
         if (dm >= 0 && t - last_beat >= 20) {
             char l[40]; last_beat = t; sprintf(l, "beat t=%x\n", tsec()); dmsend(l);
@@ -951,7 +963,11 @@ int main(int argc, char **argv)
         pf[np].fd = dm; pf[np++].events = POLLIN;
         for (i = 0; i < NCL; i++) { pf[np].fd = cls[i].fd; pf[np++].events = POLLIN; }
         pf[np].fd = ctl ? 0 : -1; pf[np++].events = POLLIN;
+        pf[np].fd = ser_cl >= 0 && (ser_rd || ser_qn) ? ser_fd : -1;                 /* the serial port */
+        pf[np++].events = (ser_rd ? POLLIN : 0) | (ser_qn ? POLLOUT : 0);
         if (poll(pf, np, 300) < 0 && errno != EINTR) { perror("poll"); break; }
+        if (pf[3 + NCL].revents & POLLIN) ser_input();
+        if (pf[3 + NCL].revents & POLLOUT || ser_na) ser_flush_out();      /* also a pty draining */
         if (pf[2 + NCL].revents & (POLLIN | POLLHUP)) {        /* -c: commands of the window */
             int n = read(0, cb + cn, sizeof cb - 1 - cn); char *nl;
             if (n <= 0) break;                                 /* the window is gone */
@@ -978,6 +994,7 @@ int main(int argc, char **argv)
         drain_check();
     }
     logm("exit (signal %d): devices given back", quit);
+    if (ser_link[0]) unlink(ser_link);
     event("exit");                       /* srclient: what is passed now is to be passed again */
     for (i = 0; i < NDEV; i++)
         if (devs[i].used && devs[i].v) vd_release(&devs[i], "released");
