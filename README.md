@@ -1,0 +1,30 @@
+# emu-sunray — программный терминал Sun Ray
+
+Программа, работающая как терминал Sun Ray (DTU) против Sun Ray Server Software 4.0:
+окно X11 (Linux; клиент собирается и на Solaris 10), клавиатура и мышь, курсор, звук и видео,
+смарт-карты (виртуальные и из ридеров PC/SC), USB-накопители и каталоги хоста как флешки терминала,
+буфер обмена в обе стороны.
+
+## Состав
+
+- `tools/srss-client/` — эмулятор (описание и сборка — `tools/srss-client/README.md`):
+  - `srclient.c` (с `srui.c`, `srpcsc.c`) — клиент: протокол, окно, меню, строка состояния, карты;
+  - `srusb.c` (с `vdisk.c`) — проброс USB-накопителей и каталогов хоста в сеанс;
+  - `srcopy.c` — для сервера: копирование из сеанса в буфер хоста;
+  - `srclient-launch.sh` — запуск на хосте (сборка, звук, srusb);
+  - `doc/dtu-codes.*.html` — коды ошибок DTU (открываются из меню «?»);
+  - прототип и разбор записей на Python, `chaos.py`, `fsck-pair.sh`, `watch.sh` — тесты.
+- `tools/pmatch.sh` — процессы хоста по командной строке; `tools/telnet.exp` — команды на сервере
+  по telnet (для тестов).
+- `docs/srss-client/` — `notes.md` (протокол и ход работы), `ui.md` (окно), `test-plan.md`
+  (план тестирования).
+
+## Быстрый старт (Debian)
+
+```sh
+sudo apt install build-essential pkg-config libx11-dev libxft-dev pulseaudio-utils zenity
+SR_SERVER=192.168.0.1 tools/srss-client/srclient-launch.sh
+```
+
+Нужен прямой маршрут в терминальную сеть сервера (адрес этой сети на хосте). Собранное —
+в `build/` (не в git).
