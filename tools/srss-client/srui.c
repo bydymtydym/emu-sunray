@@ -1153,19 +1153,20 @@ static int menu_build(int m, int arg, struct mi *it)
         break;
     case M_VIEW:
         n = add(it, n, A_FULL, 0, F_CHK | (fullscr ? F_ON : 0), "Ctrl+Alt+Shift+F", "%s", TR("Full screen", "Полный экран"));
-        n = add(it, n, A_FS_RES, 0, F_CHK | (fs_res ? F_ON : 0), 0, "%s", TR("Full screen: the resolution of the screen", "В полном экране — разрешение экрана"));
+        n = add(it, n, A_FS_RES, 0, F_CHK | (fs_res ? F_ON : 0), 0, "%s", TR("Full screen: the resolution of the current monitor", "В полном экране — разрешение текущего монитора"));
         n = SEP(n);
         n = add(it, n, A_NONE, M_RES, F_SUB, 0, TR("Resolution: %dx%d", "Разрешение: %dx%d"), W, H);
         break;
-    case M_RES:
+    case M_RES: {                            /* full screen at the monitor's resolution: shown, grey */
+        int lk = fullscr && fs_res && !kiosk ? F_DIS : 0;
         for (i = 0; i < NRES; i++)
-            n = add(it, n, A_RES, i, F_RAD | (RES[i][0] == W && RES[i][1] == H ? F_ON : 0), 0, "%dx%d", RES[i][0], RES[i][1]);
+            n = add(it, n, A_RES, i, F_RAD | (RES[i][0] == W && RES[i][1] == H ? F_ON : 0) | lk, 0, "%dx%d", RES[i][0], RES[i][1]);
         n = SEP(n);
-        n = add(it, n, A_RES_SCREEN, 0, 0, 0, TR("The screen: %dx%d", "Экран: %dx%d"), DisplayWidth(dpy, DefaultScreen(dpy)), DisplayHeight(dpy, DefaultScreen(dpy)));
+        n = add(it, n, A_RES_SCREEN, 0, lk, 0, TR("The screen: %dx%d", "Экран: %dx%d"), DisplayWidth(dpy, DefaultScreen(dpy)), DisplayHeight(dpy, DefaultScreen(dpy)));
         n = add(it, n, A_RES_WIN, 0, fullscr ? F_DIS : 0, 0, "%s", TR("The window size", "Размер окна"));
-        if (sess_w) n = add(it, n, A_RES_SESS, 0, 0, 0, TR("As the session: %dx%d", "Как у сеанса: %dx%d"), sess_w, sess_h);
+        if (sess_w) n = add(it, n, A_RES_SESS, 0, lk, 0, TR("As the session: %dx%d", "Как у сеанса: %dx%d"), sess_w, sess_h);
         n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("A session keeps its size: the new one — after logout", "Сеанс сохраняет размер: новый — после выхода"));
-        break;
+        break; }
     }
     return n;
 }
@@ -1953,7 +1954,13 @@ static void do_action(int a, int arg)
         ser_hand_save(); menus_refresh();
         break;
     case A_FULL: ui_fullscreen(!fullscr); break;
-    case A_FS_RES: fs_res = !fs_res; break;
+    case A_FS_RES:                           /* in full screen already: the monitor's resolution at once */
+        fs_res = !fs_res;
+        if (fs_res && fullscr && !kiosk) {
+            if (!prev_w) { prev_w = W; prev_h = H; }
+            set_resolution(DisplayWidth(dpy, DefaultScreen(dpy)), DisplayHeight(dpy, DefaultScreen(dpy)));
+        }
+        break;
     case A_LANG:
         lang = arg; conf_set("lang", lang == 1 ? "en" : lang == 2 ? "ru" : 0);
         ru = lang ? lang == 2 : ru_env;
