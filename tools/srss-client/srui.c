@@ -1148,11 +1148,15 @@ static int menu_build(int m, int arg, struct mi *it)
         }
         n = SEP(n);
         if (card_cur() >= 0)                 /* which one: the virtual card's name, the reader */
-            n = add(it, n, A_CARD_OUT, 0, 0, "Ctrl+Alt+Shift+C", TR("Remove the card %s", "Вынуть карту %s"),
+            n = add(it, n, A_CARD_OUT, 0, 0, "Ctrl+Alt+Shift+C", TR("Remove the inserted card (%s)", "Извлечь вставленную карту (%s)"),
                     cds[card_cur()].name[0] ? cds[card_cur()].name : cds[card_cur()].tok);
         else if (card_in && card_rdr >= 0 && card_rdr < nrd)
-            n = add(it, n, A_CARD_OUT, 0, 0, "Ctrl+Alt+Shift+C", TR("Remove the card of %s", "Вынуть карту из %s"), rds[card_rdr].name);
-        else n = add(it, n, A_CARD_OUT, 0, card_in ? 0 : F_DIS, "Ctrl+Alt+Shift+C", "%s", TR("Remove the card", "Вынуть карту"));
+            n = add(it, n, A_CARD_OUT, 0, 0, "Ctrl+Alt+Shift+C", TR("Remove the inserted card (reader %s)", "Извлечь вставленную карту (ридер %s)"),
+                    rds[card_rdr].name);
+        else if (card_in)
+            n = add(it, n, A_CARD_OUT, 0, 0, "Ctrl+Alt+Shift+C", TR("Remove the inserted card (%s.%s)", "Извлечь вставленную карту (%s.%s)"), CARD, CARDID);
+        else n = add(it, n, A_CARD_OUT, 0, F_DIS, "Ctrl+Alt+Shift+C", "%s", TR("No card inserted", "Карта не вставлена"));
+        n = SEP(n);
         n = add(it, n, A_NONE, M_NEWTYPE, F_SUB, 0, "%s", TR("Create a card", "Создать карту"));
         n = add(it, n, A_NONE, M_DEL, F_SUB | (ncd ? 0 : F_DIS), 0, "%s", TR("Delete a card", "Удалить карту"));
         break;
