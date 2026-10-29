@@ -1101,9 +1101,10 @@ static int menu_build(int m, int arg, struct mi *it)
         n = add(it, n, A_NONE, M_FDEL, F_SUB | (nfo ? 0 : F_DIS), 0, "%s", TR("Remove a folder from the list", "Убрать каталог из списка"));
         n = SEP(n);
         n = add(it, n, A_USB_AUTO, 0, F_CHK | (usb_auto ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), 0, "%s",
-                TR("Pass drives plugged in to the session", "Передавать вставленные накопители в сеанс"));
+                TR("Pass newly plugged drives to the session", "Передавать в сеанс вновь вставленные накопители"));
         n = add(it, n, A_USB_SINK, 0, F_CHK | (usb_sink ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), 0, "%s",
-                TR("Pulled out while writing: the emulator answers for it", "Вынут при записи — эмулятор отвечает за него"));
+                TR("Prevent a server failure on a sudden drive removal (by faking the drive)",
+                   "Предотвращать сбой сервера обманом при внезапном отключении накопителя"));
         break;
     case M_DRIVES:
         n = drives_items(it, n);
