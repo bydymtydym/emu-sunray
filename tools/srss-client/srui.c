@@ -422,9 +422,15 @@ static void card_put(const char *tok)
     if (card_in) card(0);
     card_set(tok); card(1);
 }
-static void card_insert(int i)
+static void card_out(void)
 {
-    if (i < 0 || i >= ncd || i == card_cur()) return;
+    if (!card_in) return;
+    card(0); card_rdr = -1; ui_msg("%s", TR("Card removed", "Карта вынута"));
+}
+static void card_insert(int i)              /* the inserted one chosen again: removed */
+{
+    if (i < 0 || i >= ncd) return;
+    if (i == card_cur()) { card_out(); return; }
     card_rdr = -1; card_put(cds[i].tok);
     ui_msg(TR("Card inserted: %s", "Карта вставлена: %s"), card_label(i));
 }
@@ -1141,7 +1147,12 @@ static int menu_build(int m, int arg, struct mi *it)
                     TR("Pass the card as is", "Передавать карту как есть"));
         }
         n = SEP(n);
-        n = add(it, n, A_CARD_OUT, 0, card_in ? 0 : F_DIS, "Ctrl+Alt+Shift+C", "%s", TR("Remove the card", "Вынуть карту"));
+        if (card_cur() >= 0)                 /* which one: the virtual card's name, the reader */
+            n = add(it, n, A_CARD_OUT, 0, 0, "Ctrl+Alt+Shift+C", TR("Remove the card %s", "Вынуть карту %s"),
+                    cds[card_cur()].name[0] ? cds[card_cur()].name : cds[card_cur()].tok);
+        else if (card_in && card_rdr >= 0 && card_rdr < nrd)
+            n = add(it, n, A_CARD_OUT, 0, 0, "Ctrl+Alt+Shift+C", TR("Remove the card of %s", "Вынуть карту из %s"), rds[card_rdr].name);
+        else n = add(it, n, A_CARD_OUT, 0, card_in ? 0 : F_DIS, "Ctrl+Alt+Shift+C", "%s", TR("Remove the card", "Вынуть карту"));
         n = add(it, n, A_NONE, M_NEWTYPE, F_SUB, 0, "%s", TR("Create a card", "Создать карту"));
         n = add(it, n, A_NONE, M_DEL, F_SUB | (ncd ? 0 : F_DIS), 0, "%s", TR("Delete a card", "Удалить карту"));
         break;
@@ -1924,7 +1935,7 @@ static void do_action(int a, int arg)
         snprintf(l2, sizeof l2, TR("%s.%s — name (for this list):", "%s.%s — название (для этого списка):"), rds[arg].type, rds[arg].id);
         dlg_open(D_COPYCARD, arg, l, l2, 0);
         break;
-    case A_CARD_OUT: if (card_in) { card(0); card_rdr = -1; ui_msg("%s", TR("Card removed", "Карта вынута")); } break;
+    case A_CARD_OUT: card_out(); break;
     case A_CARD_NEW:
         snprintf(l, sizeof l, TR("New smart card %s (a random number).", "Новая смарт-карта %s (случайный номер)."), CTYPES[arg]);
         dlg_open(D_NEWCARD, arg, l, TR("Name (for this list, e.g. the user):", "Название (для этого списка, например пользователь):"), 0);
