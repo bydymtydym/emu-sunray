@@ -1091,8 +1091,8 @@ static int menu_build(int m, int arg, struct mi *it)
         n = add(it, n, A_PASTE, 0, 0, "Ctrl+Alt+Shift+V", "%s", TR("Pass the clipboard to the session", "Передать содержимое буфера в сеанс"));
         n = add(it, n, A_GET, 0, 0, TR("srcopy in the session", "srcopy в сеансе"), "%s", TR("Get the clipboard of the session…", "Получить содержимое буфера из сеанса…"));
         n = SEP(n);
-        n = add(it, n, A_LSYNC, 0, F_CHK | (lsync ? F_ON : 0), 0, "%s", TR("Session layout follows this computer", "Раскладка сеанса следует за этим компьютером"));
-        n = add(it, n, A_LFLIP, 0, lsync ? 0 : F_DIS, "Ctrl+Alt+Shift+K", "%s", TR("The session layout is the other one (fix)", "Раскладка сеанса — другая (поправить)"));
+        n = add(it, n, A_LSYNC, 0, F_CHK | (lsync ? F_ON : 0), 0, "%s", TR("Synchronize the keyboard layout", "Синхронизировать раскладку"));
+        n = add(it, n, A_LFLIP, 0, lsync ? 0 : F_DIS, "Ctrl+Alt+Shift+K", "%s", TR("Fix a layout synchronization failure", "Исправить сбой синхронизации раскладок"));
         break;
     case M_USB:
         n = drives_items(it, n);
