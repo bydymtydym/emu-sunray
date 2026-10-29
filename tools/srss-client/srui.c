@@ -487,7 +487,7 @@ static void card_delete(int i)
 {
     if (i < 0 || i >= ncd) return;
     if (i == card_cur()) card(0);
-    ui_msg(TR("Card deleted: %s", "Карта удалена: %s"), card_label(i));
+    ui_msg(TR("Virtual card destroyed: %s", "Виртуальная карта уничтожена: %s"), card_label(i));
     memmove(cds + i, cds + i + 1, (ncd - i - 1) * sizeof *cds); ncd--;
     cards_save();
 }
@@ -1157,8 +1157,8 @@ static int menu_build(int m, int arg, struct mi *it)
             n = add(it, n, A_CARD_OUT, 0, 0, "Ctrl+Alt+Shift+C", TR("Remove the inserted card (%s.%s)", "Извлечь вставленную карту (%s.%s)"), CARD, CARDID);
         else n = add(it, n, A_CARD_OUT, 0, F_DIS, "Ctrl+Alt+Shift+C", "%s", TR("No card inserted", "Карта не вставлена"));
         n = SEP(n);
-        n = add(it, n, A_NONE, M_NEWTYPE, F_SUB, 0, "%s", TR("Create a card", "Создать карту"));
-        n = add(it, n, A_NONE, M_DEL, F_SUB | (ncd ? 0 : F_DIS), 0, "%s", TR("Delete a card", "Удалить карту"));
+        n = add(it, n, A_NONE, M_NEWTYPE, F_SUB, 0, "%s", TR("Create a virtual card", "Создать виртуальную карту"));
+        n = add(it, n, A_NONE, M_DEL, F_SUB | (ncd ? 0 : F_DIS), 0, "%s", TR("Destroy a virtual card", "Уничтожить виртуальную карту"));
         break;
     case M_NEWTYPE:
         for (i = 0; i < NCTYPES; i++) n = add(it, n, A_CARD_NEW, i, 0, 0, "%s…", CTYPES[i]);
@@ -1691,7 +1691,7 @@ static void dlg_draw(void)
         XFillRectangle(dpy, dlg.w, ugc, 22 + textw(b), y + 4, 1, fh);
     }
     for (i = 0; i < (dlg.kind == D_INFO ? 1 : 2); i++) {
-        const char *s = i == 0 ? (dlg.kind == D_DELCARD ? TR("Delete", "Удалить") :
+        const char *s = i == 0 ? (dlg.kind == D_DELCARD ? TR("Destroy", "Уничтожить") :
                                   dlg.kind == D_NEWCARD || dlg.kind == D_COPYCARD ? TR("Create", "Создать") :
                                   dlg.kind == D_SERVER ? TR("Connect", "Подключить") :
                                   dlg.kind == D_DIR ? TR("Pass", "Передать") :
@@ -1946,7 +1946,7 @@ static void do_action(int a, int arg)
         break;
     case A_CARD_DEL:
         if (arg < ncd) {
-            snprintf(l, sizeof l, TR("Delete the card %s?", "Удалить карту %s?"), card_label(arg));
+            snprintf(l, sizeof l, TR("Destroy the virtual card %s?", "Уничтожить виртуальную карту %s?"), card_label(arg));
             dlg_open(D_DELCARD, arg, l, TR("Its registration on the server stays.", "Регистрация на сервере останется."), 0);
         }
         break;
