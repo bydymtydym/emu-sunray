@@ -1155,7 +1155,7 @@ static int menu_build(int m, int arg, struct mi *it)
         n = add(it, n, A_FULL, 0, F_CHK | (fullscr ? F_ON : 0), "Ctrl+Alt+Shift+F", "%s", TR("Full screen", "Полный экран"));
         n = add(it, n, A_FS_RES, 0, F_CHK | (fs_res ? F_ON : 0), 0, "%s", TR("Full screen: the resolution of the current monitor", "В полном экране — разрешение текущего монитора"));
         n = SEP(n);
-        n = add(it, n, A_NONE, M_RES, F_SUB, 0, TR("Resolution: %dx%d", "Разрешение: %dx%d"), W, H);
+        n = add(it, n, A_NONE, M_RES, F_SUB, 0, TR("Window size: %dx%d", "Размер окна: %dx%d"), W, H);
         break;
     case M_RES: {                            /* full screen at the monitor's resolution: shown, grey */
         int lk = fullscr && fs_res && !kiosk ? F_DIS : 0;
@@ -1163,7 +1163,7 @@ static int menu_build(int m, int arg, struct mi *it)
             n = add(it, n, A_RES, i, F_RAD | (RES[i][0] == W && RES[i][1] == H ? F_ON : 0) | lk, 0, "%dx%d", RES[i][0], RES[i][1]);
         n = SEP(n);
         n = add(it, n, A_RES_SCREEN, 0, lk, 0, TR("The screen: %dx%d", "Экран: %dx%d"), DisplayWidth(dpy, DefaultScreen(dpy)), DisplayHeight(dpy, DefaultScreen(dpy)));
-        n = add(it, n, A_RES_WIN, 0, fullscr ? F_DIS : 0, 0, "%s", TR("The window size", "Размер окна"));
+        n = add(it, n, A_RES_WIN, 0, fullscr ? F_DIS : 0, 0, "%s", TR("Fit the current window", "По текущему размеру окна"));
         if (sess_w) n = add(it, n, A_RES_SESS, 0, lk, 0, TR("As the session: %dx%d", "Как у сеанса: %dx%d"), sess_w, sess_h);
         n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("A session keeps its size: the new one — after logout", "Сеанс сохраняет размер: новый — после выхода"));
         break; }
@@ -2252,8 +2252,8 @@ static void ui_io(fd_set *rf)
 /* the session repainted less than the screen: it started with another resolution (srclient.c) */
 static void ui_session_size(void)
 {
-    if (sess_w) ui_msg(TR("The session is %dx%d: it started with another resolution (Resolution: as the session)",
-                          "Сеанс %d×%d — запущен с другим разрешением (Разрешение → как у сеанса)"), sess_w, sess_h);
+    if (sess_w) ui_msg(TR("The session is %dx%d: it started with another resolution (Window size: as the session)",
+                          "Сеанс %d×%d — запущен с другим разрешением (Размер окна → как у сеанса)"), sess_w, sess_h);
     menus_refresh(); ui_status_redraw();
 }
 
