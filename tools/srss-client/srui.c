@@ -1285,7 +1285,8 @@ static void ui_status_redraw(void)
     XSetForeground(dpy, ugc, px_bar); XFillRectangle(dpy, top, ugc, 0, y, tw, SH);
     XSetForeground(dpy, ugc, px_line); XDrawLine(dpy, top, ugc, 0, y, tw, y);
     /* left: the server and the terminal's MAC towards it (sn_pick: one per network), the resolution */
-    snprintf(l, sizeof l, "%s%s%s%s%s%s", s ? s->host : "", s ? " (" : "", srvname, s ? ")" : "", SN[0] ? " · " : "", SN[0] ? mac() : "");
+    snprintf(l, sizeof l, "%s%s%s%s%s%s", s ? s->host : "", s ? " (" : "", srvname, s ? ")" : "",
+             SN[0] ? TR(" · pseudo-MAC ", " · псевдо-MAC ") : "", SN[0] ? mac() : "");
     w = 6 + 12 + 6 + textw(l) + 6;
     sb_item_bg(2, 2 + w, H_SRV);
     icon_server(top, 8, y + (SH - 15) / 2, act ? px_green : mock ? px_green : px_red);
@@ -1373,7 +1374,7 @@ static int tip_lines(int kind, char l[][200], int *bold)
             snprintf(l[n++], 200, TR("Up %ld h %02ld min", "Работает %ld ч %02ld мин"), s->up / 3600, s->up / 60 % 60);
             snprintf(l[n++], 200, TR("Announced %.0f s ago", "Анонс %.0f с назад"), now() - s->seen);
         }
-        snprintf(l[n++], 200, TR("Terminal %s: %s", "Терминал %s: %s"), mac(), act || mock ? TR("connected", "подключён") : TR("connecting…", "подключение…"));
+        snprintf(l[n++], 200, TR("Terminal (pseudo-MAC %s): %s", "Терминал (псевдо-MAC %s): %s"), mac(), act || mock ? TR("connected", "подключён") : TR("connecting…", "подключение…"));
     } else if (kind == H_RES) {
         snprintf(l[n++], 200, TR("Resolution %dx%d", "Разрешение %dx%d"), W, H);
         if (sess_w) {
@@ -1860,8 +1861,8 @@ static void do_action(int a, int arg)
                                "Эмулятор Sun Ray DTU (srclient, srusb)"),
                  TR("A software terminal for Sun Ray Server Software 4.0: screen, keyboard, sound, cards, USB drives, folders",
                     "Программный терминал для Sun Ray Server Software 4.0: экран, клавиатура, звук, карты, накопители, каталоги"),
-                 TR("Built " __DATE__ " " __TIME__ "; the terminal's MAC (one per network) is in the status bar",
-                    "Собран " __DATE__ " " __TIME__ "; MAC терминала (свой для каждой сети) — в строке состояния"));
+                 TR("Built " __DATE__ " " __TIME__ "; the terminal's pseudo-MAC (one per network) is in the status bar",
+                    "Собран " __DATE__ " " __TIME__ "; псевдо-MAC терминала (свой для каждой сети) — в строке состояния"));
         break;
     case A_RECONNECT:
         if (!mock) { memset(conns, 0, sizeof conns); cc = act = 0; connect_7009(); }
@@ -2266,8 +2267,8 @@ static void ui_tick(double t)
     }
     if (!usb_tried && !kiosk && !mock && srvname[0] && (SN[0] || sn_busy)) {
         usb_tried = 1; sn_changed = 0;
-        if (sn_busy) ui_warn(TR("Terminal %s is running already on this computer (another window): not connecting",
-                               "Терминал %s уже запущен на этом компьютере (другое окно) — подключения нет"), SN);
+        if (sn_busy) ui_warn(TR("Terminal with pseudo-MAC %s is running already on this computer (another window): not connecting",
+                               "Терминал с псевдо-MAC %s уже запущен на этом компьютере (другое окно) — подключения нет"), mac());
         else { usb_start(argv0); menus_refresh(); ui_status_redraw(); }
     }
     if (usb_restart_t && t >= usb_restart_t && usb_in < 0) {
