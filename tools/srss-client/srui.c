@@ -1943,8 +1943,8 @@ static void do_action(int a, int arg)
                                  "Порт для RS-232 терминала (на сервере — $UTDEVROOT/dev/term/a)."),
                  TR("A path (/dev/pts/3 — e.g. the serial port of a virtual machine), or pty —",
                     "Путь (/dev/pts/3 — например, последовательный порт виртуальной машины) или pty —"),
-                 TR("a new pseudo-terminal for programs of this computer (pty:LINK — with a link), or tcp:HOST:PORT:",
-                    "новый псевдотерминал для программ этого компьютера (pty:ССЫЛКА — со ссылкой), или tcp:ХОСТ:ПОРТ:"));
+                 TR("a new pseudo-terminal for programs of this computer (pty:LINK — with a link), or tcp:HOST:PORT.",
+                    "новый псевдотерминал для программ этого компьютера (pty:ССЫЛКА — со ссылкой), или tcp:ХОСТ:ПОРТ."));
         snprintf(dlg.text, sizeof dlg.text, "pty");
         break;
     case A_SER_DEL:
