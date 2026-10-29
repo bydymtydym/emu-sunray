@@ -119,7 +119,9 @@ static void tip_draw(void);
 
 /* ---------- dialog ---------- */
 enum { D_NEWCARD, D_DELCARD, D_INFO, D_SERVER, D_COPYCARD, D_DIR, D_SERIAL };
-static struct { Window w; XftDraw *d; XIC ic; int open, kind, arg, wd, ht, bx[2]; char text[200], line[3][300]; } dlg;
+static struct { Window w; XftDraw *d; XIC ic; int open, kind, arg, wd, ht, bx[2], tail, s0, fy; char text[200], line[3][300]; } dlg;
+/* dlg.tail: the bytes after the cursor (0: at the end — a text set before is edited from its end);
+   s0, fy: the first byte shown in the field, its top (a click places the cursor) */
 static XIM xim;
 
 static void ui_msg(const char *f, ...) __attribute__((format(printf, 1, 2)));
@@ -1631,6 +1633,22 @@ static void pop_select(int lev, int k)
 }
 
 /* ---------- dialogs ---------- */
+static int u8next(const char *t, int i) { if (t[i]) i++; while ((t[i] & 0xc0) == 0x80) i++; return i; }
+static int u8prev(const char *t, int i) { if (i > 0) i--; while (i > 0 && (t[i] & 0xc0) == 0x80) i--; return i; }
+static int dlg_pos(void)
+{
+    int l = strlen(dlg.text);
+    if (dlg.tail > l) dlg.tail = l;
+    return l - dlg.tail;
+}
+static int dlg_max(void) { return dlg.kind == D_DIR || dlg.kind == D_SERIAL ? 190 : 60; }
+static int dlg_ins(const char *t, int n)          /* at the cursor; 0: no room */
+{
+    int l = strlen(dlg.text), p = dlg_pos();
+    if (l + n >= dlg_max()) return 0;
+    memmove(dlg.text + p + n, dlg.text + p, l - p + 1); memcpy(dlg.text + p, t, n);
+    return 1;
+}
 static void dlg_draw(void)
 {
     int i, y = 14, bw = 104;
@@ -1638,13 +1656,21 @@ static void dlg_draw(void)
     XSetForeground(dpy, ugc, px_line); XDrawRectangle(dpy, dlg.w, ugc, 0, 0, dlg.wd - 1, dlg.ht - 1);
     for (i = 0; i < 3; i++) if (dlg.line[i][0]) { text(dlg.d, &c_text, 16, y, dlg.line[i]); y += fh + 4; }
     if (dlg.kind == D_NEWCARD || dlg.kind == D_SERVER || dlg.kind == D_COPYCARD || dlg.kind == D_DIR || dlg.kind == D_SERIAL) {
-        const char *vt = dlg.text;                       /* a long text: its end */
-        while (*vt && textw(vt) > dlg.wd - 44) { vt++; while ((*vt & 0xc0) == 0x80) vt++; }
-        y += 4;
+        int av = dlg.wd - 44, pos = dlg_pos(), e; char b[200];
+        if (dlg.s0 > pos) dlg.s0 = pos;                  /* shown: from s0, the cursor in the field */
+        for (;;) {
+            memcpy(b, dlg.text + dlg.s0, pos - dlg.s0); b[pos - dlg.s0] = 0;
+            if (dlg.s0 >= pos || textw(b) <= av) break;
+            dlg.s0 = u8next(dlg.text, dlg.s0);
+        }
+        snprintf(b, sizeof b, "%s", dlg.text + dlg.s0); e = strlen(b);
+        while (e > pos - dlg.s0 && textw(b) > av) { e = u8prev(b, e); b[e] = 0; }   /* the end: cut */
+        y += 4; dlg.fy = y;
         XSetForeground(dpy, ugc, px_white); XFillRectangle(dpy, dlg.w, ugc, 16, y, dlg.wd - 32, fh + 8);
         XSetForeground(dpy, ugc, px_blue); XDrawRectangle(dpy, dlg.w, ugc, 16, y, dlg.wd - 33, fh + 7);
-        text(dlg.d, &c_text, 21, y + 4, vt);
-        XFillRectangle(dpy, dlg.w, ugc, 22 + textw(vt), y + 4, 1, fh);
+        text(dlg.d, &c_text, 21, y + 4, b);
+        b[pos - dlg.s0] = 0;
+        XFillRectangle(dpy, dlg.w, ugc, 22 + textw(b), y + 4, 1, fh);
     }
     for (i = 0; i < (dlg.kind == D_INFO ? 1 : 2); i++) {
         const char *s = i == 0 ? (dlg.kind == D_DELCARD ? TR("Delete", "Удалить") :
@@ -1771,7 +1797,6 @@ static void dlg_close(int ok)
     else if (kind == D_SERIAL && t[0]) ser_hand_add(t);
     ui_status_redraw();
 }
-static int dlg_max(void) { return dlg.kind == D_DIR || dlg.kind == D_SERIAL ? 190 : 60; }
 /* paste into the text: CLIPBOARD (Ctrl+V, Shift+Insert; empty — PRIMARY) or PRIMARY (the middle
    button); the answer — SelectionNotify to the dialog (dlg_paste) */
 static void dlg_paste_req(Atom sel)
@@ -1782,16 +1807,15 @@ static void dlg_paste_req(Atom sel)
 }
 static void dlg_paste(XSelectionEvent *s)
 {
-    Atom ty; int fmt; unsigned long nit = 0, rest, i; unsigned char *d = 0; int l = strlen(dlg.text), k;
+    Atom ty; int fmt; unsigned long nit = 0, rest, i; unsigned char *d = 0; int k;
     if (s->property != None && XGetWindowProperty(dpy, dlg.w, s->property, 0, 16384, True, AnyPropertyType,
                                                   &ty, &fmt, &nit, &rest, &d) == Success && d && fmt == 8 && nit) {
         for (i = 0; i < nit && d[i] != '\n' && d[i] != '\r'; i += k) {     /* the first line; whole UTF-8 chars */
             k = d[i] < 0x80 ? 1 : d[i] >= 0xf0 ? 4 : d[i] >= 0xe0 ? 3 : d[i] >= 0xc0 ? 2 : 1;
-            if (i + k > nit || l + k >= dlg_max()) break;
+            if (i + k > nit) break;
             if (d[i] < ' ' || d[i] == 127) continue;
-            memcpy(dlg.text + l, d + i, k); l += k;
+            if (!dlg_ins((char *)d + i, k)) break;
         }
-        dlg.text[l] = 0;
     } else if (s->selection != XA_PRIMARY) dlg_paste_req(XA_PRIMARY);
     if (d) XFree(d);
     dlg_draw();
@@ -1808,14 +1832,15 @@ static void dlg_key(XKeyEvent *e)
         (e->state & ShiftMask && (k == XK_Insert || k == XK_KP_Insert))) {
         dlg_paste_req(XInternAtom(dpy, "CLIPBOARD", False)); return;
     }
-    if (k == XK_BackSpace) {
-        int l = strlen(dlg.text);
-        while (l > 0 && (dlg.text[l - 1] & 0xc0) == 0x80) l--;          /* UTF-8 continuation */
-        if (l > 0) l--;
-        dlg.text[l] = 0;
-    } else if (n > 0 && (unsigned char)b[0] >= ' ' && b[0] != 127 && (int)strlen(dlg.text) + n < dlg_max()) {
-        b[n] = 0;
-        if (!strchr(b, '\t')) strcat(dlg.text, b);
+    {   int p = dlg_pos(), l = strlen(dlg.text), q;
+        if (k == XK_Left || k == XK_KP_Left) dlg.tail = l - u8prev(dlg.text, p);
+        else if (k == XK_Right || k == XK_KP_Right) dlg.tail = l - u8next(dlg.text, p);
+        else if (k == XK_Home || k == XK_KP_Home) dlg.tail = l;
+        else if (k == XK_End || k == XK_KP_End) dlg.tail = 0;
+        else if (k == XK_BackSpace) { q = u8prev(dlg.text, p); memmove(dlg.text + q, dlg.text + p, l - p + 1); }
+        else if (k == XK_Delete || k == XK_KP_Delete) {
+            q = u8next(dlg.text, p); memmove(dlg.text + p, dlg.text + q, l - q + 1); dlg.tail -= q - p;
+        } else if (n > 0 && (unsigned char)b[0] >= ' ' && b[0] != 127 && !memchr(b, '\t', n)) dlg_ins(b, n);
     }
     dlg_draw();
 }
@@ -2150,6 +2175,16 @@ static int ui_event(XEvent *e)
             else if (e->type == KeyPress) dlg_key(&e->xkey);
             else if (e->type == SelectionNotify) dlg_paste(&e->xselection);
             else if (e->type == ButtonPress && e->xbutton.button == Button2) dlg_paste_req(XA_PRIMARY);
+            else if (e->type == ButtonPress && e->xbutton.button == Button1 && dlg.fy && e->xbutton.y >= dlg.fy &&
+                     e->xbutton.y < dlg.fy + fh + 8 && e->xbutton.x >= 16 && e->xbutton.x < dlg.wd - 16) {
+                int i = dlg.s0, j; char c[200];           /* the cursor at the click: the nearest boundary */
+                while (dlg.text[i]) {
+                    j = u8next(dlg.text, i); memcpy(c, dlg.text + dlg.s0, j - dlg.s0); c[j - dlg.s0] = 0;
+                    if (21 + textw(c) > e->xbutton.x + (textw(c + (i - dlg.s0)) / 2)) break;
+                    i = j;
+                }
+                dlg.tail = strlen(dlg.text) - i; dlg_draw();
+            }
             else if (e->type == ButtonPress) {
                 int yb = dlg.ht - 14 - (fh + 10);
                 if (e->xbutton.y >= yb && e->xbutton.y < yb + fh + 10) {
