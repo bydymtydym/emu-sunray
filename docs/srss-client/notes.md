@@ -382,7 +382,9 @@ srclient.
   `tcp:ХОСТ:ПОРТ` — TCP-поток как линия (последовательный порт виртуальной машины: libvirt
   `<serial type='tcp'>`, `<source mode='bind' host='127.0.0.1' service='ПОРТ'/>`, `<protocol type='raw'/>`;
   псевдотерминал libvirt принадлежит пользователю qemu и пользователю эмулятора недоступен), после
-  обрыва — подключение снова через 3 с. Проверено: ВМ с Solaris 10 (второй порт — `devfsadm -i asy`,
+  обрыва — подключение снова через 3 с. В Windows (srusb.exe) — `COM3`, именованный канал
+  `\\.\pipe\ИМЯ` (порт ВМ Hyper-V, VirtualBox) и `tcp:` (см. ui.md, «Windows»).
+  Проверено: ВМ с Solaris 10 (второй порт — `devfsadm -i asy`,
   `/dev/term/b`, ttymon `pmadm -a -p zsmon -s ttyb … ttyadm -l 9600 -d /dev/term/b -T vt100 -s
   /usr/bin/login`), на сервере эмулятора под root `tip -9600 /tmp/SUNWut/units/IEEE802.МАС/dev/term/a` —
   приглашение входа ВМ, вход root (выход из tip — `~.` сразу после Enter). Пока порт на сервере не

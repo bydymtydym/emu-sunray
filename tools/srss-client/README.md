@@ -22,11 +22,12 @@
   MinGW-w64 на Linux (`apt install gcc-mingw-w64-x86-64 gettext`), `srclient-win.sh [КАТАЛОГ]` —
   `srclient.exe` (статический, без DLL), `locale/`, `doc/` (по умолчанию `build/srss-client-win`),
   каталог копируется как есть. Запуск: `srclient.exe [СЕРВЕР]` (нет — сервер из настроек или
-  спросит); настройки, карты (`cards.tsv`) — `%APPDATA%\srclient`; ридеры — `winscard.dll`; нет
-  накопителей, каталогов и RS-232 (srusb — только Linux). Отладочный канал — `-D tcp:ПОРТ`
+  спросит); настройки, карты (`cards.tsv`) — `%APPDATA%\srclient`; ридеры — `winscard.dll`;
+  накопители, каталоги и RS-232 — `srusb.exe` (флешки — с правами администратора, RS-232 — COM-порт,
+  `\\.\pipe\ИМЯ`, `tcp:ХОСТ:ПОРТ`). Отладочный канал — `-D tcp:ПОРТ`
   (127.0.0.1; `srctl.py -s tcp:ПОРТ`). Подробно — `docs/srss-client/ui.md`, «Windows».
 - `srusb.c` — проброс флешек и USB-приводов хоста в сеанс (TCP 7011/7777, как USB-порты DTU; Linux,
-  usbfs): `cc -O2 -o srusb srusb.c`; `sudo srusb -n SN СЕРВЕР` — вставленные после запуска,
+  usbfs; Windows — `srusbw.c`, SPTI, собирает `srclient-win.sh`): `cc -O2 -o srusb srusb.c`; `sudo srusb -n SN СЕРВЕР` — вставленные после запуска,
   `-a` — и уже вставленные, `-d VID:PID|СЕРИЙНЫЙ|3-2` — только эти, `-l` — список. Ярлык запускает его
   сам (`SR_USB=0` — без него).
   - `vdisk.c` (включается в srusb) — каталог хоста как флешка: `-f КАТАЛОГ`, в окне «Накопители →
@@ -35,7 +36,8 @@
     `docs/srss-client/notes.md`, «Каталог хоста как флешка».
 - `srser.c` (включается в srusb) — последовательный порт терминала: `-s /dev/ttyUSB0` (порт хоста) или
   `-s pty` (псевдотерминал, ссылка `$XDG_RUNTIME_DIR/srserial`) или `-s tcp:ХОСТ:ПОРТ` (TCP-поток — например,
-  последовательный порт виртуальной машины); на сервере — `$UTDEVROOT/dev/term/a`.
+  последовательный порт виртуальной машины); на сервере — `$UTDEVROOT/dev/term/a`. Windows (srusb.exe):
+  `COM3`, `\\.\pipe\ИМЯ` (порт виртуальной машины), `tcp:ХОСТ:ПОРТ`.
   В окне — меню «RS-232» (найденные порты, добавленные вручную, выключен), без окна — `SR_SERIAL=…`.
   Подробно — `docs/srss-client/notes.md`, «Последовательный порт», и `docs/srss-client/ui.md`, «RS-232».
 - `sr_client.py`, `srproto.py` — прототип на Python (кадр в PPM, ввод по сценарию `SR_SCRIPT`).

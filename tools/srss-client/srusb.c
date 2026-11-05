@@ -1035,6 +1035,7 @@ int main(int argc, char **argv)
             if (ser_rd || ser_cl < 0) ser_input();
             if (ser_qn || ser_na) ser_flush_out();
         }
+        if (pf[3 + NCL].revents & (POLLHUP | POLLERR)) ser_input();   /* TCP closed by the other end: WSAPoll says HUP, not IN */
 #else
         if (poll(pf, np, 300) < 0 && errno != EINTR) { perror("poll"); break; }
 #endif
