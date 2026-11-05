@@ -7,6 +7,7 @@
  *   sync), USB drives (the drives of this host: pass to the session / give back), Cards (virtual
  *   cards, card readers of this host, create, delete), RS-232 (the serial port of the terminal: off,
  *   a port of this host, one added by hand — a path or a pseudo-terminal), View (full screen, resolution).
+ *   Shortcuts: Keyboard -> Shortcuts… — a window to set one per item (srclient.conf key.ID=…).
  *   Status bar: the server (click: servers, hover: its announcement), the resolution, a message,
  *   the drives icon (click: the drives, hover: their details), the card (click: cards, hover).
  *   USB: srusb -c as a child (stdin: commands, stdout: events). Servers: the SRSS announcements
@@ -23,6 +24,7 @@
 #include <net/if.h>
 #include <glob.h>
 #include <dirent.h>
+#include <ctype.h>
 
 static int ui;                              /* menu and status bar shown (not -K, not full screen) */
 static int ru;                              /* Russian text */
@@ -56,6 +58,7 @@ static char usb_buf[4096]; static int usb_n;
 static pid_t usb_pid; static const char *argv0; static int usb_tried;
 static double usb_restart_t, usb_restart_w; static int usb_restarts;
 static char usb_repass[32][600]; static int nrepass;     /* "/path" — a folder, otherwise sysfs name */
+static int leave_kind;                   /* leaving with drives in the session: 1 another server, 2 exit */
 static int usb_clean;                    /* srusb said "exit": gives everything back, folders' changes applied */
 static void usb_snap(void);
 
@@ -88,7 +91,7 @@ enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_HELP, M_RES, M_DEL, M_SRV
 enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_USB_SINK, A_DIR, A_FOLDER, A_FDEL, A_CARD, A_CARD_OUT,
        A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_RES_SESS, A_FS_RES, A_SRV, A_SRV_OTHER,
        A_RDR, A_RDR_COPY, A_RDR_AUTO, A_RDR_MODE, A_GET, A_ABOUT, A_CODES, A_LANG,
-       A_SER_OFF, A_SER, A_SER_HAND, A_SER_ADD, A_SER_DEL };
+       A_SER_OFF, A_SER, A_SER_HAND, A_SER_ADD, A_SER_DEL, A_CARD_TGL, A_MENU, A_KEYS };
 #define F_SEP 1
 #define F_DIS 2
 #define F_CHK 4                             /* check box */
@@ -103,6 +106,8 @@ static const int mbar[] = { M_DTU, M_KBD, M_USB, M_CARDS, M_RS232, M_VIEW, M_HEL
 #define NMB 7
 static int mbx[NMB + 1];                    /* x of the menu bar titles */
 static const char *mb_title(int i);
+static const char *hk_of(int act);          /* shortcuts: the window of shortcuts, srclient.conf key.* */
+static void keys_open(void);
 static int dtu_shown;                       /* the DTU code in the status bar (held 3 s), 0 — none */
 static void doc_open(int code);
 static const int RES[][2] = { {800, 600}, {1024, 768}, {1280, 720}, {1280, 800}, {1280, 1024},
@@ -263,8 +268,9 @@ static void cards_load(void)
     }
 }
 /* ---------- folders: ~/.config/srclient/folders.tsv, a path per line — a folder passed once stays in
-   the list (srusb vdisk.c makes it a flash drive); a folder gone (deleted, moved) is shown grey ---------- */
-struct fo { char path[600], serial[24]; };
+   the list (srusb vdisk.c makes it a flash drive); a folder gone (deleted, moved) is shown grey.
+   "+/path": in the session when the emulator exited (or died) — passed again at the next start ---------- */
+struct fo { char path[600], serial[24]; int on; };
 static struct fo fos[32]; static int nfo;
 /* the serial number srusb gives the folder (vdisk.c vd_new): FNV-1a 64 of HOSTNAME:/real/path */
 static void folder_serial(const char *p, char *o, int sz)
@@ -288,7 +294,7 @@ static void folders_save(void)
     folders_file(p, sizeof p); mkdir_for(p);
     if (!(f = fopen(p, "w"))) { ui_warn("%s: %s", p, strerror(errno)); return; }
     fprintf(f, "# srclient folders passed as flash drives (srusb): a path per line\n");
-    for (i = 0; i < nfo; i++) fprintf(f, "%s\n", fos[i].path);
+    for (i = 0; i < nfo; i++) fprintf(f, "%s%s\n", fos[i].on ? "+" : "", fos[i].path);
     fclose(f);
 }
 static void folders_load(void)
@@ -300,9 +306,11 @@ static void folders_load(void)
     while (fgets(l, sizeof l, f) && nfo < 32) {
         int c = cont;                        /* a line longer than l: dropped */
         cont = !strchr(l, '\n') && strlen(l) == sizeof l - 1; l[strcspn(l, "\r\n")] = 0;
-        if (c || cont || l[0] != '/' || strlen(l) >= sizeof fos[0].path) continue;
-        snprintf(fos[nfo].path, sizeof fos[nfo].path, "%s", l); folder_serial(l, fos[nfo].serial, sizeof fos[nfo].serial);
-        nfo++;
+        {   int on = l[0] == '+'; char *q = l + on;
+            if (c || cont || q[0] != '/' || strlen(q) >= sizeof fos[0].path) continue;
+            snprintf(fos[nfo].path, sizeof fos[nfo].path, "%s", q); folder_serial(q, fos[nfo].serial, sizeof fos[nfo].serial);
+            fos[nfo].on = on; nfo++;
+        }
     }
     fclose(f);
 }
@@ -313,9 +321,25 @@ static void folder_add(const char *p)
     if (!realpath(p, rp)) snprintf(rp, sizeof rp, "%s", p);
     if (folder_find(rp) >= 0 || nfo >= 32) return;
     snprintf(fos[nfo].path, sizeof fos[nfo].path, "%s", rp); folder_serial(rp, fos[nfo].serial, sizeof fos[nfo].serial);
-    nfo++; folders_save();
+    fos[nfo].on = 0; nfo++; folders_save();
+}
+static void folder_on(const char *p, int on)    /* in the session or not: kept for the next start */
+{
+    int i = folder_find(p);
+    if (i >= 0 && fos[i].on != on) { fos[i].on = on; folders_save(); }
 }
 static int folder_ok(int i) { struct stat st; return stat(fos[i].path, &st) == 0 && S_ISDIR(st.st_mode); }
+static void usb_cmd(const char *f, ...) __attribute__((format(printf, 1, 2)));
+static void folders_repass(void)        /* srusb started: the folders in the session before — again */
+{
+    int i, ch = 0;
+    for (i = 0; i < nfo; i++) {
+        if (!fos[i].on) continue;
+        if (folder_ok(i)) usb_cmd("dir %s", fos[i].path);
+        else { fos[i].on = 0; ch = 1; }      /* gone meanwhile */
+    }
+    if (ch) folders_save();
+}
 static struct ud *folder_ud(int i)
 {
     int k;
@@ -493,7 +517,6 @@ static void card_delete(int i)
 }
 
 /* ---------- srusb ---------- */
-static void usb_cmd(const char *f, ...) __attribute__((format(printf, 1, 2)));
 static void usb_cmd(const char *f, ...)
 {
     char l[1000]; va_list ap; int n;
@@ -638,7 +661,11 @@ static void usb_line(char *l)
     } else if (sscanf(l, "path %63s %n", sys, &off) == 1 && off && (u = ud_find(sys))) {
         snprintf(u->path, sizeof u->path, "%s", l + off);
         folder_add(u->path);                 /* passed (also srusb -f): kept in the list */
+        folder_on(u->path, 1);
     } else if (sscanf(l, "del %63s", sys) == 1 && (u = ud_find(sys))) {
+        /* given back: by the user, the session (logout), another server — not passed at the next
+           start; given back on Exit — passed again */
+        if (!strcmp(u->kind, "dir") && leave_kind != 2) folder_on(u->path, 0);
         if (strstr(l + 4, " gone")) ;           /* the folder is gone: the note said it */
         else if (!strcmp(u->kind, "dir")) ui_msg(TR("%s: given back (the changes are in the folder)", "%s: возвращён (изменения — в каталоге)"), u->name);
         else ui_msg(TR("%s: unplugged", "%s: вынут"), u->name);
@@ -785,7 +812,7 @@ static void server_switch(const char *addr)
 /* leaving (another server, Exit, the window closed) while drives are in the session: they are given
    back first, as with the tick taken off (srusb waits until the session has written all: SRSS aborts
    the drive's I/O once the terminal leaves the server), then it is done; asked again — at once */
-static int leave_kind; static char leave_addr[256]; static double leave_t;   /* 1 server, 2 exit */
+static char leave_addr[256]; static double leave_t;
 #define LEAVE_MAX 600.0                  /* s: then left anyway */
 static int usb_busy(void)
 {
@@ -1025,7 +1052,7 @@ static int servers_items(struct mi *it, int n)
         n = add(it, n, A_SRV, i, F_RAD | (on ? F_ON : 0), k, "%s  %s", svs[i].host, svs[i].addr);
     }
     if (!cur) n = add(it, n, A_NONE, 0, F_RAD | F_ON, TR("no announcements", "без анонса"), "%s", srvname);
-    n = add(it, n, A_SRV_OTHER, 0, 0, 0, "%s", TR("Another server…", "Другой сервер…"));
+    n = add(it, n, A_SRV_OTHER, 0, 0, hk_of(A_SRV_OTHER), "%s", TR("Another server…", "Другой сервер…"));
     return n;
 }
 static int drives_items(struct mi *it, int n)
@@ -1069,7 +1096,7 @@ static int menu_build(int m, int arg, struct mi *it)
         for (i = 0; i < NMB; i++) n = add(it, n, A_NONE, mbar[i], F_SUB, 0, "%s", mb_title(i));
         break;
     case M_HELP:
-        n = add(it, n, A_CODES, 0, 0, 0, "%s", TR("DTU error codes", "Коды ошибок DTU"));
+        n = add(it, n, A_CODES, 0, 0, hk_of(A_CODES), "%s", TR("DTU error codes", "Коды ошибок DTU"));
         n = SEP(n);
         n = add(it, n, A_ABOUT, 0, 0, 0, "%s", TR("About…", "О проекте…"));
         n = SEP(n);
@@ -1086,29 +1113,32 @@ static int menu_build(int m, int arg, struct mi *it)
         n = HDR(n, TR("Servers", "Серверы"));
         n = servers_items(it, n);
         n = SEP(n);
-        n = add(it, n, A_RECONNECT, 0, 0, 0, "%s", TR("Reconnect", "Переподключиться"));
+        n = add(it, n, A_RECONNECT, 0, 0, hk_of(A_RECONNECT), "%s", TR("Reconnect", "Переподключиться"));
         n = SEP(n);
-        n = add(it, n, A_EXIT, 0, 0, 0, "%s", TR("Exit", "Выход"));
+        n = add(it, n, A_EXIT, 0, 0, hk_of(A_EXIT), "%s", TR("Exit", "Выход"));
         break;
     case M_SRV:
         n = servers_items(it, n);
         break;
     case M_KBD:
-        n = add(it, n, A_PASTE, 0, 0, "Ctrl+Alt+Shift+V", "%s", TR("Pass the clipboard to the session", "Передать содержимое буфера в сеанс"));
-        n = add(it, n, A_GET, 0, 0, TR("srcopy in the session", "srcopy в сеансе"), "%s", TR("Get the clipboard of the session…", "Получить содержимое буфера из сеанса…"));
+        n = add(it, n, A_PASTE, 0, 0, hk_of(A_PASTE), "%s", TR("Pass the clipboard to the session", "Передать содержимое буфера в сеанс"));
+        n = add(it, n, A_GET, 0, 0, hk_of(A_GET) ? hk_of(A_GET) : TR("srcopy in the session", "srcopy в сеансе"), "%s",
+                TR("Get the clipboard of the session…", "Получить содержимое буфера из сеанса…"));
         n = SEP(n);
-        n = add(it, n, A_LSYNC, 0, F_CHK | (lsync ? F_ON : 0), 0, "%s", TR("Synchronize the keyboard layout", "Синхронизировать раскладку"));
-        n = add(it, n, A_LFLIP, 0, lsync ? 0 : F_DIS, "Ctrl+Alt+Shift+K", "%s", TR("Fix a layout synchronization failure", "Исправить сбой синхронизации раскладок"));
+        n = add(it, n, A_LSYNC, 0, F_CHK | (lsync ? F_ON : 0), hk_of(A_LSYNC), "%s", TR("Synchronize the keyboard layout", "Синхронизировать раскладку"));
+        n = add(it, n, A_LFLIP, 0, lsync ? 0 : F_DIS, hk_of(A_LFLIP), "%s", TR("Fix a layout synchronization failure", "Исправить сбой синхронизации раскладок"));
+        n = SEP(n);
+        n = add(it, n, A_KEYS, 0, 0, hk_of(A_KEYS), "%s", TR("Shortcuts…", "Горячие клавиши…"));
         break;
     case M_USB:
         n = drives_items(it, n);
         n = SEP(n);
-        n = add(it, n, A_DIR, 0, usb_in < 0 && !mock ? F_DIS : 0, 0, "%s", TR("Pass a folder…", "Передать каталог…"));
+        n = add(it, n, A_DIR, 0, usb_in < 0 && !mock ? F_DIS : 0, hk_of(A_DIR), "%s", TR("Pass a folder…", "Передать каталог…"));
         n = add(it, n, A_NONE, M_FDEL, F_SUB | (nfo ? 0 : F_DIS), 0, "%s", TR("Remove a folder from the list", "Убрать каталог из списка"));
         n = SEP(n);
-        n = add(it, n, A_USB_AUTO, 0, F_CHK | (usb_auto ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), 0, "%s",
+        n = add(it, n, A_USB_AUTO, 0, F_CHK | (usb_auto ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), hk_of(A_USB_AUTO), "%s",
                 TR("Pass newly plugged drives to the session", "Передавать в сеанс вновь вставленные накопители"));
-        n = add(it, n, A_USB_SINK, 0, F_CHK | (usb_sink ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), 0, "%s",
+        n = add(it, n, A_USB_SINK, 0, F_CHK | (usb_sink ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), hk_of(A_USB_SINK), "%s",
                 TR("Prevent a server failure on a sudden drive removal (by faking the drive)",
                    "Предотвращать сбой сервера обманом при внезапном отключении накопителя"));
         break;
@@ -1148,14 +1178,14 @@ static int menu_build(int m, int arg, struct mi *it)
         }
         n = SEP(n);
         if (card_cur() >= 0)                 /* which one: the virtual card's name, the reader */
-            n = add(it, n, A_CARD_OUT, 0, 0, "Ctrl+Alt+Shift+C", TR("Remove the inserted card (%s)", "Извлечь вставленную карту (%s)"),
+            n = add(it, n, A_CARD_OUT, 0, 0, hk_of(A_CARD_TGL), TR("Remove the inserted card (%s)", "Извлечь вставленную карту (%s)"),
                     cds[card_cur()].name[0] ? cds[card_cur()].name : cds[card_cur()].tok);
         else if (card_in && card_rdr >= 0 && card_rdr < nrd)
-            n = add(it, n, A_CARD_OUT, 0, 0, "Ctrl+Alt+Shift+C", TR("Remove the inserted card (reader %s)", "Извлечь вставленную карту (ридер %s)"),
+            n = add(it, n, A_CARD_OUT, 0, 0, hk_of(A_CARD_TGL), TR("Remove the inserted card (reader %s)", "Извлечь вставленную карту (ридер %s)"),
                     rds[card_rdr].name);
         else if (card_in)
-            n = add(it, n, A_CARD_OUT, 0, 0, "Ctrl+Alt+Shift+C", TR("Remove the inserted card (%s.%s)", "Извлечь вставленную карту (%s.%s)"), CARD, CARDID);
-        else n = add(it, n, A_CARD_OUT, 0, F_DIS, "Ctrl+Alt+Shift+C", "%s", TR("No card inserted", "Карта не вставлена"));
+            n = add(it, n, A_CARD_OUT, 0, 0, hk_of(A_CARD_TGL), TR("Remove the inserted card (%s.%s)", "Извлечь вставленную карту (%s.%s)"), CARD, CARDID);
+        else n = add(it, n, A_CARD_OUT, 0, F_DIS, hk_of(A_CARD_TGL), "%s", TR("No card inserted", "Карта не вставлена"));
         n = SEP(n);
         n = add(it, n, A_NONE, M_NEWTYPE, F_SUB, 0, "%s", TR("Create a virtual card", "Создать виртуальную карту"));
         n = add(it, n, A_NONE, M_DEL, F_SUB | (ncd ? 0 : F_DIS), 0, "%s", TR("Destroy a virtual card", "Уничтожить виртуальную карту"));
@@ -1167,8 +1197,8 @@ static int menu_build(int m, int arg, struct mi *it)
         for (i = 0; i < ncd; i++) n = add(it, n, A_CARD_DEL, i, 0, 0, "%s…", card_label(i));
         break;
     case M_VIEW:
-        n = add(it, n, A_FULL, 0, F_CHK | (fullscr ? F_ON : 0), "Ctrl+Alt+Shift+F", "%s", TR("Full screen", "Полный экран"));
-        n = add(it, n, A_FS_RES, 0, F_CHK | (fs_res ? F_ON : 0), 0, "%s", TR("Full screen: the resolution of the current monitor", "В полном экране — разрешение текущего монитора"));
+        n = add(it, n, A_FULL, 0, F_CHK | (fullscr ? F_ON : 0), hk_of(A_FULL), "%s", TR("Full screen", "Полный экран"));
+        n = add(it, n, A_FS_RES, 0, F_CHK | (fs_res ? F_ON : 0), hk_of(A_FS_RES), "%s", TR("Full screen: the resolution of the current monitor", "В полном экране — разрешение текущего монитора"));
         n = SEP(n);
         n = add(it, n, A_NONE, M_RES, F_SUB, 0, TR("Window size: %dx%d", "Размер окна: %dx%d"), W, H);
         break;
@@ -1178,8 +1208,8 @@ static int menu_build(int m, int arg, struct mi *it)
             n = add(it, n, A_RES, i, F_RAD | (RES[i][0] == W && RES[i][1] == H ? F_ON : 0) | lk, 0, "%dx%d", RES[i][0], RES[i][1]);
         n = SEP(n);
         n = add(it, n, A_RES_SCREEN, 0, lk, 0, TR("The screen: %dx%d", "Экран: %dx%d"), DisplayWidth(dpy, DefaultScreen(dpy)), DisplayHeight(dpy, DefaultScreen(dpy)));
-        n = add(it, n, A_RES_WIN, 0, fullscr ? F_DIS : 0, 0, "%s", TR("Fit the current window", "По текущему размеру окна"));
-        if (sess_w) n = add(it, n, A_RES_SESS, 0, lk, 0, TR("As the session: %dx%d", "Как у сеанса: %dx%d"), sess_w, sess_h);
+        n = add(it, n, A_RES_WIN, 0, fullscr ? F_DIS : 0, hk_of(A_RES_WIN), "%s", TR("Fit the current window", "По текущему размеру окна"));
+        if (sess_w) n = add(it, n, A_RES_SESS, 0, lk, hk_of(A_RES_SESS), TR("As the session: %dx%d", "Как у сеанса: %dx%d"), sess_w, sess_h);
         n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("A session keeps its size: the new one — after logout", "Сеанс сохраняет размер: новый — после выхода"));
         break; }
     }
@@ -1863,6 +1893,258 @@ static void dlg_key(XKeyEvent *e)
     dlg_draw();
 }
 
+/* ---------- shortcuts (Keyboard -> Shortcuts…): srclient.conf key.ID=Ctrl+Alt+Shift+V, "" — none,
+   no line — the default. A shortcut needs Ctrl, Alt or Super; its keys are not sent to the session ---------- */
+#define KM_C 1
+#define KM_A 2
+#define KM_S 4
+#define KM_W 8
+#define KM_CAS (KM_C | KM_A | KM_S)
+struct hk { const char *id, *en, *ru; int act, dm; KeySym dk; int m; KeySym k; };
+static struct hk hks[] = {               /* id 0: a section title */
+    { 0, "Server", "Сервер", 0, 0, 0, 0, 0 },
+    { "reconnect", "Reconnect", "Переподключиться", A_RECONNECT, 0, 0, 0, 0 },
+    { "server", "Another server…", "Другой сервер…", A_SRV_OTHER, 0, 0, 0, 0 },
+    { "exit", "Exit", "Выход", A_EXIT, 0, 0, 0, 0 },
+    { 0, "Keyboard", "Клавиатура", 0, 0, 0, 0, 0 },
+    { "paste", "Pass the clipboard to the session", "Передать содержимое буфера в сеанс", A_PASTE, KM_CAS, XK_v, 0, 0 },
+    { "get", "Get the clipboard of the session…", "Получить содержимое буфера из сеанса…", A_GET, 0, 0, 0, 0 },
+    { "lsync", "Synchronize the keyboard layout (on/off)", "Синхронизировать раскладку (вкл./выкл.)", A_LSYNC, 0, 0, 0, 0 },
+    { "lflip", "Fix a layout synchronization failure", "Исправить сбой синхронизации раскладок", A_LFLIP, KM_CAS, XK_k, 0, 0 },
+    { "keys", "Shortcuts…", "Горячие клавиши…", A_KEYS, 0, 0, 0, 0 },
+    { 0, "Storage", "Накопители", 0, 0, 0, 0, 0 },
+    { "folder", "Pass a folder…", "Передать каталог…", A_DIR, 0, 0, 0, 0 },
+    { "auto", "Pass newly plugged drives to the session (on/off)", "Передавать в сеанс вновь вставленные накопители (вкл./выкл.)", A_USB_AUTO, 0, 0, 0, 0 },
+    { "sink", "Prevent a server failure on a sudden drive removal (on/off)", "Предотвращать сбой сервера при внезапном отключении накопителя (вкл./выкл.)", A_USB_SINK, 0, 0, 0, 0 },
+    { 0, "Cards", "Карты", 0, 0, 0, 0, 0 },
+    { "card", "Insert / remove the card", "Вставить / извлечь карту", A_CARD_TGL, KM_CAS, XK_c, 0, 0 },
+    { 0, "Display", "Экран", 0, 0, 0, 0, 0 },
+    { "full", "Full screen (on/off)", "Полный экран (вкл./выкл.)", A_FULL, KM_CAS, XK_f, 0, 0 },
+    { "fsres", "Full screen: the resolution of the current monitor (on/off)", "В полном экране — разрешение текущего монитора (вкл./выкл.)", A_FS_RES, 0, 0, 0, 0 },
+    { "ressess", "Window size: as the session", "Размер окна: как у сеанса", A_RES_SESS, 0, 0, 0, 0 },
+    { "reswin", "Window size: fit the current window", "Размер окна: по текущему размеру окна", A_RES_WIN, 0, 0, 0, 0 },
+    { "menu", "The whole menu at the pointer (also in full screen)", "Всё меню у указателя (и в полном экране)", A_MENU, KM_CAS, XK_m, 0, 0 },
+    { 0, "?", "?", 0, 0, 0, 0, 0 },
+    { "codes", "DTU error codes", "Коды ошибок DTU", A_CODES, 0, 0, 0, 0 },
+};
+#define NHK (int)(sizeof hks / sizeof hks[0])
+static const char *hk_name(int m, KeySym k)     /* Ctrl+Alt+Shift+Super+KEY, "" — none */
+{
+    static char b[4][80]; static int bi; char *o = b[bi++ & 3]; const char *n;
+    o[0] = 0;
+    if (!k) return o;
+    snprintf(o, 80, "%s%s%s%s", m & KM_C ? "Ctrl+" : "", m & KM_A ? "Alt+" : "", m & KM_S ? "Shift+" : "", m & KM_W ? "Super+" : "");
+    if ((n = XKeysymToString(k))) {
+        int l = strlen(o);
+        snprintf(o + l, 80 - l, "%s", n);
+        if (o[l] >= 'a' && o[l] <= 'z') o[l] -= 'a' - 'A';   /* v -> V, space -> Space */
+    }
+    return o;
+}
+static int hk_parse(const char *s, int *m, KeySym *k)   /* 0: not a shortcut */
+{
+    char b[80], *t, *p; int mm = 0;
+    snprintf(b, sizeof b, "%s", s);
+    for (t = b; (p = strchr(t, '+')) && p[1]; t = p + 1) {
+        *p = 0;
+        if (!strcasecmp(t, "Ctrl")) mm |= KM_C; else if (!strcasecmp(t, "Alt")) mm |= KM_A;
+        else if (!strcasecmp(t, "Shift")) mm |= KM_S; else if (!strcasecmp(t, "Super")) mm |= KM_W;
+        else return 0;
+    }
+    if (!t[0]) return 0;
+    if (!t[1] && t[0] >= 'A' && t[0] <= 'Z') t[0] += 'a' - 'A';
+    if (!(*k = XStringToKeysym(t))) { t[0] = tolower((unsigned char)t[0]); *k = XStringToKeysym(t); }
+    if (!*k || !(mm & (KM_C | KM_A | KM_W))) return 0;
+    *m = mm;
+    return 1;
+}
+static void hk_load(void)
+{
+    int i; char k[40], v[80];
+    for (i = 0; i < NHK; i++) {
+        if (!hks[i].id) continue;
+        hks[i].m = hks[i].dm; hks[i].k = hks[i].dk;
+        snprintf(k, sizeof k, "key.%s", hks[i].id);
+        if (conf_get(k, v, sizeof v)) {
+            if (!v[0]) hks[i].m = hks[i].k = 0;
+            else if (!hk_parse(v, &hks[i].m, &hks[i].k)) { hks[i].m = hks[i].dm; hks[i].k = hks[i].dk; }
+        }
+    }
+}
+static void hk_save(int i)               /* the default: no line */
+{
+    char k[40];
+    snprintf(k, sizeof k, "key.%s", hks[i].id);
+    conf_set(k, hks[i].m == hks[i].dm && hks[i].k == hks[i].dk ? 0 : hk_name(hks[i].m, hks[i].k));
+}
+static const char *hk_of(int act)        /* the shortcut of a menu item, 0 — none */
+{
+    int i;
+    for (i = 0; i < NHK; i++) if (hks[i].id && hks[i].act == act && hks[i].k) return hk_name(hks[i].m, hks[i].k);
+    return 0;
+}
+static void do_action(int a, int arg);
+/* a key in the session's window (srclient.c key): a shortcut is done on the press; its press and
+   release are not sent. Kiosk (-K): only those not about the window */
+static int hk_key(KeySym k, int down)
+{
+    int i, m = (shiftmask & 0x11 ? KM_C : 0) | (shiftmask & 0x44 ? KM_A : 0) | (shiftmask & 0x22 ? KM_S : 0) |
+               (shiftmask & 0x88 ? KM_W : 0);
+    if (!(m & (KM_C | KM_A | KM_W))) return 0;
+    if (k >= XK_A && k <= XK_Z) k += XK_a - XK_A;
+    for (i = 0; i < NHK; i++)
+        if (hks[i].id && hks[i].k == k && hks[i].m == m) {
+            int a = hks[i].act;
+            if (down && (!kiosk || a == A_PASTE || a == A_LFLIP || a == A_CARD_TGL)) do_action(a, 0);
+            return 1;
+        }
+    return 0;
+}
+
+/* the window of shortcuts: a row per item (a click on it, or Enter — press the new shortcut;
+   Backspace/Delete — none), "Defaults", "Close" */
+static struct { Window w; XftDraw *d; int open, wd, ht, sel, cap, y0, rh, bw, by, bx[2], note_err; char note[300]; } kw;
+static void keys_draw(void)
+{
+    int i, y, bxw = 260, x2;
+    XSetForeground(dpy, ugc, px_menu); XFillRectangle(dpy, kw.w, ugc, 0, 0, kw.wd, kw.ht);
+    XSetForeground(dpy, ugc, px_line); XDrawRectangle(dpy, kw.w, ugc, 0, 0, kw.wd - 1, kw.ht - 1);
+    text(kw.d, &c_text, 16, 12, TR("Shortcuts: click one (or Enter) and press the new keys; Backspace — none.",
+                                   "Горячие клавиши: щёлкните строку (или Enter) и нажмите новое сочетание; Backspace — без него."));
+    text(kw.d, &c_dim, 16, 12 + fh + 4, TR("A shortcut needs Ctrl, Alt or Super; its keys do not reach the session.",
+                                           "В сочетании нужен Ctrl, Alt или Super; эти клавиши в сеанс не передаются."));
+    x2 = kw.wd - 16 - bxw;
+    for (i = 0, y = kw.y0; i < NHK; i++, y += kw.rh) {
+        if (!hks[i].id) { text_s(kw.d, &c_dim, 16, y + kw.rh - fsh - 1, TR(hks[i].en, hks[i].ru)); continue; }
+        if (i == kw.sel || i == kw.cap) { XSetForeground(dpy, ugc, px_hlbg); XFillRectangle(dpy, kw.w, ugc, 8, y, kw.wd - 16, kw.rh); }
+        text(kw.d, i == kw.sel || i == kw.cap ? &c_hl : &c_text, 28, y + (kw.rh - fh) / 2, TR(hks[i].en, hks[i].ru));
+        XSetForeground(dpy, ugc, i == kw.cap ? px_white : px_bar); XFillRectangle(dpy, kw.w, ugc, x2, y + 1, bxw, kw.rh - 2);
+        XSetForeground(dpy, ugc, i == kw.cap ? px_blue : px_line); XDrawRectangle(dpy, kw.w, ugc, x2, y + 1, bxw - 1, kw.rh - 3);
+        {   const char *t = i == kw.cap ? TR("press the keys…", "нажмите сочетание…") :
+                            hks[i].k ? hk_name(hks[i].m, hks[i].k) : "—";
+            text(kw.d, i == kw.cap || hks[i].k ? &c_text : &c_dim, x2 + 8, y + (kw.rh - fh) / 2, t);
+        }
+    }
+    if (kw.note[0]) text(kw.d, kw.note_err ? &c_err : &c_msg, 16, y + 6, kw.note);
+    for (i = 0; i < 2; i++) {
+        const char *s = i == 0 ? TR("Close", "Закрыть") : TR("Defaults", "По умолчанию");
+        int x = kw.wd - 16 - (i + 1) * kw.bw - i * 8;
+        kw.bx[i] = x;
+        XSetForeground(dpy, ugc, i == 0 ? px_hlbg : px_bar); XFillRectangle(dpy, kw.w, ugc, x, kw.by, kw.bw, fh + 10);
+        XSetForeground(dpy, ugc, px_line); XDrawRectangle(dpy, kw.w, ugc, x, kw.by, kw.bw - 1, fh + 9);
+        text(kw.d, i == 0 ? &c_hl : &c_text, x + (kw.bw - textw(s)) / 2, kw.by + 5, s);
+    }
+}
+static void keys_open(void)
+{
+    XSetWindowAttributes wa; int x, y, rx, ry, i, w = 0, sh = DisplayHeight(dpy, DefaultScreen(dpy)); Window ch;
+    if (kw.open || dlg.open) return;
+    pop_close(0); tip_hide();
+    memset(&kw, 0, sizeof kw); kw.sel = kw.cap = -1;
+    for (i = 0; i < NHK; i++) if (textw(TR(hks[i].en, hks[i].ru)) > w) w = textw(TR(hks[i].en, hks[i].ru));
+    kw.wd = 28 + w + 24 + 260 + 16;
+    i = textw(TR("Shortcuts: click one (or Enter) and press the new keys; Backspace — none.",
+                 "Горячие клавиши: щёлкните строку (или Enter) и нажмите новое сочетание; Backspace — без него.")) + 32;
+    if (i > kw.wd) kw.wd = i;
+    kw.bw = textw(TR("Defaults", "По умолчанию")) + 32; if (kw.bw < 104) kw.bw = 104;
+    kw.rh = fh + 8; kw.y0 = 12 + 2 * (fh + 4) + 8;
+    while (kw.rh > fh + 2 && kw.y0 + NHK * kw.rh + fh + 12 + fh + 10 + 16 > sh - 40) kw.rh--;   /* a small screen */
+    kw.by = kw.y0 + NHK * kw.rh + fh + 16; kw.ht = kw.by + fh + 10 + 14;
+    XTranslateCoordinates(dpy, top, DefaultRootWindow(dpy), 0, 0, &rx, &ry, &ch);
+    x = rx + (tw - kw.wd) / 2; y = ry + (th - kw.ht) / 2;
+    if (y + kw.ht > sh) y = sh - kw.ht;
+    if (y < 0) y = 0;
+    if (x < 0) x = 0;
+    wa.override_redirect = True; wa.background_pixel = px_menu;
+    wa.event_mask = ExposureMask | KeyPressMask | ButtonPressMask;
+    kw.w = XCreateWindow(dpy, DefaultRootWindow(dpy), x, y, kw.wd, kw.ht, 0, depth, InputOutput, vis,
+                         CWOverrideRedirect | CWBackPixel | CWEventMask, &wa);
+    kw.d = XftDrawCreate(dpy, kw.w, vis, DefaultColormap(dpy, DefaultScreen(dpy)));
+    XMapRaised(dpy, kw.w);
+    if (nkeys || shiftmask) { nkeys = 0; shiftmask = 0; if (act) send_kbd(); }
+    XGrabKeyboard(dpy, kw.w, False, GrabModeAsync, GrabModeAsync, CurrentTime);
+    XGrabPointer(dpy, kw.w, False, ButtonPressMask, GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+    kw.open = 1;
+}
+static void keys_close(void)
+{
+    XftDrawDestroy(kw.d); XDestroyWindow(dpy, kw.w);
+    XUngrabKeyboard(dpy, CurrentTime); XUngrabPointer(dpy, CurrentTime);
+    kw.open = 0;
+    menus_refresh();
+}
+static void keys_note(int err, const char *f, ...) __attribute__((format(printf, 2, 3)));
+static void keys_note(int err, const char *f, ...)
+{
+    va_list ap;
+    va_start(ap, f); vsnprintf(kw.note, sizeof kw.note, f, ap); va_end(ap);
+    kw.note_err = err;
+}
+static void keys_set(int i, int m, KeySym k)   /* taken from another item: that one has none */
+{
+    int j;
+    kw.note[0] = 0;
+    if (k) for (j = 0; j < NHK; j++)
+        if (j != i && hks[j].id && hks[j].k == k && hks[j].m == m) {
+            hks[j].m = hks[j].k = 0; hk_save(j);
+            keys_note(0, TR("%s was the shortcut of «%s» — that one has none now", "%s было у «%s» — там теперь без сочетания"),
+                      hk_name(m, k), TR(hks[j].en, hks[j].ru));
+        }
+    hks[i].m = m; hks[i].k = k; hk_save(i);
+}
+static void keys_cap(int i)              /* waiting for the keys of item I */
+{
+    kw.sel = kw.cap = i;
+    keys_note(0, "%s", TR("Press the new shortcut; Esc — cancel, Backspace — none", "Нажмите новое сочетание; Esc — отмена, Backspace — без сочетания"));
+}
+static void keys_step(int d)             /* Up/Down: the next item, not a title */
+{
+    int i = kw.sel, n;
+    for (n = 0; n < NHK; n++) {
+        i = i < 0 ? (d > 0 ? 0 : NHK - 1) : (i + d + NHK) % NHK;
+        if (hks[i].id) { kw.sel = i; return; }
+    }
+}
+static void keys_key(XKeyEvent *e)
+{
+    KeySym k = XkbKeycodeToKeysym(dpy, e->keycode, 0, 0);
+    int m = (e->state & ControlMask ? KM_C : 0) | (e->state & (Mod1Mask | Mod5Mask) ? KM_A : 0) |
+            (e->state & ShiftMask ? KM_S : 0) | (e->state & Mod4Mask ? KM_W : 0);
+    if (IsModifierKey(k) || k == XK_ISO_Level3_Shift || k == XK_Super_L || k == XK_Super_R) return;   /* wait for the key */
+    if (kw.cap >= 0) {
+        int i = kw.cap;
+        if (!m && k == XK_Escape) { kw.cap = -1; kw.note[0] = 0; }
+        else if (!m && (k == XK_BackSpace || k == XK_Delete || k == XK_KP_Delete)) { keys_set(i, 0, 0); kw.cap = -1; }
+        else if (!(m & (KM_C | KM_A | KM_W)))
+            keys_note(1, TR("%s: a shortcut needs Ctrl, Alt or Super (the key itself is for the session)",
+                            "%s: в сочетании нужен Ctrl, Alt или Super (сама клавиша — для сеанса)"), hk_name(m, k));
+        else { keys_set(i, m, k); kw.cap = -1; }
+        keys_draw(); return;
+    }
+    if (k == XK_Escape) { keys_close(); return; }
+    if (k == XK_Up || k == XK_KP_Up) keys_step(-1);
+    else if (k == XK_Down || k == XK_KP_Down) keys_step(1);
+    else if ((k == XK_Return || k == XK_KP_Enter || k == XK_space) && kw.sel >= 0) keys_cap(kw.sel);
+    else if ((k == XK_Return || k == XK_KP_Enter) && kw.sel < 0) { keys_close(); return; }
+    else if ((k == XK_BackSpace || k == XK_Delete || k == XK_KP_Delete) && kw.sel >= 0) keys_set(kw.sel, 0, 0);
+    keys_draw();
+}
+static void keys_click(XButtonEvent *b)
+{
+    int i;
+    if (b->button != Button1) return;
+    if (b->y >= kw.by && b->y < kw.by + fh + 10) {
+        if (b->x >= kw.bx[0] && b->x < kw.bx[0] + kw.bw) { keys_close(); return; }
+        if (b->x >= kw.bx[1] && b->x < kw.bx[1] + kw.bw) {
+            for (i = 0; i < NHK; i++) if (hks[i].id) { hks[i].m = hks[i].dm; hks[i].k = hks[i].dk; hk_save(i); }
+            kw.cap = -1; keys_note(0, "%s", TR("All shortcuts are the defaults", "Все сочетания — по умолчанию"));
+            keys_draw(); return;
+        }
+    }
+    i = b->y >= kw.y0 ? (b->y - kw.y0) / kw.rh : -1;
+    if (i >= 0 && i < NHK && hks[i].id && b->x > 0 && b->x < kw.wd) { keys_cap(i); keys_draw(); }
+}
+
 /* ---------- actions ---------- */
 static void ui_fullscreen(int on);
 static void do_action(int a, int arg)
@@ -1970,6 +2252,9 @@ static void do_action(int a, int arg)
         ser_hand_save(); menus_refresh();
         break;
     case A_FULL: ui_fullscreen(!fullscr); break;
+    case A_CARD_TGL: card(!card_in); break;
+    case A_MENU: if (!kiosk) ui_menu_key(); break;
+    case A_KEYS: keys_open(); break;
     case A_FS_RES:                           /* in full screen already: the monitor's resolution at once */
         fs_res = !fs_res;
         if (fs_res && fullscr && !kiosk) {
@@ -2094,6 +2379,7 @@ static void ui_init(int argc, char **argv)
     XSetLocaleModifiers("");
     if (!(xim = XOpenIM(dpy, 0, 0, 0))) { XSetLocaleModifiers("@im=none"); xim = XOpenIM(dpy, 0, 0, 0); }
     argv0 = argv[0];                         /* srusb: once the server address is known */
+    hk_load();                               /* also kiosk: its shortcuts are the window's */
     if (mock) ui_mock();
     else if (!kiosk) {
         char v[16];
@@ -2221,6 +2507,16 @@ static int ui_event(XEvent *e)
         if (e->type == KeyPress || e->type == KeyRelease || e->type == ButtonPress || e->type == ButtonRelease ||
             e->type == MotionNotify) return 1;
     }
+    if (kw.open) {
+        if (e->xany.window == kw.w) {
+            if (e->type == Expose && !e->xexpose.count) keys_draw();
+            else if (e->type == KeyPress) keys_key(&e->xkey);
+            else if (e->type == ButtonPress) keys_click(&e->xbutton);
+            return 1;
+        }
+        if (e->type == KeyPress || e->type == KeyRelease || e->type == ButtonPress || e->type == ButtonRelease ||
+            e->type == MotionNotify) return 1;
+    }
     if (tip && e->xany.window == tip) { if (e->type == Expose && !e->xexpose.count) tip_draw(); return 1; }
     for (i = 0; i < npop; i++)
         if (e->xany.window == pops[i].w) { if (e->type == Expose && !e->xexpose.count) pop_draw(&pops[i]); return 1; }
@@ -2278,13 +2574,13 @@ static void ui_tick(double t)
     static double last_sb;
     leave_tick(t);
     if (sn_changed && usb_tried && !sn_busy) {        /* another network: srusb with the new SN */
-        sn_changed = 0; usb_stop(); usb_start(argv0); ui_title(); menus_refresh(); ui_status_redraw();
+        sn_changed = 0; usb_stop(); usb_start(argv0); folders_repass(); ui_title(); menus_refresh(); ui_status_redraw();
     }
     if (!usb_tried && !kiosk && !mock && srvname[0] && (SN[0] || sn_busy)) {
         usb_tried = 1; sn_changed = 0;
         if (sn_busy) ui_warn(TR("Terminal with pseudo-MAC %s is running already on this computer (another window): not connecting",
                                "Терминал с псевдо-MAC %s уже запущен на этом компьютере (другое окно) — подключения нет"), mac());
-        else { usb_start(argv0); menus_refresh(); ui_status_redraw(); }
+        else { usb_start(argv0); folders_repass(); menus_refresh(); ui_status_redraw(); }
     }
     if (usb_restart_t && t >= usb_restart_t && usb_in < 0) {
         int k;

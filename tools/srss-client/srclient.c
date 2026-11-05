@@ -20,6 +20,8 @@
  *   Window (srui.c): menu bar and status bar — clipboard, layout, USB drives of this host (srusb),
  *   smart cards (virtual, and the card readers of this host — srpcsc.c, PC/SC), full screen (Ctrl+Alt+Shift+F), resolution; Ctrl+Alt+Shift+M: the menu. -K: kiosk
  *   (full screen at the screen's resolution, no menu). -D SOCKET: debug channel (see dcmd, srctl.py).
+ *   The Ctrl+Alt+Shift+… shortcuts above are the defaults: the window changes them (Keyboard ->
+ *   Shortcuts…, srclient.conf key.*); built with -DNO_UI — these fixed ones.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -618,6 +620,9 @@ static void ui_layout(void);
 static void ui_status_redraw(void);
 static void ui_fullscreen(int on);
 static void ui_menu_key(void);
+#ifndef NO_UI
+static int hk_key(KeySym k, int down);      /* srui.c: the shortcuts (set in the window) */
+#endif
 /* token events on TCP 7009, as a DTU does (dtu-s1.pcap): remove the current token, insert the new */
 /* the window's note on the paste: queued N characters (why 0), cancelled with N left (why: PC_*) */
 enum { PC_QUEUED, PC_KEY, PC_CARD, PC_SESSION, PC_CONN };
@@ -795,6 +800,9 @@ static void key(XKeyEvent *e, int down)
         if (down) shiftmask |= m; else shiftmask &= ~m;
         send_kbd(); return;
     }
+#ifndef NO_UI
+    if (hk_key(k, down)) return;             /* the window's shortcuts (Keyboard -> Shortcuts…) */
+#else
     if (k == XK_k && (shiftmask & 0x01) && (shiftmask & 0x44) && (shiftmask & 0x22)) {
         /* Ctrl+Alt+Shift+K: the session's layout is not the assumed one (reconnect to a session
            left in ru): flip the assumption, then make the session follow the local layout */
@@ -814,6 +822,7 @@ static void key(XKeyEvent *e, int down)
         if (down && !kiosk) { if (k == XK_f) ui_fullscreen(!fullscr); else ui_menu_key(); }
         return;
     }
+#endif
     if (!(c = hidcode(k))) return;
     for (i = 0; i < nkeys && keys[i] != c; i++) ;
     if (down && i == nkeys && nkeys < 6) keys[nkeys++] = c;
