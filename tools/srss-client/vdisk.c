@@ -21,11 +21,13 @@
  * FAT cannot hold (\ / : * ? " < > |, a trailing dot or space), what this host cannot read, a name
  * equal to an earlier one of its directory but for the case.
  */
+#ifndef _WIN32                           /* Windows: srusbw.h */
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <limits.h>
 #include <linux/falloc.h>
 #include <sys/file.h>
+#endif
 
 #define VD_SEC 512
 #define VD_PART 2048ULL                  /* the partition starts here */
@@ -652,7 +654,11 @@ static void vd_sync(struct vdisk *v)
             if (e[j].dir) continue;
             for (k = 0, c = e[j].first; k < m && vd_okcl(v, c); k++, c = vd_fat(v, c)) {
                 if (v->cm[c].kind == VC_OVL)
+#ifdef _WIN32
+                    w_punch(v->ofd, (off_t)(c - 2) * v->cs, v->cs);
+#else
                     fallocate(v->ofd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)(c - 2) * v->cs, v->cs);
+#endif
                 v->cm[c].kind = VC_FILE; v->cm[c].node = j; v->cm[c].idx = k;
             }
         }
@@ -843,12 +849,45 @@ static void vd_free(struct vdisk *v)
     vd_close_fd(v); vd_free_nodes(v);
     free(v->meta); free(v->cm); free(v->buf);
     if (v->ofd >= 0) close(v->ofd);
+#ifdef _WIN32
+    while (v->nlk > 0) CloseHandle((HANDLE)(intptr_t)v->lk[--v->nlk]);
+#else
     while (v->nlk > 0) close(v->lk[--v->nlk]);
+#endif
     free(v);
 }
 /* one folder in one drive: the folder locked exclusive, every folder above it shared - this folder, one
    inside it or one it is inside of, passed already (here or by another srusb, another emulator), do not
    get the lock. A folder above that this user cannot open is not locked */
+#ifdef _WIN32
+/* Windows: named objects of this session instead of flock — "srusb-ex-HASH" of the folder passed,
+   "srusb-in-HASH" of each folder it is inside of (the path case-folded; C: as C:/) */
+static void vd_lkname(wchar_t *nm, const char *kind, const char *p, int k)
+{
+    unsigned long long h = 14695981039346656037ULL; int i;
+    for (i = 0; i < k; i++) { h ^= tolower((unsigned char)p[i]); h *= 1099511628211ULL; }
+    if (k == 2 && p[1] == ':') { h ^= '/'; h *= 1099511628211ULL; }
+    swprintf(nm, 64, L"Local\\srusb-%hs-%016llx", kind, h);
+}
+static int vd_lock(struct vdisk *v)
+{
+    int l = strlen(v->path), k; wchar_t nm[64]; HANDLE h;
+    for (k = 2; k <= l; k++) {                           /* this one, one above it: passed */
+        if (k < l && v->path[k] != '/') continue;
+        vd_lkname(nm, "ex", v->path, k);
+        if ((h = OpenMutexW(SYNCHRONIZE, FALSE, nm))) { CloseHandle(h); return -1; }
+    }
+    vd_lkname(nm, "in", v->path, l);                     /* one inside it: passed */
+    if ((h = OpenMutexW(SYNCHRONIZE, FALSE, nm))) { CloseHandle(h); return -1; }
+    for (k = 2; k <= l && v->nlk < 64; k++) {
+        if (k < l && v->path[k] != '/') continue;
+        if (k == l - 1 && v->path[k] == '/') continue;  /* C:/ */
+        vd_lkname(nm, k == l ? "ex" : "in", v->path, k);
+        if ((h = CreateMutexW(0, FALSE, nm))) v->lk[v->nlk++] = (int)(intptr_t)h;
+    }
+    return 0;
+}
+#else
 static int vd_lock(struct vdisk *v)
 {
     char p[PATH_MAX]; int l = strlen(v->path), k, fd;
@@ -861,6 +900,7 @@ static int vd_lock(struct vdisk *v)
     }
     return 0;
 }
+#endif
 static struct vdisk *vd_new(const char *path)
 {
     struct vdisk *v; char rp[PATH_MAX], od[PATH_MAX]; struct stat s; const char *h, *b; int i, l = 0;
@@ -901,8 +941,17 @@ static struct vdisk *vd_new(const char *path)
     }
     if (!l) memcpy(v->label, "FOLDER", 6);
     /* the overlay: an unnamed file in the cache directory */
+#ifdef _WIN32
+    (void)h;
+    {   wchar_t la[MAX_PATH]; char u[MAX_PATH * 3];       /* %LOCALAPPDATA%\srclient\cache */
+        if (!GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH)) GetTempPathW(MAX_PATH, la);
+        w_utf8(la, u, sizeof u); snprintf(od, sizeof od, "%s/srclient", u); mkdir(od, 0700);
+        snprintf(od, sizeof od, "%s/srclient/cache", u);
+    }
+#else
     if ((h = getenv("XDG_CACHE_HOME")) && *h) snprintf(od, sizeof od, "%s/srclient", h);
     else snprintf(od, sizeof od, "%s/.cache/srclient", getenv("HOME") ? getenv("HOME") : "/tmp");
+#endif
     mkdir(od, 0700);
     if ((v->ofd = open(od, O_TMPFILE | O_RDWR, 0600)) < 0) {
         logm("%s: overlay in %s: %s", rp, od, strerror(errno)); vd_free(v); return 0;
@@ -1032,6 +1081,7 @@ static int vd_test_dump(const char *dir, const char *img)
     vd_free(v);
     return 0;
 }
+#ifndef _WIN32                           /* SEEK_DATA */
 /* srusb -S DIR IMG: IMG (made by -T, then changed by mtools) is what the server wrote: its sectors
    go through the write path, then the changes are applied to DIR */
 static int vd_test_sync(const char *dir, const char *img)
@@ -1063,3 +1113,4 @@ static int vd_test_sync(const char *dir, const char *img)
     vd_free(v);
     return 0;
 }
+#endif

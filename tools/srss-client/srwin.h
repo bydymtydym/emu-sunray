@@ -12,6 +12,7 @@
 #include <iphlpapi.h>
 #include <mmsystem.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <commctrl.h>
 #include <strings.h>
 #include <unistd.h>                           /* getopt */

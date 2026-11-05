@@ -1348,7 +1348,7 @@ static void dcmd(char *l)
     else if (!strcmp(c, "res") && sscanf(rest, "%dx%d", &x, &y) == 2) { res_choose(x, y); dreply("ok"); }
     else if (!strcmp(c, "full")) { ui_fullscreen(atoi(a1)); dreply("ok"); }
 #endif
-#if !defined(NO_UI) && !defined(_WIN32)
+#if !defined(NO_UI)
     else if (!strcmp(c, "usb")) {              /* usb CMD ARG: ARG to the end of the line (a path with spaces) */
         const char *arg = rest + strspn(rest, " "); arg += strcspn(arg, " "); arg += strspn(arg, " ");
         usb_cmd("%s %s", a1, arg); dreply("ok");

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: srclient\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-05 13:22+0300\n"
+"POT-Creation-Date: 2026-11-05 14:00+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -74,143 +74,6 @@ msgid "Virtual card destroyed: %s"
 msgstr ""
 
 #, c-format
-msgid "%s: passed to the session"
-msgstr ""
-
-#, c-format
-msgid "%s: given back to this computer"
-msgstr ""
-
-#, c-format
-msgid "%s: %s (udev rule 70-srusb.rules?)"
-msgstr ""
-
-#, c-format
-msgid "%s: interface %s is not taken: %s"
-msgstr ""
-
-#, c-format
-msgid "%s: mounted on this computer (%s) — not passed"
-msgstr ""
-
-#, c-format
-msgid "%s: not in the session any more (logout?) — given back, pass it again"
-msgstr ""
-
-#, c-format
-msgid ""
-"%s: mounted on this computer (%s) and in use: %s — close them, then pass it"
-msgstr ""
-
-#, c-format
-msgid "%s: no such device"
-msgstr ""
-
-#, c-format
-msgid "%s: not a folder"
-msgstr ""
-
-#, c-format
-msgid ""
-"%s: passed already — this folder, one inside it or the one it is inside of "
-"(maybe by another emulator)"
-msgstr ""
-
-#, c-format
-msgid "%s: passed already"
-msgstr ""
-
-#, c-format
-msgid "%s: plugged in again"
-msgstr ""
-
-#, c-format
-msgid "%s: the folder is gone — given back"
-msgstr ""
-
-#, c-format
-msgid "%s: the folder is gone — the session's changes are NOT saved"
-msgstr ""
-
-#, c-format
-msgid "RS-232: %s: %s"
-msgstr ""
-
-#, c-format
-msgid ""
-"%s: the session's writes are refused — no room for them on this computer (%s)"
-msgstr ""
-
-#, c-format
-msgid "%s: %s new, %s changed, %s moved, %s deleted%s%s"
-msgstr ""
-
-msgid ""
-" (changed on both sides: this computer's kept, the session's — *.from-"
-"session)"
-msgstr ""
-
-msgid " (errors: see the log)"
-msgstr ""
-
-#, c-format
-msgid "Folder %s: in the session as a flash drive"
-msgstr ""
-
-#, c-format
-msgid "%s: on this computer (the drives icon: pass to the session)"
-msgstr ""
-
-#, c-format
-msgid "%s: waiting until the session has written everything — do not unplug"
-msgstr ""
-
-#, c-format
-msgid "%s: stays in the session"
-msgstr ""
-
-#, c-format
-msgid ""
-"The drive was pulled out while the session was writing: %s not written to it"
-msgstr ""
-
-#, c-format
-msgid "%s: given back (the changes are in the folder)"
-msgstr ""
-
-#, c-format
-msgid "%s: unplugged"
-msgstr ""
-
-#, c-format
-msgid "%s: used by another program on this computer (%s) — not passed"
-msgstr ""
-
-#, c-format
-msgid "RS-232: pseudo-terminal %s (link %s)"
-msgstr ""
-
-#, c-format
-msgid "RS-232: %s"
-msgstr ""
-
-#, c-format
-msgid "RS-232: TCP %s connected"
-msgstr ""
-
-msgid "RS-232: off"
-msgstr ""
-
-msgid "srusb stopped: restarting"
-msgstr ""
-
-msgid "srusb exited: restarting (folders' changes not yet applied are lost)"
-msgstr ""
-
-msgid "USB passthrough stopped (srusb exits again and again, see the log)"
-msgstr ""
-
-#, c-format
 msgid "Unknown server: %s"
 msgstr ""
 
@@ -219,15 +82,10 @@ msgid "Connected to %s"
 msgstr ""
 
 #, c-format
-msgid ""
-"Exit: waiting until the session has written to the drives (%d) — Exit again: "
-"at once"
+msgid "RS-232: %s"
 msgstr ""
 
-#, c-format
-msgid ""
-"To %s: waiting until the session has written to the drives (%d) — choose it "
-"again: at once"
+msgid "RS-232: off"
 msgstr ""
 
 #, c-format
@@ -697,6 +555,10 @@ msgstr ""
 msgid "The folder path is too long (%d bytes, at most %d)"
 msgstr ""
 
+#, c-format
+msgid "Folder %s: in the session as a flash drive"
+msgstr ""
+
 msgid "A folder as a flash drive of the session"
 msgstr ""
 
@@ -931,6 +793,156 @@ msgid ""
 msgstr ""
 
 #, c-format
+msgid "%s: passed to the session"
+msgstr ""
+
+#, c-format
+msgid "%s: given back to this computer"
+msgstr ""
+
+#, c-format
+msgid "%s: %s (udev rule 70-srusb.rules?)"
+msgstr ""
+
+#, c-format
+msgid "%s: interface %s is not taken: %s"
+msgstr ""
+
+#, c-format
+msgid "%s: mounted on this computer (%s) — not passed"
+msgstr ""
+
+#, c-format
+msgid "%s: not in the session any more (logout?) — given back, pass it again"
+msgstr ""
+
+#, c-format
+msgid ""
+"%s: mounted on this computer (%s) and in use: %s — close them, then pass it"
+msgstr ""
+
+#, c-format
+msgid "%s: no such device"
+msgstr ""
+
+#, c-format
+msgid "%s: not a folder"
+msgstr ""
+
+#, c-format
+msgid ""
+"%s: passed already — this folder, one inside it or the one it is inside of "
+"(maybe by another emulator)"
+msgstr ""
+
+#, c-format
+msgid "%s: passed already"
+msgstr ""
+
+#, c-format
+msgid "%s: plugged in again"
+msgstr ""
+
+#, c-format
+msgid "%s: the folder is gone — given back"
+msgstr ""
+
+#, c-format
+msgid "%s: the folder is gone — the session's changes are NOT saved"
+msgstr ""
+
+#, c-format
+msgid "RS-232: %s: %s"
+msgstr ""
+
+#, c-format
+msgid ""
+"%s: the session's writes are refused — no room for them on this computer (%s)"
+msgstr ""
+
+#, c-format
+msgid ""
+"%s: passing a drive needs the rights of an administrator — menu Storage, "
+"“Drives: with the rights of an administrator”"
+msgstr ""
+
+#, c-format
+msgid "%s: %s new, %s changed, %s moved, %s deleted%s%s"
+msgstr ""
+
+msgid ""
+" (changed on both sides: this computer's kept, the session's — *.from-"
+"session)"
+msgstr ""
+
+msgid " (errors: see the log)"
+msgstr ""
+
+#, c-format
+msgid "%s: on this computer (the drives icon: pass to the session)"
+msgstr ""
+
+#, c-format
+msgid "%s: waiting until the session has written everything — do not unplug"
+msgstr ""
+
+#, c-format
+msgid "%s: stays in the session"
+msgstr ""
+
+#, c-format
+msgid ""
+"The drive was pulled out while the session was writing: %s not written to it"
+msgstr ""
+
+#, c-format
+msgid "%s: given back (the changes are in the folder)"
+msgstr ""
+
+#, c-format
+msgid "%s: unplugged"
+msgstr ""
+
+#, c-format
+msgid "%s: used by another program on this computer (%s) — not passed"
+msgstr ""
+
+#, c-format
+msgid "RS-232: pseudo-terminal %s (link %s)"
+msgstr ""
+
+#, c-format
+msgid "RS-232: TCP %s connected"
+msgstr ""
+
+msgid "srusb stopped: restarting"
+msgstr ""
+
+msgid "srusb exited: restarting (folders' changes not yet applied are lost)"
+msgstr ""
+
+msgid "USB passthrough stopped (srusb exits again and again, see the log)"
+msgstr ""
+
+#, c-format
+msgid ""
+"Exit: waiting until the session has written to the drives (%d) — Exit again: "
+"at once"
+msgstr ""
+
+#, c-format
+msgid ""
+"To %s: waiting until the session has written to the drives (%d) — choose it "
+"again: at once"
+msgstr ""
+
+msgid "Drives: srusb asks Windows for the rights of an administrator"
+msgstr ""
+
+msgid "Drives: srusb without the rights of an administrator (folders only)"
+msgstr ""
+
+#, c-format
 msgid "Copied from the session: %lu bytes"
 msgstr ""
 
@@ -942,6 +954,9 @@ msgid ""
 "blocks it? Allow srclient.exe incoming connections (UDP)"
 msgstr ""
 
+msgid "Drives: with the rights of an administrator (Windows asks)"
+msgstr ""
+
 msgid "No virtual cards (cards.tsv)"
 msgstr ""
 
@@ -949,6 +964,9 @@ msgid "No card readers"
 msgstr ""
 
 msgid "A card put into a reader goes to the session"
+msgstr ""
+
+msgid "Windows did not give srusb the rights of an administrator: folders only"
 msgstr ""
 
 msgid ""

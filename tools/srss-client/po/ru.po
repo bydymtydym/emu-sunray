@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: srclient\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-05 13:22+0300\n"
+"POT-Creation-Date: 2026-11-05 14:00+0300\n"
 "PO-Revision-Date: 2026-11-05 08:00+0300\n"
 "Last-Translator: emu-sunray\n"
 "Language-Team: Russian\n"
@@ -72,151 +72,6 @@ msgid "Virtual card destroyed: %s"
 msgstr "Виртуальная карта уничтожена: %s"
 
 #, c-format
-msgid "%s: passed to the session"
-msgstr "%s: передан в сеанс"
-
-#, c-format
-msgid "%s: given back to this computer"
-msgstr "%s: возвращён этому компьютеру"
-
-#, c-format
-msgid "%s: %s (udev rule 70-srusb.rules?)"
-msgstr "%s: %s (правило udev 70-srusb.rules?)"
-
-#, c-format
-msgid "%s: interface %s is not taken: %s"
-msgstr "%s: интерфейс %s не занят: %s"
-
-#, c-format
-msgid "%s: mounted on this computer (%s) — not passed"
-msgstr "%s: смонтирован на этом компьютере (%s) — не передан"
-
-#, c-format
-msgid "%s: not in the session any more (logout?) — given back, pass it again"
-msgstr "%s: больше не в сеансе (выход?) — возвращён, передайте снова"
-
-#, c-format
-msgid ""
-"%s: mounted on this computer (%s) and in use: %s — close them, then pass it"
-msgstr ""
-"%s: смонтирован на этом компьютере (%s) и занят: %s — закройте их и "
-"передайте снова"
-
-#, c-format
-msgid "%s: no such device"
-msgstr "%s: нет такого устройства"
-
-#, c-format
-msgid "%s: not a folder"
-msgstr "%s: не каталог"
-
-#, c-format
-msgid ""
-"%s: passed already — this folder, one inside it or the one it is inside of "
-"(maybe by another emulator)"
-msgstr ""
-"%s: уже передан — этот каталог, вложенный в него или внешний (возможно, "
-"другим эмулятором)"
-
-#, c-format
-msgid "%s: passed already"
-msgstr "%s: уже передан"
-
-#, c-format
-msgid "%s: plugged in again"
-msgstr "%s: подключён заново"
-
-#, c-format
-msgid "%s: the folder is gone — given back"
-msgstr "%s: каталога больше нет — возвращён"
-
-#, c-format
-msgid "%s: the folder is gone — the session's changes are NOT saved"
-msgstr "%s: каталога нет — изменения сеанса НЕ сохранены"
-
-#, c-format
-msgid "RS-232: %s: %s"
-msgstr "RS-232: %s: %s"
-
-#, c-format
-msgid ""
-"%s: the session's writes are refused — no room for them on this computer (%s)"
-msgstr ""
-"%s: запись сеанса отклонена — на этом компьютере нет для неё места (%s)"
-
-#, c-format
-msgid "%s: %s new, %s changed, %s moved, %s deleted%s%s"
-msgstr "%s: новых %s, изменено %s, перенесено %s, удалено %s%s%s"
-
-msgid ""
-" (changed on both sides: this computer's kept, the session's — *.from-"
-"session)"
-msgstr ""
-" (изменён с обеих сторон: файл компьютера сохранён, из сеанса — *.from-"
-"session)"
-
-msgid " (errors: see the log)"
-msgstr " (ошибки — в журнале)"
-
-#, c-format
-msgid "Folder %s: in the session as a flash drive"
-msgstr "Каталог %s — в сеансе как флешка"
-
-#, c-format
-msgid "%s: on this computer (the drives icon: pass to the session)"
-msgstr "%s: на этом компьютере (значок накопителей — передать в сеанс)"
-
-#, c-format
-msgid "%s: waiting until the session has written everything — do not unplug"
-msgstr "%s: ждём, пока сеанс допишет, — не вынимайте"
-
-#, c-format
-msgid "%s: stays in the session"
-msgstr "%s: остаётся в сеансе"
-
-#, c-format
-msgid ""
-"The drive was pulled out while the session was writing: %s not written to it"
-msgstr "Накопитель вынут, пока сеанс писал: на него не записано %s"
-
-#, c-format
-msgid "%s: given back (the changes are in the folder)"
-msgstr "%s: возвращён (изменения — в каталоге)"
-
-#, c-format
-msgid "%s: unplugged"
-msgstr "%s: вынут"
-
-#, c-format
-msgid "%s: used by another program on this computer (%s) — not passed"
-msgstr "%s: занят другой программой на этом компьютере (%s) — не передан"
-
-#, c-format
-msgid "RS-232: pseudo-terminal %s (link %s)"
-msgstr "RS-232: псевдотерминал %s (ссылка %s)"
-
-#, c-format
-msgid "RS-232: %s"
-msgstr "RS-232: %s"
-
-#, c-format
-msgid "RS-232: TCP %s connected"
-msgstr "RS-232: TCP %s подключено"
-
-msgid "RS-232: off"
-msgstr "RS-232 выключен"
-
-msgid "srusb stopped: restarting"
-msgstr "srusb остановлен — перезапуск"
-
-msgid "srusb exited: restarting (folders' changes not yet applied are lost)"
-msgstr ""
-"srusb завершился — перезапуск (неперенесённые изменения каталогов потеряны)"
-
-msgid "USB passthrough stopped (srusb exits again and again, see the log)"
-msgstr "Проброс USB остановлен (srusb завершается снова и снова, см. журнал)"
-
-#, c-format
 msgid "Unknown server: %s"
 msgstr "Неизвестный сервер: %s"
 
@@ -225,19 +80,11 @@ msgid "Connected to %s"
 msgstr "Подключение к %s"
 
 #, c-format
-msgid ""
-"Exit: waiting until the session has written to the drives (%d) — Exit again: "
-"at once"
-msgstr ""
-"Выход: ждём, пока сеанс допишет на накопители (%d), — «Выход» ещё раз: сразу"
+msgid "RS-232: %s"
+msgstr "RS-232: %s"
 
-#, c-format
-msgid ""
-"To %s: waiting until the session has written to the drives (%d) — choose it "
-"again: at once"
-msgstr ""
-"Переход на %s: ждём, пока сеанс допишет на накопители (%d), — выбрать ещё "
-"раз: сразу"
+msgid "RS-232: off"
+msgstr "RS-232 выключен"
 
 #, c-format
 msgid "RS-232: %s — a path (/dev/pts/3), pty or tcp:HOST:PORT is needed"
@@ -706,6 +553,10 @@ msgstr "Эмулятор Sun Ray DTU"
 msgid "The folder path is too long (%d bytes, at most %d)"
 msgstr "Слишком длинный путь каталога (%d байт, не больше %d)"
 
+#, c-format
+msgid "Folder %s: in the session as a flash drive"
+msgstr "Каталог %s — в сеансе как флешка"
+
 msgid "A folder as a flash drive of the session"
 msgstr "Каталог — как флешка в сеансе"
 
@@ -959,6 +810,167 @@ msgstr ""
 "подключения нет"
 
 #, c-format
+msgid "%s: passed to the session"
+msgstr "%s: передан в сеанс"
+
+#, c-format
+msgid "%s: given back to this computer"
+msgstr "%s: возвращён этому компьютеру"
+
+#, c-format
+msgid "%s: %s (udev rule 70-srusb.rules?)"
+msgstr "%s: %s (правило udev 70-srusb.rules?)"
+
+#, c-format
+msgid "%s: interface %s is not taken: %s"
+msgstr "%s: интерфейс %s не занят: %s"
+
+#, c-format
+msgid "%s: mounted on this computer (%s) — not passed"
+msgstr "%s: смонтирован на этом компьютере (%s) — не передан"
+
+#, c-format
+msgid "%s: not in the session any more (logout?) — given back, pass it again"
+msgstr "%s: больше не в сеансе (выход?) — возвращён, передайте снова"
+
+#, c-format
+msgid ""
+"%s: mounted on this computer (%s) and in use: %s — close them, then pass it"
+msgstr ""
+"%s: смонтирован на этом компьютере (%s) и занят: %s — закройте их и "
+"передайте снова"
+
+#, c-format
+msgid "%s: no such device"
+msgstr "%s: нет такого устройства"
+
+#, c-format
+msgid "%s: not a folder"
+msgstr "%s: не каталог"
+
+#, c-format
+msgid ""
+"%s: passed already — this folder, one inside it or the one it is inside of "
+"(maybe by another emulator)"
+msgstr ""
+"%s: уже передан — этот каталог, вложенный в него или внешний (возможно, "
+"другим эмулятором)"
+
+#, c-format
+msgid "%s: passed already"
+msgstr "%s: уже передан"
+
+#, c-format
+msgid "%s: plugged in again"
+msgstr "%s: подключён заново"
+
+#, c-format
+msgid "%s: the folder is gone — given back"
+msgstr "%s: каталога больше нет — возвращён"
+
+#, c-format
+msgid "%s: the folder is gone — the session's changes are NOT saved"
+msgstr "%s: каталога нет — изменения сеанса НЕ сохранены"
+
+#, c-format
+msgid "RS-232: %s: %s"
+msgstr "RS-232: %s: %s"
+
+#, c-format
+msgid ""
+"%s: the session's writes are refused — no room for them on this computer (%s)"
+msgstr ""
+"%s: запись сеанса отклонена — на этом компьютере нет для неё места (%s)"
+
+#, c-format
+msgid ""
+"%s: passing a drive needs the rights of an administrator — menu Storage, "
+"“Drives: with the rights of an administrator”"
+msgstr "%s: для передачи накопителя нужны права администратора — меню «Накопители», «Накопители: с правами администратора»"
+
+#, c-format
+msgid "%s: %s new, %s changed, %s moved, %s deleted%s%s"
+msgstr "%s: новых %s, изменено %s, перенесено %s, удалено %s%s%s"
+
+msgid ""
+" (changed on both sides: this computer's kept, the session's — *.from-"
+"session)"
+msgstr ""
+" (изменён с обеих сторон: файл компьютера сохранён, из сеанса — *.from-"
+"session)"
+
+msgid " (errors: see the log)"
+msgstr " (ошибки — в журнале)"
+
+#, c-format
+msgid "%s: on this computer (the drives icon: pass to the session)"
+msgstr "%s: на этом компьютере (значок накопителей — передать в сеанс)"
+
+#, c-format
+msgid "%s: waiting until the session has written everything — do not unplug"
+msgstr "%s: ждём, пока сеанс допишет, — не вынимайте"
+
+#, c-format
+msgid "%s: stays in the session"
+msgstr "%s: остаётся в сеансе"
+
+#, c-format
+msgid ""
+"The drive was pulled out while the session was writing: %s not written to it"
+msgstr "Накопитель вынут, пока сеанс писал: на него не записано %s"
+
+#, c-format
+msgid "%s: given back (the changes are in the folder)"
+msgstr "%s: возвращён (изменения — в каталоге)"
+
+#, c-format
+msgid "%s: unplugged"
+msgstr "%s: вынут"
+
+#, c-format
+msgid "%s: used by another program on this computer (%s) — not passed"
+msgstr "%s: занят другой программой на этом компьютере (%s) — не передан"
+
+#, c-format
+msgid "RS-232: pseudo-terminal %s (link %s)"
+msgstr "RS-232: псевдотерминал %s (ссылка %s)"
+
+#, c-format
+msgid "RS-232: TCP %s connected"
+msgstr "RS-232: TCP %s подключено"
+
+msgid "srusb stopped: restarting"
+msgstr "srusb остановлен — перезапуск"
+
+msgid "srusb exited: restarting (folders' changes not yet applied are lost)"
+msgstr ""
+"srusb завершился — перезапуск (неперенесённые изменения каталогов потеряны)"
+
+msgid "USB passthrough stopped (srusb exits again and again, see the log)"
+msgstr "Проброс USB остановлен (srusb завершается снова и снова, см. журнал)"
+
+#, c-format
+msgid ""
+"Exit: waiting until the session has written to the drives (%d) — Exit again: "
+"at once"
+msgstr ""
+"Выход: ждём, пока сеанс допишет на накопители (%d), — «Выход» ещё раз: сразу"
+
+#, c-format
+msgid ""
+"To %s: waiting until the session has written to the drives (%d) — choose it "
+"again: at once"
+msgstr ""
+"Переход на %s: ждём, пока сеанс допишет на накопители (%d), — выбрать ещё "
+"раз: сразу"
+
+msgid "Drives: srusb asks Windows for the rights of an administrator"
+msgstr "Накопители: srusb запрашивает у Windows права администратора"
+
+msgid "Drives: srusb without the rights of an administrator (folders only)"
+msgstr "Накопители: srusb без прав администратора (только каталоги)"
+
+#, c-format
 msgid "Copied from the session: %lu bytes"
 msgstr "Скопировано из сеанса: %lu байт"
 
@@ -968,7 +980,12 @@ msgstr "Буфер обмена пуст"
 msgid ""
 "Connected, but nothing comes from the server over UDP: Windows Firewall "
 "blocks it? Allow srclient.exe incoming connections (UDP)"
-msgstr "Подключено, но по UDP от сервера ничего не приходит: блокирует брандмауэр Windows? Разрешите srclient.exe входящие подключения (UDP)"
+msgstr ""
+"Подключено, но по UDP от сервера ничего не приходит: блокирует брандмауэр "
+"Windows? Разрешите srclient.exe входящие подключения (UDP)"
+
+msgid "Drives: with the rights of an administrator (Windows asks)"
+msgstr "Накопители: с правами администратора (Windows спросит)"
 
 msgid "No virtual cards (cards.tsv)"
 msgstr "Нет виртуальных карт (cards.tsv)"
@@ -979,10 +996,15 @@ msgstr "Нет ридеров карт"
 msgid "A card put into a reader goes to the session"
 msgstr "Карту, вставленную в ридер, — сразу в сеанс"
 
+msgid "Windows did not give srusb the rights of an administrator: folders only"
+msgstr "Windows не дала srusb права администратора: только каталоги"
+
 msgid ""
 "No screen from the server: Windows Firewall blocks incoming UDP? Allow "
 "srclient.exe"
-msgstr "Нет изображения от сервера: брандмауэр Windows блокирует входящий UDP? Разрешите srclient.exe"
+msgstr ""
+"Нет изображения от сервера: брандмауэр Windows блокирует входящий UDP? "
+"Разрешите srclient.exe"
 
 #, c-format
 msgid "Server: %s"

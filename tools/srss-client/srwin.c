@@ -4,13 +4,15 @@
  * keyboard (scan codes -> USB HID, the layout follows the host's input language), mouse, sound
  * (waveOut), the microphone (waveIn), the clipboard both ways, smart cards (virtual — cards.tsv,
  * readers — winscard.dll, srpcsc.c), full screen. Settings and the log — %APPDATA%\srclient
- * (srclient.conf as on Linux: resolution=, pseudo_mac=, mic=, lang=, server=). No USB drives,
- * folders and RS-232 (srusb is Linux only). Built with MinGW-w64 (srclient-win.sh).
+ * (srclient.conf as on Linux: resolution=, pseudo_mac=, mic=, lang=, server=, usb_admin=). USB
+ * drives and folders — srusb.exe next to the program (srusbw.c; the list and the commands — srdrv.c,
+ * as in the X window); no RS-232. Built with MinGW-w64 (srclient-win.sh).
  */
 #include "sri18n.c"                           /* _(), N_(), the catalogs */
 #include "icons/server.xpm"
 #include "icons/display.xpm"
 #include "icons/mic.xpm"
+#include "icons/flash.xpm"
 #include "icons/card-in.xpm"
 #include "icons/card-out.xpm"
 
@@ -24,11 +26,14 @@ static char msg[400]; static int msg_warn; static double msg_t;
 static char conf_dir[MAX_PATH];
 static int dtu_shown, quit;
 static char server_in[256]; static int server_set;
-enum { H_SRV, H_RES, H_CARD, H_MIC, H_CODE, NH };
+enum { H_SRV, H_RES, H_USB, H_CARD, H_MIC, H_CODE, NH };
 static RECT hr[NH];                           /* the status bar items (empty: not shown) */
 enum { IDM_RECONNECT = 100, IDM_SERVER, IDM_MACNET, IDM_MACTYPE, IDM_MACCLIP, IDM_MIC, IDM_EXIT,
        IDM_PASTE = 200, IDM_LSYNC, IDM_LFLIP, IDM_CARD = 300, IDM_CARDS = 310, IDM_RDRS = 380, IDM_RDRAUTO = 390,
-       IDM_FULL = 400, IDM_RES = 410, IDM_LANG_ENV = 500, IDM_LANG_EN, IDM_LANGS = 510, IDM_ABOUT = 530, IDM_CODES };
+       IDM_FULL = 400, IDM_RES = 410, IDM_LANG_ENV = 500, IDM_LANG_EN, IDM_LANGS = 510, IDM_ABOUT = 530, IDM_CODES,
+       IDM_USB = 600, IDM_FOLDER = 640, IDM_FDEL = 680, IDM_DIR = 720, IDM_USB_AUTO, IDM_USB_SINK, IDM_USB_ADMIN };
+enum { MN_SRV, MN_KBD, MN_USB, MN_CARDS, MN_VIEW, MN_HELP, NMN };   /* the menu bar */
+#define WM_DIR_PICKED (WM_APP + 1)            /* the folder dialog's thread: lParam — the path (malloc'd UTF-8) */
 static const int RES[][2] = { {800, 600}, {1024, 768}, {1280, 720}, {1280, 800}, {1280, 1024},
     {1366, 768}, {1440, 900}, {1600, 900}, {1600, 1200}, {1680, 1050}, {1920, 1080}, {1920, 1200} };
 #define NRES (int)(sizeof RES / sizeof RES[0])
@@ -38,6 +43,7 @@ static struct cd cds[64]; static int ncd;
 static void ui_status_redraw(void);
 static void ui_layout(void);
 static void ui_msg(const char *f, ...);
+static void ui_warn(const char *f, ...);
 static int udp_none(void);
 
 /* UTF-8 <-> UTF-16 (the W calls) */
@@ -95,6 +101,182 @@ static void cards_load(void)                  /* cards.tsv: TYPE.ID<Tab>NAME, as
         ncd++;
     }
     fclose(f);
+}
+
+/* ---------- drives: srusb.exe connects to 127.0.0.1:PORT (-C), its events and our commands go
+   there as lines; the list, the folders, srusb restarted — srdrv.c ---------- */
+static SOCKET usb_lsn = INVALID_SOCKET, usb_sk = INVALID_SOCKET;
+static HANDLE usb_proc;                       /* srusb.exe: given back and gone once usb_sk is closed */
+static char usb_q[8192]; static int usb_qn;   /* the commands before it has connected */
+static int usb_admin;                         /* srusb elevated (usb_admin=1): flash drives, CD/DVD */
+static volatile LONG usb_elev;                /* the elevated start (ShellExecuteEx waits for UAC: a thread) */
+static HANDLE usb_eproc;
+static char admin_sys[64];                    /* the drive that needed it: passed once srusb is elevated */
+static char msg_next[400]; static int blink;
+static void menus_refresh(void) {}            /* the menus are filled when opened */
+static void server_switch(const char *name);
+static int usb_write(const char *l, int n)
+{
+    if (usb_sk == INVALID_SOCKET) {
+        if (usb_lsn == INVALID_SOCKET || usb_qn + n > (int)sizeof usb_q) return -1;
+        memcpy(usb_q + usb_qn, l, n); usb_qn += n; return 0;
+    }
+    if (send(usb_sk, l, n, 0) != n) return -1;
+    return 0;
+}
+static int usb_running(void) { return usb_sk != INVALID_SOCKET || usb_lsn != INVALID_SOCKET; }
+static void folders_file(char *p, int sz) { conf_file(p, sz, "folders.tsv"); }
+/* a path as srusb names the folder (srusbw.h realpath_w): full, '/', the drive letter upper case */
+static int drv_realpath(const char *p, char *o, int sz)
+{
+    WCHAR w[MAX_PATH * 2], f[MAX_PATH * 2]; int n; char *c; DWORD a;
+    if (!MultiByteToWideChar(CP_UTF8, 0, p, -1, w, MAX_PATH * 2)) return 0;
+    for (n = 0; w[n]; n++) if (w[n] == '/') w[n] = '\\';
+    if (!GetFullPathNameW(w, MAX_PATH * 2, f, 0)) return 0;
+    n = wcslen(f);
+    while (n > 3 && f[n - 1] == '\\') f[--n] = 0;
+    if ((a = GetFileAttributesW(f)) == INVALID_FILE_ATTRIBUTES) return 0;
+    if (!WideCharToMultiByte(CP_UTF8, 0, f, -1, o, sz, 0, 0)) return 0;
+    for (c = o; *c; c++) if (*c == '\\') *c = '/';
+    if (o[0] && o[1] == ':') o[0] = toupper((unsigned char)o[0]);
+    return 1;
+}
+static int drv_isdir(const char *p)
+{
+    WCHAR w[MAX_PATH * 2]; DWORD a;
+    if (!MultiByteToWideChar(CP_UTF8, 0, p, -1, w, MAX_PATH * 2)) return 0;
+    a = GetFileAttributesW(w);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+static const char *home_dir(void)             /* %USERPROFILE% as srusb writes paths: C:/Users/… */
+{
+    static char h[MAX_PATH * 3]; WCHAR w[MAX_PATH]; char *c;
+    if (!h[0] && GetEnvironmentVariableW(L"USERPROFILE", w, MAX_PATH)) {
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, h, sizeof h, 0, 0);
+        for (c = h; *c; c++) if (*c == '\\') *c = '/';
+        if (h[0] && h[1] == ':') h[0] = toupper((unsigned char)h[0]);
+    }
+    return h[0] ? h : 0;
+}
+static void drv_tip_changed(void) { if (htip) SendMessageW(htip, TTM_UPDATE, 0, 0); }
+static void drv_needadmin(const char *sys) { snprintf(admin_sys, sizeof admin_sys, "%s", sys); }
+static void fmt_size(unsigned long long b, char *o, int sz)
+{
+    if (!b) { snprintf(o, sz, "%s", _("no medium")); return; }
+    if (b >= 1000000000ULL) snprintf(o, sz, "%.1f %s", b / 1e9, _("GB"));
+    else snprintf(o, sz, "%.0f %s", b / 1e6, _("MB"));
+    if (ru) { char *p = strchr(o, '.'); if (p) *p = ','; }
+}
+static void mkdir_for(const char *f) { (void)f; }   /* %APPDATA%\srclient: made at start */
+#include "srdrv.c"
+
+static DWORD WINAPI usb_elevate(LPVOID a)     /* ShellExecuteEx "runas": UAC asks; the window works on */
+{
+    WCHAR *x = a, *args = x + wcslen(x) + 1; SHELLEXECUTEINFOW se;
+    memset(&se, 0, sizeof se); se.cbSize = sizeof se; se.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    se.lpVerb = L"runas"; se.lpFile = x; se.lpParameters = args; se.nShow = SW_HIDE;
+    if (ShellExecuteExW(&se)) { usb_eproc = se.hProcess; InterlockedExchange(&usb_elev, 2); }
+    else InterlockedExchange(&usb_elev, 3);   /* refused (or no UAC) */
+    free(a);
+    return 0;
+}
+static void usb_stop(void)
+{
+    if (usb_sk != INVALID_SOCKET) closesocket(usb_sk);   /* srusb gives the drives back and exits */
+    if (usb_lsn != INVALID_SOCKET) closesocket(usb_lsn);
+    usb_sk = usb_lsn = INVALID_SOCKET; nud = 0; usb_qn = 0; usb_n = 0;
+    if (usb_proc) { WaitForSingleObject(usb_proc, 10000); CloseHandle(usb_proc); usb_proc = 0; }
+}
+static void usb_start(const char *a0)
+{
+    WCHAR exe[MAX_PATH], *s, args[1200], *buf; char lg[MAX_PATH + 40]; const char *e = getenv("SR_USB"), *pp = getenv("SR_USB_PORT");
+    struct sockaddr_in a; int al = sizeof a; u_long nb = 1;
+    (void)a0;
+    if (e && !strcmp(e, "0")) return;
+    GetModuleFileNameW(0, exe, MAX_PATH);
+    if ((s = wcsrchr(exe, '\\'))) wcscpy(s + 1, L"srusb.exe");
+    if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) { fprintf(stderr, "no %ls: USB passthrough off\n", exe); return; }
+    usb_lsn = socket(AF_INET, SOCK_STREAM, 0);
+    memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (usb_lsn == INVALID_SOCKET || bind(usb_lsn, (struct sockaddr *)&a, sizeof a) || listen(usb_lsn, 1) ||
+        getsockname(usb_lsn, (struct sockaddr *)&a, &al)) {
+        if (usb_lsn != INVALID_SOCKET) closesocket(usb_lsn);
+        usb_lsn = INVALID_SOCKET; return;
+    }
+    ioctlsocket(usb_lsn, FIONBIO, &nb);
+    conf_file(lg, sizeof lg, "srusb.log");
+    swprintf(args, 1200, L"-c -C %d -L \"%hs\" -n %hs%ls%hs %hs", ntohs(a.sin_port), lg, SN, pp ? L" -p " : L"", pp ? pp : "", srvname);
+    usb_qn = 0;
+    if (usb_admin) {
+        int n = wcslen(exe) + 1;
+        buf = malloc((n + wcslen(args) + 1) * sizeof *buf); wcscpy(buf, exe); wcscpy(buf + n, args);
+        InterlockedExchange(&usb_elev, 1);
+        CloseHandle(CreateThread(0, 0, usb_elevate, buf, 0, 0));
+    } else {
+        STARTUPINFOW si; PROCESS_INFORMATION pi; WCHAR cl[1500];
+        memset(&si, 0, sizeof si); si.cb = sizeof si;
+        swprintf(cl, 1500, L"\"%ls\" %ls", exe, args);
+        if (CreateProcessW(exe, cl, 0, 0, FALSE, CREATE_NO_WINDOW, 0, 0, &si, &pi)) { CloseHandle(pi.hThread); usb_proc = pi.hProcess; }
+        else { closesocket(usb_lsn); usb_lsn = INVALID_SOCKET; fprintf(stderr, "srusb.exe: error %lu\n", GetLastError()); return; }
+    }
+    usb_cmd("auto %d", usb_auto);
+    usb_cmd("sink %d", usb_sink);
+}
+static void usb_accept(void)                  /* srusb has connected: the commands queued meanwhile */
+{
+    SOCKET k = accept(usb_lsn, 0, 0); u_long nb = 1; int one = 1;
+    if (k == INVALID_SOCKET) return;
+    closesocket(usb_lsn); usb_lsn = INVALID_SOCKET; usb_sk = k;
+    ioctlsocket(usb_sk, FIONBIO, &nb); setsockopt(usb_sk, IPPROTO_TCP, TCP_NODELAY, (char *)&one, sizeof one);
+    if (usb_qn) send(usb_sk, usb_q, usb_qn, 0);
+    usb_qn = 0;
+}
+static void usb_read(void)
+{
+    int n = recv(usb_sk, usb_buf + usb_n, sizeof usb_buf - 1 - usb_n, 0);
+    if (n == 0 || (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK)) {
+        closesocket(usb_sk); usb_sk = INVALID_SOCKET;
+        if (usb_proc) { CloseHandle(usb_proc); usb_proc = 0; }
+        usb_lost(); return;
+    }
+    if (n > 0) usb_feed(n);
+}
+static void usb_admin_set(int on)             /* srusb again, elevated or not: what is passed — again */
+{
+    usb_admin = on; conf_set("usb_admin", on ? "1" : 0);
+    usb_snap();
+    if (on && admin_sys[0] && nrepass < 32) snprintf(usb_repass[nrepass++], 600, "%s", admin_sys);
+    admin_sys[0] = 0;
+    usb_clean = 1;                            /* not a crash */
+    usb_stop(); usb_start(0);
+    {   int k; for (k = 0; k < nrepass; k++) if (path_abs(usb_repass[k])) { usb_cmd("dir %s", usb_repass[k]); usb_repass[k][0] = 0; } }
+    usb_clean = 0;
+    ui_msg("%s", on ? _("Drives: srusb asks Windows for the rights of an administrator") : _("Drives: srusb without the rights of an administrator (folders only)"));
+    ui_status_redraw();
+}
+static DWORD WINAPI dir_thread(LPVOID a)      /* the folder dialog: modal, so a thread of its own */
+{
+    BROWSEINFOW bi; LPITEMIDLIST il; WCHAR w[MAX_PATH]; char *u;
+    (void)a;
+    CoInitializeEx(0, COINIT_APARTMENTTHREADED);
+    memset(&bi, 0, sizeof bi); bi.hwndOwner = hw; bi.lpszTitle = wz(_("A folder as a flash drive of the session"));
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    if ((il = SHBrowseForFolderW(&bi))) {
+        if (SHGetPathFromIDListW(il, w) && (u = malloc(MAX_PATH * 3))) {
+            WideCharToMultiByte(CP_UTF8, 0, w, -1, u, MAX_PATH * 3, 0, 0);
+            PostMessageW(hw, WM_DIR_PICKED, 0, (LPARAM)u);
+        }
+        CoTaskMemFree(il);
+    }
+    CoUninitialize();
+    return 0;
+}
+static void dir_pass(const char *p)
+{
+    char rp[600];
+    if (!drv_realpath(p, rp, sizeof rp)) { ui_msg(_("%s: no such folder"), p); return; }
+    folder_add(rp);
+    usb_cmd("dir %s", rp);
 }
 
 /* ---------- the screen ---------- */
@@ -396,7 +578,7 @@ static int win_key_name(const char *n, int *mods)
 
 /* ---------- the status bar: icons at the left, then a separator and the text ---------- */
 struct xi { char **x; int w, h, nc, ok; unsigned rgb[16]; char none[16], sym[16]; unsigned char *ix; };
-static struct xi xi_srv = { xpm_server }, xi_disp = { xpm_display }, xi_mic = { xpm_mic },
+static struct xi xi_srv = { xpm_server }, xi_disp = { xpm_display }, xi_mic = { xpm_mic }, xi_flash = { xpm_flash },
                  xi_cin = { xpm_card_in }, xi_cout = { xpm_card_out };
 static int xi_parse(struct xi *c)             /* XPM, 1 character a pixel (icons/NAME.xpm) */
 {
@@ -451,6 +633,8 @@ static void status_layout(void)
     y = c.bottom - SH; x = 2;
     SetRect(&hr[H_SRV], x, y, x + 24, c.bottom); x += 26;
     SetRect(&hr[H_RES], x, y, x + 30, c.bottom); x += 32;
+    {   int i2, any = 0; for (i2 = 0; i2 < nud; i2++) any += uds[i2].passed;
+        SetRect(&hr[H_USB], x, y, x + 34 + (any ? 12 : 0), c.bottom); x += 36 + (any ? 12 : 0); }
     SetRect(&hr[H_CARD], x, y, x + 32, c.bottom); x += 34;
     if (mic_live) { SetRect(&hr[H_MIC], x, y, x + 22, c.bottom); x += 24; }
     if (dtu_shown) SetRect(&hr[H_CODE], x + 8, y, x + 8 + 110, c.bottom);
@@ -474,6 +658,17 @@ static void status_paint(HDC dc)
     MoveToEx(dc, 0, y, 0); LineTo(dc, c.right, y);
     xi_draw(dc, &xi_srv, hr[H_SRV].left + 6, y + (SH - 16) / 2, act || mock ? C_GREEN : tconnecting ? C_ORANGE : C_RED);
     xi_draw(dc, &xi_disp, hr[H_RES].left + 6, y + (SH - 14) / 2, sess_w ? C_ORANGE : C_BLUE);
+    {   int i, any = 0, a = ACT_IDLE;            /* blinking green — transfers, orange — a folder syncing */
+        for (i = 0; i < nud; i++) if (uds[i].passed) { any++; if (uds[i].act > a) a = uds[i].act; }
+        xi_draw(dc, &xi_flash, hr[H_USB].left + 6, y + (SH - 12) / 2, !usb_running() ? C_LINE :
+                a && blink ? (a == ACT_IO ? C_GREEN : C_ORANGE) : any ? C_BLUE : C_GREY);
+        if (any) {
+            char t[8]; RECT q; HFONT f0 = SelectObject(dc, ufont);
+            snprintf(t, sizeof t, "%d", any); SetBkMode(dc, TRANSPARENT); SetTextColor(dc, rgbc(C_TEXT));
+            SetRect(&q, hr[H_USB].left + 32, y, hr[H_USB].right, c.bottom);
+            DrawTextA(dc, t, -1, &q, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX); SelectObject(dc, f0);
+        }
+    }
     xi_draw(dc, card_in ? &xi_cin : &xi_cout, hr[H_CARD].left + 6, y + (SH - 13) / 2, card_rdr >= 0 ? C_BLUE : C_GREY);
     x = hr[H_CARD].right + 2;
     if (mic_live) { xi_draw(dc, &xi_mic, hr[H_MIC].left + 6, y + (SH - 16) / 2, mic_on && mic_fd >= 0 ? C_RED : C_GREY); x = hr[H_MIC].right + 2; }
@@ -527,6 +722,35 @@ static WCHAR *tip_text(int kind)              /* the tooltip of a status bar ite
         if (sess_w) n += snprintf(t + n, sizeof t - n, "\n"), n += snprintf(t + n, sizeof t - n, _("The session: %dx%d (started with another resolution)"), sess_w, sess_h);
         n += snprintf(t + n, sizeof t - n, "\n%s", _("A session keeps the resolution it started with;"));
         n += snprintf(t + n, sizeof t - n, "\n%s", _("a new one applies after logout. Click: choose"));
+    } else if (kind == H_USB) {
+        int i; char sz[40];
+        if (!usb_running()) n += snprintf(t + n, sizeof t - n, "%s", _("USB passthrough is off (srusb)"));
+        else if (!nud && !nfo) n += snprintf(t + n, sizeof t - n, "%s", _("No USB drives on this computer"));
+        for (i = 0; i < nud && n < (int)sizeof t - 300; i++) {
+            if (!strcmp(uds[i].kind, "dir")) continue;
+            fmt_size(uds[i].size, sz, sizeof sz);
+            n += snprintf(t + n, sizeof t - n, "%s%s%s — %s%s\n", n ? "\n" : "", uds[i].name, !strcmp(uds[i].kind, "cd") ? " (CD/DVD)" : "",
+                          uds[i].passed ? _("in the session") : _("on this computer"),
+                          uds[i].passed && uds[i].drain ? _(": waiting until the session has written everything — do not unplug") :
+                          uds[i].passed && uds[i].act == ACT_IO ? _(": transfers") : "");
+            n += snprintf(t + n, sizeof t - n, _("    serial %s  ·  %s"), uds[i].serial[0] ? uds[i].serial : "—", uds[i].vp);
+            n += snprintf(t + n, sizeof t - n, ", %s", sz);
+        }
+        for (i = 0; i < nfo && n < (int)sizeof t - 300; i++) {
+            const char *as[] = { "", _(": transfers"), _(": the session's changes are being written to the folder"),
+                                 _(": being plugged in again (the folder has changed)") };
+            struct ud *u = folder_ud(i);
+            if (n) n += snprintf(t + n, sizeof t - n, "\n");
+            if (u && u->passed) {
+                fmt_size(u->size, sz, sizeof sz);
+                n += snprintf(t + n, sizeof t - n, _("%s (folder) — in the session%s"), folder_show(i),
+                              u->drain ? _(": given back once the session has written everything") : as[u->act & 3]);
+                n += snprintf(t + n, sizeof t - n, "\n"); n += snprintf(t + n, sizeof t - n, _("    serial %s  ·  volume %s"), fos[i].serial, sz);
+            } else {
+                n += snprintf(t + n, sizeof t - n, _("%s (folder) — %s"), folder_show(i), folder_ok(i) ? _("on this computer") : _("no such folder"));
+                n += snprintf(t + n, sizeof t - n, "\n"); n += snprintf(t + n, sizeof t - n, _("    serial %s"), fos[i].serial);
+            }
+        }
     } else if (kind == H_CARD) {
         if (!card_in) n += snprintf(t + n, sizeof t - n, "%s", _("No card in the terminal"));
         else if (card_rdr >= 0) n += snprintf(t + n, sizeof t - n, _("Physical card: %s"), rds[card_rdr].name),
@@ -576,7 +800,7 @@ static void menu_fill(HMENU m, int which)
     int i; char t[300];
     while (GetMenuItemCount(m) > 0) DeleteMenu(m, 0, MF_BYPOSITION);
     switch (which) {
-    case 0:
+    case MN_SRV:
         mitem(m, IDM_RECONNECT, 0, _("Reconnect"), 0);
         mitem(m, IDM_SERVER, 0, _("Another server…"), 0);
         AppendMenuW(m, MF_SEPARATOR, 0, 0);
@@ -588,12 +812,45 @@ static void menu_fill(HMENU m, int which)
         AppendMenuW(m, MF_SEPARATOR, 0, 0);
         mitem(m, IDM_EXIT, 0, _("Exit"), 0);
         break;
-    case 1:
+    case MN_KBD:
         mitem(m, IDM_PASTE, 0, _("Pass the clipboard to the session"), "Ctrl+Alt+Shift+V");
         mitem(m, IDM_LSYNC, lsync ? MF_CHECKED : 0, _("Synchronize the keyboard layout"), 0);
         mitem(m, IDM_LFLIP, lsync ? 0 : MF_GRAYED, _("Fix a layout synchronization failure"), "Ctrl+Alt+Shift+K");
         break;
-    case 2:
+    case MN_USB: {
+        int g, k = 0; char sz[40];
+        mitem(m, 0, MF_GRAYED, _("USB drives of this computer"), 0);
+        for (i = 0; i < nud; i++) k += strcmp(uds[i].kind, "dir") != 0;
+        if (!usb_running()) mitem(m, 0, MF_GRAYED, _("USB passthrough is off (srusb)"), 0);
+        else if (!k) mitem(m, 0, MF_GRAYED, _("No USB drives on this computer"), 0);
+        for (g = 0; g < 2; g++) {                /* flash drives, then CD/DVD under their own title */
+            int any = 0;
+            for (i = 0; i < nud && i < 32; i++) {
+                if (!strcmp(uds[i].kind, "dir") || (g == 1) != !strcmp(uds[i].kind, "cd")) continue;
+                if (!any++ && g) { AppendMenuW(m, MF_SEPARATOR, 0, 0); mitem(m, 0, MF_GRAYED, _("USB CD/DVD drives"), 0); }
+                fmt_size(uds[i].size, sz, sizeof sz);
+                snprintf(t, sizeof t, "%s%s", uds[i].name, uds[i].passed && uds[i].drain ? _(" — waiting until the session has written") : "");
+                mitem(m, IDM_USB + i, uds[i].passed && !uds[i].drain ? MF_CHECKED : 0, t, sz);
+            }
+        }
+        if (nfo) { AppendMenuW(m, MF_SEPARATOR, 0, 0); mitem(m, 0, MF_GRAYED, _("Folders of this computer"), 0); }
+        for (i = 0; i < nfo && i < 32; i++) {
+            struct ud *u = folder_ud(i); int ok = folder_ok(i), on = u && u->passed, dr = on && u->drain;
+            snprintf(t, sizeof t, "%s%s%s", folder_show(i), ok ? "" : _(" (no folder)"), dr ? _(" — waiting until the session has written") : "");
+            mitem(m, IDM_FOLDER + i, (on && !dr ? MF_CHECKED : 0) | ((!ok && !on) || !usb_running() ? MF_GRAYED : 0), t, fos[i].serial);
+        }
+        AppendMenuW(m, MF_SEPARATOR, 0, 0);
+        mitem(m, IDM_DIR, usb_running() ? 0 : MF_GRAYED, _("Pass a folder…"), 0);
+        {   HMENU d = CreatePopupMenu();
+            for (i = 0; i < nfo && i < 32; i++) mitem(d, IDM_FDEL + i, 0, folder_show(i), 0);
+            AppendMenuW(m, MF_POPUP | MF_STRING | (nfo ? 0 : MF_GRAYED), (UINT_PTR)d, wz(_("Remove a folder from the list")));
+        }
+        AppendMenuW(m, MF_SEPARATOR, 0, 0);
+        mitem(m, IDM_USB_AUTO, (usb_auto ? MF_CHECKED : 0) | (usb_running() ? 0 : MF_GRAYED), _("Pass newly plugged drives to the session"), 0);
+        mitem(m, IDM_USB_SINK, (usb_sink ? MF_CHECKED : 0) | (usb_running() ? 0 : MF_GRAYED), _("Prevent a server failure on a sudden drive removal (by faking the drive)"), 0);
+        mitem(m, IDM_USB_ADMIN, usb_admin ? MF_CHECKED : 0, _("Drives: with the rights of an administrator (Windows asks)"), 0);
+        break; }
+    case MN_CARDS:
         mitem(m, IDM_CARD, CARD[0] || ncd ? 0 : MF_GRAYED, _("Insert / remove the card"), "Ctrl+Alt+Shift+C");
         AppendMenuW(m, MF_SEPARATOR, 0, 0);
         for (i = 0; i < ncd; i++) mitem(m, IDM_CARDS + i, card_is(i) && card_in ? MF_CHECKED : 0, card_label(i), 0);
@@ -607,7 +864,7 @@ static void menu_fill(HMENU m, int which)
         if (!nrd) mitem(m, 0, MF_GRAYED, _("No card readers"), 0);
         mitem(m, IDM_RDRAUTO, rdr_auto ? MF_CHECKED : 0, _("A card put into a reader goes to the session"), 0);
         break;
-    case 3:
+    case MN_VIEW:
         mitem(m, IDM_FULL, fullscr ? MF_CHECKED : 0, _("Full screen"), "Ctrl+Alt+Shift+F");
         AppendMenuW(m, MF_SEPARATOR, 0, 0);
         for (i = 0; i < NRES; i++) {
@@ -615,7 +872,7 @@ static void menu_fill(HMENU m, int which)
             mitem(m, IDM_RES + i, RES[i][0] == W && RES[i][1] == H ? MF_CHECKED : 0, t, 0);
         }
         break;
-    case 4:
+    case MN_HELP:
         mitem(m, IDM_LANG_ENV, !lang_set[0] ? MF_CHECKED : 0, _("As in the settings of the environment"), lang_name(lang_env));
         mitem(m, IDM_LANG_EN, !strcmp(lang_set, "en") ? MF_CHECKED : 0, "English", 0);
         for (i = 0; i < nlng; i++) mitem(m, IDM_LANGS + i, !strcmp(lang_set, lngs[i].code) ? MF_CHECKED : 0, lngs[i].name, 0);
@@ -627,13 +884,14 @@ static void menu_fill(HMENU m, int which)
 }
 static const char *mb_title(int i)
 {
-    return i == 0 ? _("Server") : i == 1 ? _("Keyboard") : i == 2 ? _("Cards") : i == 3 ? _("Display") : "?";
+    return i == MN_SRV ? _("Server") : i == MN_KBD ? _("Keyboard") : i == MN_USB ? _("Storage") : i == MN_CARDS ? _("Cards") :
+           i == MN_VIEW ? _("Display") : "?";
 }
 static void menus_build(void)
 {
     HMENU old = hmenu; int i;
     hmenu = CreateMenu();
-    for (i = 0; i < 5; i++) {
+    for (i = 0; i < NMN; i++) {
         HMENU p = CreatePopupMenu(); MENUINFO mi;
         memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi; mi.fMask = MIM_MENUDATA; mi.dwMenuData = i;
         SetMenuInfo(p, &mi);
@@ -646,7 +904,7 @@ static void menus_build(void)
 static void ui_menu_key(void)                 /* the whole menu at the pointer (also in full screen) */
 {
     POINT p; HMENU m = CreatePopupMenu(); int i;
-    for (i = 0; i < 5; i++) AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)GetSubMenu(hmenu, i), wz(mb_title(i)));
+    for (i = 0; i < NMN; i++) AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)GetSubMenu(hmenu, i), wz(mb_title(i)));
     GetCursorPos(&p);
     SetForegroundWindow(hw);
     TrackPopupMenu(m, TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, 0, hw, 0);
@@ -756,6 +1014,29 @@ static int udp_none(void)                     /* no UDP from the server at all (
 static void ui_tick(double t)
 {
     static double last;
+    leave_tick(t);
+    if (!usb_tried && !kiosk && srvname[0] && SN[0] && !sn_busy) {
+        usb_tried = 1; usb_start(0); folders_repass(); ui_status_redraw();
+    }
+    if (usb_restart_t && t >= usb_restart_t && !usb_running()) {
+        int k;
+        usb_restart_t = 0; usb_start(0);
+        for (k = 0; k < nrepass; k++) if (path_abs(usb_repass[k])) { usb_cmd("dir %s", usb_repass[k]); usb_repass[k][0] = 0; }
+        ui_status_redraw();
+    }
+    if (usb_elev == 2) {                      /* elevated srusb started */
+        InterlockedExchange(&usb_elev, 0); usb_proc = usb_eproc; usb_eproc = 0;
+    } else if (usb_elev == 3) {
+        InterlockedExchange(&usb_elev, 0);
+        if (usb_lsn != INVALID_SOCKET) { closesocket(usb_lsn); usb_lsn = INVALID_SOCKET; }
+        usb_admin = 0; conf_set("usb_admin", 0);
+        ui_warn("%s", _("Windows did not give srusb the rights of an administrator: folders only"));
+        usb_start(0); folders_repass(); ui_status_redraw();
+    }
+    {   static double bt; int i, a = 0;          /* the drives icon blinks while a drive is active */
+        for (i = 0; i < nud; i++) if (uds[i].passed && uds[i].act) a = 1;
+        if ((a || blink) && t - bt >= 0.35) { bt = t; blink = a ? !blink : 0; ui_status_redraw(); }
+    }
     if (msg[0] && t - msg_t > 10) { msg[0] = 0; msg_warn = 0; ui_status_redraw(); }
     if (t - last > 1) {                       /* the code a DTU would show: once it holds 3 s */
         static int cand; static double cand_t; int c, old = dtu_shown;
@@ -833,13 +1114,40 @@ static void server_switch(const char *name)
         snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
     } else { snprintf(srvarg, sizeof srvarg, "%s", name); snprintf(srvname, sizeof srvname, "%s", name); }
     connect_7009(); title();
+    if (usb_tried) { usb_stop(); usb_start(0); folders_repass(); }   /* USB to the new server */
     ui_msg(_("Server: %s"), srvname);
 }
+static void net_once(long us);
+static int modal;                             /* in a loop of Windows: the network from WM_TIMER */
+static void modal_enter(void) { if (!modal++) SetTimer(hw, 1, 4, 0); }
+static void modal_exit(void) { if (modal && !--modal) KillTimer(hw, 1); }
 static void command(int id)
 {
     char t[600];
     if (id >= IDM_CARDS && id < IDM_CARDS + ncd) { card_use(cds[id - IDM_CARDS].tok); return; }
     if (id >= IDM_RDRS && id < IDM_RDRS + 8) { rdr_use(id - IDM_RDRS); return; }
+    if (id >= IDM_USB && id < IDM_USB + 32) {     /* waiting for the session's quiet: a click keeps it there */
+        int i = id - IDM_USB;
+        if (i < nud) usb_cmd("%s %s", uds[i].passed && !uds[i].drain ? "release" : "pass", uds[i].sys);
+        return;
+    }
+    if (id >= IDM_FOLDER && id < IDM_FOLDER + 32) {
+        int i = id - IDM_FOLDER; struct ud *u = i < nfo ? folder_ud(i) : 0;
+        if (i >= nfo) return;
+        if (u && u->passed && !u->drain) usb_cmd("release %s", u->sys);
+        else if (folder_ok(i)) dir_pass(fos[i].path);
+        else ui_msg(_("%s: no such folder"), folder_show(i));
+        return;
+    }
+    if (id >= IDM_FDEL && id < IDM_FDEL + 32) {
+        int i = id - IDM_FDEL; struct ud *u = i < nfo ? folder_ud(i) : 0;
+        if (i >= nfo) return;
+        if (u && u->passed) usb_cmd("release %s", u->sys);
+        ui_msg(_("%s: removed from the list"), folder_show(i));
+        memmove(fos + i, fos + i + 1, (nfo - i - 1) * sizeof *fos); nfo--;
+        folders_save();
+        return;
+    }
     if (id >= IDM_RES && id < IDM_RES + NRES) { res_choose(RES[id - IDM_RES][0], RES[id - IDM_RES][1]); return; }
     if (id == IDM_LANG_ENV || id == IDM_LANG_EN || (id >= IDM_LANGS && id < IDM_LANGS + nlng)) {
         snprintf(lang_set, sizeof lang_set, "%s", id == IDM_LANG_ENV ? "" : id == IDM_LANG_EN ? "en" : lngs[id - IDM_LANGS].code);
@@ -863,7 +1171,15 @@ static void command(int id)
         ui_msg("%s", mic_on ? _("Microphone: the sound of this computer goes to the session when it records")
                             : _("Microphone: off — the session gets silence"));
         ui_status_redraw(); break;
-    case IDM_EXIT: quit = 1; break;
+    case IDM_EXIT: leave(2, 0); break;        /* the drives given back first (srdrv.c) */
+    case IDM_DIR: CloseHandle(CreateThread(0, 0, dir_thread, 0, 0, 0)); break;
+    case IDM_USB_AUTO: usb_auto = !usb_auto; usb_cmd("auto %d", usb_auto); break;
+    case IDM_USB_SINK:
+        usb_sink = !usb_sink; usb_cmd("sink %d", usb_sink); conf_set("unplug", usb_sink ? "answer" : "gone");
+        ui_msg("%s", usb_sink ? _("A drive pulled out while the session writes: srusb answers for it until the server is quiet")
+                              : _("A drive pulled out: gone at once, as from a DTU (the server may hang if it was writing)"));
+        break;
+    case IDM_USB_ADMIN: usb_admin_set(!usb_admin); break;
     case IDM_PASTE: paste_req = 1; break;
     case IDM_LSYNC: lsync = !lsync; conf_set("layout_sync", lsync ? 0 : "off"); if (lsync) sync_layout(); break;
     case IDM_LFLIP: sgroup = !sgroup; sync_layout(); break;
@@ -875,7 +1191,7 @@ static void command(int id)
         snprintf(t, sizeof t, "%s\n\n%s\n\n%s %s", _("Sun Ray DTU emulator (srclient)"),
                  _("A software terminal for Sun Ray Server Software 4.0: screen, keyboard, sound, microphone, cards"),
                  __DATE__, __TIME__);
-        MessageBoxW(hw, wz(t), wz(_("About…")), MB_OK | MB_ICONINFORMATION);
+        modal_enter(); MessageBoxW(hw, wz(t), wz(_("About…")), MB_OK | MB_ICONINFORMATION); modal_exit();
         break;
     }
 }
@@ -930,7 +1246,7 @@ static LRESULT CALLBACK wproc(HWND h, UINT m, WPARAM w, LPARAM l)
             for (i = 0; i < NH; i++) if (PtInRect(&hr[i], (POINT){x, y})) break;
             if (i == H_CODE) { doc_open(dtu_shown); return 0; }
             if (i < NH && bit == 1) {
-                int sub = i == H_SRV || i == H_MIC ? 0 : i == H_RES ? 3 : 2;
+                int sub = i == H_SRV || i == H_MIC ? MN_SRV : i == H_RES ? MN_VIEW : i == H_USB ? MN_USB : MN_CARDS;
                 p.x = hr[i].left; p.y = hr[i].top; ClientToScreen(h, &p);
                 TrackPopupMenu(GetSubMenu(hmenu, sub), TPM_LEFTALIGN | TPM_BOTTOMALIGN, p.x, p.y, 0, h, 0);
             }
@@ -947,7 +1263,7 @@ static LRESULT CALLBACK wproc(HWND h, UINT m, WPARAM w, LPARAM l)
         buttons |= bit; send_mouse(); buttons &= ~bit; send_mouse(); return 0; }
     case WM_INITMENUPOPUP: {
         MENUINFO mi; memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi; mi.fMask = MIM_MENUDATA;
-        if (GetMenuInfo((HMENU)w, &mi) && mi.dwMenuData < 5) menu_fill((HMENU)w, (int)mi.dwMenuData);
+        if (GetMenuInfo((HMENU)w, &mi) && mi.dwMenuData < NMN) menu_fill((HMENU)w, (int)mi.dwMenuData);
         break; }
     case WM_COMMAND: if (!l) command(LOWORD(w)); return 0;
     case WM_NOTIFY: {
@@ -958,7 +1274,11 @@ static LRESULT CALLBACK wproc(HWND h, UINT m, WPARAM w, LPARAM l)
             return 0;
         }
         break; }
-    case WM_CLOSE: quit = 1; return 0;
+    case WM_DIR_PICKED: dir_pass((char *)l); free((char *)l); return 0;
+    case WM_ENTERMENULOOP: case WM_ENTERSIZEMOVE: modal_enter(); break;
+    case WM_EXITMENULOOP: case WM_EXITSIZEMOVE: modal_exit(); break;
+    case WM_TIMER: if (w == 1 && modal) net_once(0); return 0;
+    case WM_CLOSE: leave(2, 0); return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
@@ -1002,6 +1322,29 @@ static void start_res(int *w, int *h)
         if (RES[i][0] + 16 <= r.right - r.left && RES[i][1] + 100 <= r.bottom - r.top) { *w = RES[i][0]; *h = RES[i][1]; return; }
 }
 
+/* one turn of the network: the sockets (waiting at most us), the timers of srclient.c. Also from
+   WM_TIMER while Windows runs a loop of its own (a menu open, the window moved, a message box) —
+   else the session, srusb and the debug channel would wait for it */
+static void net_once(long us)
+{
+    fd_set rf, wf; struct timeval tv; int r;
+    FD_ZERO(&rf); FD_ZERO(&wf); FD_SET(usock, &rf);
+    if (tsock >= 0) FD_SET(tsock, tconnecting ? &wf : &rf);
+    dbg_fds(&rf);
+    if (usb_lsn != INVALID_SOCKET) FD_SET(usb_lsn, &rf);
+    if (usb_sk != INVALID_SOCKET) FD_SET(usb_sk, &rf);
+    tv.tv_sec = 0; tv.tv_usec = us;
+    r = select(0, &rf, &wf, 0, &tv);
+    if (r > 0 && tsock >= 0 && tconnecting && FD_ISSET(tsock, &wf)) connect_done();
+    if (tsock >= 0 && tconnecting && now() - tconn_t > 10) connect_fail("timed out", 27);
+    if (r > 0) dbg_io(&rf);
+    if (r > 0 && tsock >= 0 && FD_ISSET(tsock, &rf)) tcp_io();
+    if (r > 0 && FD_ISSET(usock, &rf)) udp_io();
+    if (r > 0 && usb_lsn != INVALID_SOCKET && FD_ISSET(usb_lsn, &rf)) usb_accept();
+    if (r > 0 && usb_sk != INVALID_SOCKET && FD_ISSET(usb_sk, &rf)) usb_read();
+    win_mic_poll();
+    tick(now());
+}
 static int win_main(int argc, char **argv)
 {
     int c, gset = 0; const char *dpath = 0; char *server = 0, lc[16] = "", v[300]; WSADATA wd;
@@ -1047,6 +1390,9 @@ static int win_main(int argc, char **argv)
     sn_pernet = conf_get("pseudo_mac", v, sizeof v) && !strcmp(v, "network");
     mic_on = !(conf_get("mic", v, sizeof v) && !strcmp(v, "off"));
     if (conf_get("layout_sync", v, sizeof v) && !strcmp(v, "off")) lsync = 0;
+    usb_sink = conf_get("unplug", v, sizeof v) && !strcmp(v, "answer");
+    usb_admin = conf_get("usb_admin", v, sizeof v) && !strcmp(v, "1");
+    folders_load();
     if (kiosk && !gset) { W = GetSystemMetrics(SM_CXSCREEN); H = GetSystemMetrics(SM_CYSCREEN); }
     else if (!gset) start_res(&W, &H);
     screen_alloc();
@@ -1070,27 +1416,17 @@ static int win_main(int argc, char **argv)
     ui_status_redraw();
     if (dpath) dbg_open(dpath);
     while (!quit) {
-        fd_set rf, wf; struct timeval tv; int r; MSG ms;
-        FD_ZERO(&rf); FD_ZERO(&wf); FD_SET(usock, &rf);
-        if (tsock >= 0) FD_SET(tsock, tconnecting ? &wf : &rf);
-        dbg_fds(&rf);
-        tv.tv_sec = 0; tv.tv_usec = pqi < pqn || ndq || mic_live ? 4000 : 10000;
-        r = select(0, &rf, &wf, 0, &tv);
-        if (r > 0 && tsock >= 0 && tconnecting && FD_ISSET(tsock, &wf)) connect_done();
-        if (tsock >= 0 && tconnecting && now() - tconn_t > 10) connect_fail("timed out", 27);
-        if (r > 0) dbg_io(&rf);
-        if (r > 0 && tsock >= 0 && FD_ISSET(tsock, &rf)) tcp_io();
-        if (r > 0 && FD_ISSET(usock, &rf)) udp_io();
+        MSG ms;
+        net_once(pqi < pqn || ndq || mic_live ? 4000 : 10000);
         while (PeekMessageW(&ms, 0, 0, 0, PM_REMOVE)) {
             if (ms.message == WM_QUIT) quit = 1;
             if (hin && IsDialogMessageW(hin, &ms)) continue;
             TranslateMessage(&ms); DispatchMessageW(&ms);
         }
-        if (server_set) { server_set = 0; server_switch(server_in); }
-        win_mic_poll();
-        tick(now());
+        if (server_set) { server_set = 0; leave(1, server_in); }   /* the drives given back first */
     }
     if (card_in) card(0);                     /* as a DTU switched off: the card out */
+    usb_stop();
     return 0;
 }
 int WINAPI WinMain(HINSTANCE i, HINSTANCE p, LPSTR c, int s)

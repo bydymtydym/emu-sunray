@@ -26,7 +26,7 @@ msg() {
     zenity --error --title="Sun Ray" --text="$1" 2>/dev/null || xmessage -center "$1"
 }
 
-if [ ! -x "$BIN" ] || [ "$SRC_DIR/srclient.c" -nt "$BIN" ] || [ "$SRC_DIR/srui.c" -nt "$BIN" ] || [ "$SRC_DIR/srpcsc.c" -nt "$BIN" ] || [ "$SRC_DIR/sri18n.c" -nt "$BIN" ] ||
+if [ ! -x "$BIN" ] || [ "$SRC_DIR/srclient.c" -nt "$BIN" ] || [ "$SRC_DIR/srui.c" -nt "$BIN" ] || [ "$SRC_DIR/srpcsc.c" -nt "$BIN" ] || [ "$SRC_DIR/sri18n.c" -nt "$BIN" ] || [ "$SRC_DIR/srdrv.c" -nt "$BIN" ] ||
    [ -n "$(find "$SRC_DIR/icons" -newer "$BIN" -name '*.xpm' 2>/dev/null)" ]; then
     mkdir -p "$BIN_DIR"
     if ! cc -O2 -o "$BIN" "$SRC_DIR/srclient.c" $(pkg-config --cflags --libs xft) -lX11 2>"$LOG"; then

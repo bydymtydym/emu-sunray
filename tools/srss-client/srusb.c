@@ -27,10 +27,19 @@
  *   pseudo-terminal (LINK — a symbolic link to its slave); SR_SERIAL — the same.
  */
 #define _GNU_SOURCE
+#ifdef _WIN32
+#define _FILE_OFFSET_BITS 64
+#endif
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
+#include <ctype.h>
+#include <wctype.h>
+#ifdef _WIN32
+#include "srusbw.h"
+#else
 #include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -48,6 +57,10 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <linux/usbdevice_fs.h>
+#define sk_close close
+#define sk_read read
+#define sk_write write
+#endif
 
 #define SYS "/sys/bus/usb/devices"
 #define NDEV 16
@@ -64,6 +77,7 @@ struct vdisk;
 struct dev {
     int used, fd, n, devid, conf, nif, ifno[32], hidden;   /* hidden: a folder being plugged in again */
     struct vdisk *v; time_t replug;                         /* v: a folder (vdisk.c), not a device */
+    struct wd *w;                                           /* Windows: a drive passed through (srusbw.c) */
     double io_t; int act;                                   /* the last transfer; the state shown (-c) */
     int cl; double lost_t;                                  /* the 7777 connection serving it; lost: when */
     double drain_t;                                         /* given back: since then waiting for the server's quiet */
@@ -95,6 +109,7 @@ static void p32(unsigned char *p, unsigned long v) { p[0] = v >> 24; p[1] = v >>
 static unsigned g16(const unsigned char *p) { return p[0] << 8 | p[1]; }
 static unsigned le16(const unsigned char *p) { return p[0] | p[1] << 8; }
 
+#ifndef _WIN32
 static int rdfile(const char *dir, const char *name, char *buf, int sz)
 {
     char p[512]; int fd, n; snprintf(p, sizeof p, "%s/%s", dir, name);
@@ -105,6 +120,7 @@ static int rdfile(const char *dir, const char *name, char *buf, int sz)
     while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == ' ')) buf[--n] = 0;
     return n;
 }
+#endif
 /* string for the 7011 line: no spaces (DTU writes "_") */
 static void tok(char *s) { for (; *s; s++) if (*s <= ' ' || *s == '=' || *s == ';' || *s > '~') *s = '_'; }
 static void ser_announce(void);           /* srser.c */
@@ -116,7 +132,7 @@ static void dmsend(const char *s)
 {
     if (dm < 0) return;
     if (verbose) logm("7011> %.*s", (int)strlen(s) - 1, s);
-    if (write(dm, s, strlen(s)) < 0) { logm("7011: write: %s", strerror(errno)); close(dm); dm = -1; }
+    if (sk_write(dm, s, strlen(s)) < 0) { logm("7011: write: %s", strerror(errno)); sk_close(dm); dm = -1; }
 }
 static unsigned tsec(void) { return (unsigned)(time(0) - t0) + 0x1000; }
 
@@ -185,9 +201,9 @@ static void dm_connect(void)
     memcpy(&a.sin_addr, he->h_addr, 4);
     if ((dm = socket(AF_INET, SOCK_STREAM, 0)) < 0) return;
     if (connect(dm, (struct sockaddr *)&a, sizeof a) < 0) {
-        logm("connect %s:7011: %s", server, strerror(errno)); close(dm); dm = -1; return;
+        logm("connect %s:7011: %s", server, strerror(errno)); sk_close(dm); dm = -1; return;
     }
-    setsockopt(dm, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    setsockopt(dm, IPPROTO_TCP, TCP_NODELAY, (char *)&one, sizeof one);
     getsockname(dm, (struct sockaddr *)&a, &al);
     sprintf(termip, "%s:%d", inet_ntoa(a.sin_addr), port);
     logm("connected to %s:7011, termip %s, terminal %s", server, termip, SN);
@@ -253,8 +269,8 @@ static void dm_line(char *l)
 }
 static void dm_read(void)
 {
-    int n = read(dm, dmbuf + dmbuf_n, sizeof dmbuf - 1 - dmbuf_n); char *nl, *s;
-    if (n <= 0) { logm("7011: server closed the connection"); close(dm); dm = -1; return; }
+    int n = sk_read(dm, dmbuf + dmbuf_n, sizeof dmbuf - 1 - dmbuf_n); char *nl, *s;
+    if (n <= 0) { logm("7011: server closed the connection"); sk_close(dm); dm = -1; return; }
     dmbuf_n += n;
     while ((nl = memchr(dmbuf, '\n', dmbuf_n))) {
         *nl = 0; s = dmbuf; while (s < nl && !*s) s++;
@@ -265,6 +281,10 @@ static void dm_read(void)
 }
 
 /* ---------- devices ---------- */
+static void vd_free(struct vdisk *v);
+#ifdef _WIN32
+#include "srusbw.c"
+#else
 /* USB devices of this host: mass storage ones are listed (-c: "dev"/"del" lines on stdout) and
    passed on request ("pass SYS" on stdin), or automatically when plugged in (auto, default) */
 struct hd {
@@ -408,7 +428,6 @@ static void conf_filter(struct dev *d, const unsigned char *c, int n)
     if (d->cdlen >= 4) { d->cd[2] = d->cdlen; d->cd[3] = d->cdlen >> 8; }
 }
 
-static void vd_free(struct vdisk *v);
 static void dev_free_host(struct dev *d)   /* the device (the folder) back to this host */
 {
     int i;
@@ -590,8 +609,11 @@ static void hd_release(struct hd *h, const char *why)
     for (j = 0; j < NDEV; j++) if (devs[j].used && !strcmp(devs[j].sys, h->sys)) dev_gone(&devs[j], why);
     if (h->st == 2) h->st = 1;
 }
+#endif
 #include "vdisk.c"
+#ifndef _WIN32
 #include "srser.c"
+#endif
 /* Given back while the session may still write. pcfs on the server writes later (the copy is
    "done" while the data is still in its page cache); the drive gone then — its pageout thread
    loops for ever in pcfs_putapage (the write fails, the page is dirty again), holds the file
@@ -638,6 +660,7 @@ static void drain_check(void)
 }
 
 
+#ifndef _WIN32
 static void scan(int first)
 {
     DIR *dd = opendir(SYS); struct dirent *e; char present[256][64]; int np = 0, i, j; time_t t = time(0);
@@ -685,6 +708,7 @@ static void scan(int first)
         else if (h->first) logm("%s: present at start, not passed (-a, -d)", h->sys);
     }
 }
+#endif
 /* the server stopped serving a device (its connection closed, none came back): the session ended,
    the server will not mount it for the next one — give it back (a DTU user would plug it in again) */
 static void lost_check(void)
@@ -744,14 +768,16 @@ static void csend(struct cl *c, unsigned char *m, int n)
 {
     int w, o = 0;
     while (o < n) {
-        if ((w = write(c->fd, m + o, n - o)) < 0) { if (errno == EINTR) continue; return; }
+        if ((w = sk_write(c->fd, m + o, n - o)) < 0) { if (errno == EINTR) continue; return; }
         o += w;
     }
 }
+#ifndef _WIN32
 static unsigned long err_status(int e)
 {
     return e == EPIPE ? E_STALL : e == ENODEV || e == ESHUTDOWN || e == ENOENT ? E_GONE : E_FAIL;
 }
+#endif
 static int test_delay;                     /* SRUSB_TEST_DELAY=MS: a folder answers bulk transfers late (tests) */
 /* the drive pulled out while draining: Bulk-Only by srusb itself. CBW -> data -> CSW; WRITE,
    SYNCHRONIZE CACHE, TEST UNIT READY, PREVENT/ALLOW — passed (the data thrown away); the rest —
@@ -823,6 +849,14 @@ static void message(struct cl *c, unsigned char *m, int n)
         st = 0;
         if (op == 0x36) d->owner[0] = 0;
     }
+#ifdef _WIN32
+    else if (d->w && op == 0xb4 && n >= 24) {                         /* a drive passed through (srusbw.c) */
+        memcpy(o + 16, m + 16, 8); hl = 24;
+        st = wd_control(d, m + 16, o + 24, &dl);
+    }
+    else if (d->w && op == 0x87) st = wd_bulk_out(d->w, m + 16, n - 16 < len ? n - 16 : len);
+    else if (d->w && op == 0x96) st = wd_bulk_in(d->w, o + 16, len > (int)sizeof o - 16 ? (int)sizeof o - 16 : len, &dl);
+#else
     else if (op == 0xb4 && n >= 24) {                                  /* control */
         unsigned char *s = m + 16; unsigned rt = s[0], rq = s[1], wv = le16(s + 2), wi = le16(s + 4),
                  wl = le16(s + 6);
@@ -865,19 +899,21 @@ static void message(struct cl *c, unsigned char *m, int n)
         st = r < 0 ? err_status(errno) : (unsigned long)r;
         if (r > 0) dl = r;
     }
+#endif
     else st = E_FAIL;                                                  /* interrupt (0x42) etc. */
     if (verbose || (st & 0x80000000UL && st != E_STALL))
         logm("7777< op %02x len %d dev %d ep %02x -> %s%lx %s", op, len, m[8], ep,
              st & 0x80000000UL ? "error " : "", st, r < 0 ? strerror(errno) : "");
+    (void)r;
     p16(o + 2, hl + dl); p32(o + 12, st);
     csend(c, o, hl + dl);
 }
 static void cl_read(struct cl *c)
 {
-    int n = read(c->fd, c->b + c->n, sizeof c->b - c->n), ml;
+    int n = sk_read(c->fd, c->b + c->n, sizeof c->b - c->n), ml;
     if (n <= 0) {
         int i;
-        logm("7777: server closed a connection"); close(c->fd); c->fd = -1;
+        logm("7777: server closed a connection"); sk_close(c->fd); c->fd = -1;
         if (c - cls == ser_cl) ser_closed();
         /* the devices it served: if no connection comes back for them (the session ended — the
            server does not mount them for the next one), they are given back */
@@ -892,7 +928,7 @@ static void cl_read(struct cl *c)
     while (c->n >= 4) {
         if (c->b[0] != 'U' || c->b[1] != 'T') {
             logm("7777: bad message %02x%02x, connection closed", c->b[0], c->b[1]);
-            close(c->fd); c->fd = -1; return;
+            sk_close(c->fd); c->fd = -1; return;
         }
         if ((ml = g16(c->b + 2)) < 16) ml = 16;
         if (c->n < ml) break;
@@ -903,6 +939,7 @@ static void cl_read(struct cl *c)
 
 static void on_sig(int s) { quit = s; }
 
+#ifndef _WIN32
 static void list(void)
 {
     DIR *dd = opendir(SYS); struct dirent *e; char dir[300], v[5][128];
@@ -918,14 +955,21 @@ static void list(void)
     }
     closedir(dd);
 }
+#endif
 
 int main(int argc, char **argv)
 {
     int c, i, one = 1; struct sockaddr_in a; time_t last_try = 0, last_beat = 0;
     char cb[1024]; int cn = 0, nf = 0; char *fdirs[8];
+#ifdef _WIN32
+    int cport = 0; WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
     if (argc == 4 && !strcmp(argv[1], "-T")) return vd_test_dump(argv[2], argv[3]);
+#ifndef _WIN32
     if (argc == 4 && !strcmp(argv[1], "-S")) return vd_test_sync(argv[2], argv[3]);
-    while ((c = getopt(argc, argv, "n:p:ad:lvcf:s:")) != -1) {
+#endif
+    while ((c = getopt(argc, argv, "n:p:ad:lvcf:s:C:L:")) != -1) {
         if (c == 'n') strncpy(SN, optarg, sizeof SN - 1);
         else if (c == 'p') port = atoi(optarg);
         else if (c == 'a') all = 1;
@@ -935,6 +979,13 @@ int main(int argc, char **argv)
         else if (c == 'c') ctl = 1;
         else if (c == 'f' && nf < 8) fdirs[nf++] = optarg;
         else if (c == 's') ser_dev = optarg;
+#ifdef _WIN32
+        else if (c == 'C') cport = atoi(optarg);          /* the window: 127.0.0.1:PORT instead of stdin/stdout */
+        else if (c == 'L') {                              /* the log: appended to the file (srusb elevated has no stderr) */
+            int fd = open(optarg, O_WRONLY | O_CREAT | O_APPEND);
+            if (fd >= 0) { _dup2(fd, 2); close(fd); }
+        }
+#endif
         else optind = argc;
     }
     if (optind >= argc) {
@@ -943,12 +994,19 @@ int main(int argc, char **argv)
         return 2;
     }
     server = argv[optind]; t0 = time(0);
+#ifdef _WIN32
+    signal(SIGINT, on_sig); signal(SIGTERM, on_sig);
+    if (ctl && cport && ctl_connect(cport) < 0) { fprintf(stderr, "srusb: the window at 127.0.0.1:%d: no connection\n", cport); return 1; }
+#else
     signal(SIGPIPE, SIG_IGN); signal(SIGINT, on_sig); signal(SIGTERM, on_sig); signal(SIGHUP, on_sig);
+#endif
     if (getenv("SRUSB_TEST_DELAY")) test_delay = atoi(getenv("SRUSB_TEST_DELAY"));
     if (getenv("SRUSB_VERBOSE") && *getenv("SRUSB_VERBOSE") == '1') verbose = 1;   /* run by the window: -v */
     for (i = 0; i < NCL; i++) cls[i].fd = -1;
     if ((lsn = socket(AF_INET, SOCK_STREAM, 0)) < 0) { perror("socket"); return 1; }
-    setsockopt(lsn, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#ifndef _WIN32
+    setsockopt(lsn, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);       /* Windows: another program could take it then */
+#endif
     memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(port);
     if (bind(lsn, (struct sockaddr *)&a, sizeof a) < 0 || listen(lsn, 4) < 0) {
         fprintf(stderr, "srusb: port %d: %s\n", port, strerror(errno)); return 1;
@@ -965,7 +1023,11 @@ int main(int argc, char **argv)
         pf[np].fd = lsn; pf[np++].events = POLLIN;
         pf[np].fd = dm; pf[np++].events = POLLIN;
         for (i = 0; i < NCL; i++) { pf[np].fd = cls[i].fd; pf[np++].events = POLLIN; }
+#ifdef _WIN32
+        pf[np].fd = ctl ? ctl_fd : INVALID_SOCKET; pf[np++].events = POLLIN;
+#else
         pf[np].fd = ctl ? 0 : -1; pf[np++].events = POLLIN;
+#endif
         /* the serial port; a pty or TCP not open on the server: read to throw away (ser_input) */
         pf[np].fd = ser_cl >= 0 ? (ser_rd || ser_qn ? ser_fd : -1) : SER_VIRT ? ser_fd : -1;
         pf[np++].events = (ser_rd || ser_cl < 0 ? POLLIN : 0) | (ser_qn ? POLLOUT : 0);
@@ -974,7 +1036,11 @@ int main(int argc, char **argv)
         if (pf[3 + NCL].revents & POLLOUT || ser_na) ser_flush_out();      /* also a pty draining */
         ser_tick();
         if (pf[2 + NCL].revents & (POLLIN | POLLHUP)) {        /* -c: commands of the window */
+#ifdef _WIN32
+            int n = recv(ctl_fd, cb + cn, sizeof cb - 1 - cn, 0); char *nl;
+#else
             int n = read(0, cb + cn, sizeof cb - 1 - cn); char *nl;
+#endif
             if (n <= 0) break;                                 /* the window is gone */
             cn += n;
             while ((nl = memchr(cb, '\n', cn))) { *nl = 0; command(cb); cn -= nl + 1 - cb; memmove(cb, nl + 1, cn); }
@@ -983,9 +1049,9 @@ int main(int argc, char **argv)
         if (pf[0].revents & POLLIN) {
             socklen_t al = sizeof a; int fd = accept(lsn, (struct sockaddr *)&a, &al);
             for (i = 0; fd >= 0 && i < NCL && cls[i].fd >= 0; i++) ;
-            if (fd >= 0 && i == NCL) { logm("7777: too many connections"); close(fd); }
+            if (fd >= 0 && i == NCL) { logm("7777: too many connections"); sk_close(fd); }
             else if (fd >= 0) {
-                setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+                setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (char *)&one, sizeof one);
                 cls[i].fd = fd; cls[i].n = 0;
                 logm("7777: connection from %s:%d", inet_ntoa(a.sin_addr), ntohs(a.sin_port));
             }
