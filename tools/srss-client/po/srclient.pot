@@ -1,0 +1,897 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the srclient package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: srclient\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-11-05 07:36+0300\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#, c-format
+msgid "Pasting %d characters (Esc: stop)"
+msgstr ""
+
+#, c-format
+msgid "Paste stopped (%s): %d characters not typed"
+msgstr ""
+
+msgid "a key"
+msgstr ""
+
+msgid "card"
+msgstr ""
+
+msgid "another session"
+msgstr ""
+
+msgid "connection lost"
+msgstr ""
+
+msgid "no medium"
+msgstr ""
+
+msgid "GB"
+msgstr ""
+
+msgid "MB"
+msgstr ""
+
+msgid "Card removed"
+msgstr ""
+
+#, c-format
+msgid "Card inserted: %s"
+msgstr ""
+
+#, c-format
+msgid "The card of %s: in the session"
+msgstr ""
+
+#, c-format
+msgid "The card of %s: no connection to it (another program has it?)"
+msgstr ""
+
+#, c-format
+msgid "A card in %s: Cards — to put it into the session"
+msgstr ""
+
+#, c-format
+msgid "The card is out of %s: out of the session too"
+msgstr ""
+
+#, c-format
+msgid "Virtual card destroyed: %s"
+msgstr ""
+
+#, c-format
+msgid "%s: passed to the session"
+msgstr ""
+
+#, c-format
+msgid "%s: given back to this computer"
+msgstr ""
+
+#, c-format
+msgid "%s: %s (udev rule 70-srusb.rules?)"
+msgstr ""
+
+#, c-format
+msgid "%s: interface %s is not taken: %s"
+msgstr ""
+
+#, c-format
+msgid "%s: mounted on this computer (%s) — not passed"
+msgstr ""
+
+#, c-format
+msgid "%s: not in the session any more (logout?) — given back, pass it again"
+msgstr ""
+
+#, c-format
+msgid ""
+"%s: mounted on this computer (%s) and in use: %s — close them, then pass it"
+msgstr ""
+
+#, c-format
+msgid "%s: no such device"
+msgstr ""
+
+#, c-format
+msgid "%s: not a folder"
+msgstr ""
+
+#, c-format
+msgid ""
+"%s: passed already — this folder, one inside it or the one it is inside of "
+"(maybe by another emulator)"
+msgstr ""
+
+#, c-format
+msgid "%s: passed already"
+msgstr ""
+
+#, c-format
+msgid "%s: plugged in again"
+msgstr ""
+
+#, c-format
+msgid "%s: the folder is gone — given back"
+msgstr ""
+
+#, c-format
+msgid "%s: the folder is gone — the session's changes are NOT saved"
+msgstr ""
+
+#, c-format
+msgid "RS-232: %s: %s"
+msgstr ""
+
+#, c-format
+msgid ""
+"%s: the session's writes are refused — no room for them on this computer (%s)"
+msgstr ""
+
+#, c-format
+msgid "%s: %s new, %s changed, %s moved, %s deleted%s%s"
+msgstr ""
+
+msgid ""
+" (changed on both sides: this computer's kept, the session's — *.from-"
+"session)"
+msgstr ""
+
+msgid " (errors: see the log)"
+msgstr ""
+
+#, c-format
+msgid "Folder %s: in the session as a flash drive"
+msgstr ""
+
+#, c-format
+msgid "%s: on this computer (the drives icon: pass to the session)"
+msgstr ""
+
+#, c-format
+msgid "%s: waiting until the session has written everything — do not unplug"
+msgstr ""
+
+#, c-format
+msgid "%s: stays in the session"
+msgstr ""
+
+#, c-format
+msgid ""
+"The drive was pulled out while the session was writing: %s not written to it"
+msgstr ""
+
+#, c-format
+msgid "%s: given back (the changes are in the folder)"
+msgstr ""
+
+#, c-format
+msgid "%s: unplugged"
+msgstr ""
+
+#, c-format
+msgid "%s: used by another program on this computer (%s) — not passed"
+msgstr ""
+
+#, c-format
+msgid "RS-232: pseudo-terminal %s (link %s)"
+msgstr ""
+
+#, c-format
+msgid "RS-232: %s"
+msgstr ""
+
+#, c-format
+msgid "RS-232: TCP %s connected"
+msgstr ""
+
+msgid "RS-232: off"
+msgstr ""
+
+msgid "srusb stopped: restarting"
+msgstr ""
+
+msgid "srusb exited: restarting (folders' changes not yet applied are lost)"
+msgstr ""
+
+msgid "USB passthrough stopped (srusb exits again and again, see the log)"
+msgstr ""
+
+#, c-format
+msgid "Unknown server: %s"
+msgstr ""
+
+#, c-format
+msgid "Connected to %s"
+msgstr ""
+
+#, c-format
+msgid ""
+"Exit: waiting until the session has written to the drives (%d) — Exit again: "
+"at once"
+msgstr ""
+
+#, c-format
+msgid ""
+"To %s: waiting until the session has written to the drives (%d) — choose it "
+"again: at once"
+msgstr ""
+
+#, c-format
+msgid "RS-232: %s — a path (/dev/pts/3), pty or tcp:HOST:PORT is needed"
+msgstr ""
+
+#, c-format
+msgid "TCP %s%s"
+msgstr ""
+
+msgid " (not connected)"
+msgstr ""
+
+msgid "$XDG_RUNTIME_DIR/srserial"
+msgstr ""
+
+#, c-format
+msgid "Pseudo-terminal %s (%s)"
+msgstr ""
+
+#, c-format
+msgid "New pseudo-terminal (%s)"
+msgstr ""
+
+msgid " (no device)"
+msgstr ""
+
+msgid "The port needs srusb (it is off)"
+msgstr ""
+
+msgid "Off (nothing attached)"
+msgstr ""
+
+msgid "Ports of this computer"
+msgstr ""
+
+msgid "none found"
+msgstr ""
+
+msgid "Added by hand"
+msgstr ""
+
+msgid "Add a port…"
+msgstr ""
+
+msgid "Remove from the list"
+msgstr ""
+
+#, c-format
+msgid "%d sessions"
+msgstr ""
+
+msgid "no announcements"
+msgstr ""
+
+msgid "Another server…"
+msgstr ""
+
+msgid "USB drives of this computer"
+msgstr ""
+
+msgid "USB passthrough is off (srusb)"
+msgstr ""
+
+msgid "No USB drives on this computer"
+msgstr ""
+
+msgid "USB CD/DVD drives"
+msgstr ""
+
+msgid " — waiting until the session has written"
+msgstr ""
+
+msgid "Folders of this computer"
+msgstr ""
+
+msgid " (no folder)"
+msgstr ""
+
+msgid "DTU error codes"
+msgstr ""
+
+msgid "About…"
+msgstr ""
+
+msgid "Language / Язык"
+msgstr ""
+
+msgid "As in the settings of the environment"
+msgstr ""
+
+msgid "Servers"
+msgstr ""
+
+msgid "Reconnect"
+msgstr ""
+
+msgid "set by -n"
+msgstr ""
+
+msgid "A pseudo-MAC of its own for each network"
+msgstr ""
+
+#, c-format
+msgid "Pass the pseudo-MAC to the session (%s)"
+msgstr ""
+
+#, c-format
+msgid "Pass the pseudo-MAC to the clipboard (%s)"
+msgstr ""
+
+msgid "Exit"
+msgstr ""
+
+msgid "Pass the clipboard to the session"
+msgstr ""
+
+msgid "srcopy in the session"
+msgstr ""
+
+msgid "Get the clipboard of the session…"
+msgstr ""
+
+msgid "Synchronize the keyboard layout"
+msgstr ""
+
+msgid "Fix a layout synchronization failure"
+msgstr ""
+
+msgid "Shortcuts…"
+msgstr ""
+
+msgid "Pass a folder…"
+msgstr ""
+
+msgid "Remove a folder from the list"
+msgstr ""
+
+msgid "Pass newly plugged drives to the session"
+msgstr ""
+
+msgid ""
+"Prevent a server failure on a sudden drive removal (by faking the drive)"
+msgstr ""
+
+msgid "Virtual cards"
+msgstr ""
+
+msgid "none (create one)"
+msgstr ""
+
+msgid "Card readers of this computer"
+msgstr ""
+
+msgid "none (PC/SC)"
+msgstr ""
+
+msgid "no card"
+msgstr ""
+
+#, c-format
+msgid "Copy the card of %s…"
+msgstr ""
+
+msgid "A card put into a reader: into the session"
+msgstr ""
+
+msgid "Pass an adapted card (by its number)"
+msgstr ""
+
+msgid "Pass the card as is"
+msgstr ""
+
+#, c-format
+msgid "Remove the inserted card (%s)"
+msgstr ""
+
+#, c-format
+msgid "Remove the inserted card (reader %s)"
+msgstr ""
+
+#, c-format
+msgid "Remove the inserted card (%s.%s)"
+msgstr ""
+
+msgid "No card inserted"
+msgstr ""
+
+msgid "Create a virtual card"
+msgstr ""
+
+msgid "Destroy a virtual card"
+msgstr ""
+
+msgid "Full screen"
+msgstr ""
+
+msgid "Full screen: the resolution of the current monitor"
+msgstr ""
+
+#, c-format
+msgid "Window size: %dx%d"
+msgstr ""
+
+#, c-format
+msgid "The screen: %dx%d"
+msgstr ""
+
+msgid "Fit the current window"
+msgstr ""
+
+#, c-format
+msgid "As the session: %dx%d"
+msgstr ""
+
+msgid "A session keeps its size: the new one — after logout"
+msgstr ""
+
+#, c-format
+msgid "Sun Ray DTU emulator — %s"
+msgstr ""
+
+#, c-format
+msgid "No page %s"
+msgstr ""
+
+#, c-format
+msgid "Opening %s"
+msgstr ""
+
+msgid "Server"
+msgstr ""
+
+msgid "Keyboard"
+msgstr ""
+
+msgid "Storage"
+msgstr ""
+
+msgid "Cards"
+msgstr ""
+
+msgid "Display"
+msgstr ""
+
+msgid " · pseudo-MAC "
+msgstr ""
+
+#, c-format
+msgid "%d×%d · session %d×%d"
+msgstr ""
+
+#, c-format
+msgid "Error %d D"
+msgstr ""
+
+msgid "No announcement from this server (224.101.101.101:7009)"
+msgstr ""
+
+#, c-format
+msgid "Interface %s"
+msgstr ""
+
+#, c-format
+msgid "Sessions: %d, idle: %d"
+msgstr ""
+
+#, c-format
+msgid "Load %.2f, %d CPU × %d MHz"
+msgstr ""
+
+#, c-format
+msgid "Up %ld h %02ld min"
+msgstr ""
+
+#, c-format
+msgid "Announced %.0f s ago"
+msgstr ""
+
+#, c-format
+msgid "Terminal (pseudo-MAC %s): %s"
+msgstr ""
+
+msgid "connected"
+msgstr ""
+
+msgid "connecting…"
+msgstr ""
+
+msgid "RS-232 of the terminal (its port on the server: $UTDEVROOT/dev/term/a)"
+msgstr ""
+
+msgid "Off"
+msgstr ""
+
+#, c-format
+msgid "Pseudo-terminal %s (link %s)"
+msgstr ""
+
+#, c-format
+msgid "TCP %s: connected"
+msgstr ""
+
+#, c-format
+msgid "TCP %s: not connected (again every 3 s)"
+msgstr ""
+
+msgid "Click: choose the port"
+msgstr ""
+
+#, c-format
+msgid "Resolution %dx%d"
+msgstr ""
+
+#, c-format
+msgid "The session: %dx%d (started with another resolution)"
+msgstr ""
+
+msgid "The rest of the screen is black"
+msgstr ""
+
+msgid "A session keeps the resolution it started with;"
+msgstr ""
+
+msgid "a new one applies after logout. Click: choose"
+msgstr ""
+
+msgid "in the session"
+msgstr ""
+
+msgid "on this computer"
+msgstr ""
+
+msgid ": waiting until the session has written everything — do not unplug"
+msgstr ""
+
+msgid ": transfers"
+msgstr ""
+
+#, c-format
+msgid "    serial %s  ·  %s"
+msgstr ""
+
+msgid ": the session's changes are being written to the folder"
+msgstr ""
+
+msgid ": being plugged in again (the folder has changed)"
+msgstr ""
+
+#, c-format
+msgid "%s (folder) — in the session%s"
+msgstr ""
+
+msgid ": given back once the session has written everything"
+msgstr ""
+
+#, c-format
+msgid "    serial %s  ·  volume %s"
+msgstr ""
+
+#, c-format
+msgid "%s (folder) — %s"
+msgstr ""
+
+msgid "no such folder"
+msgstr ""
+
+#, c-format
+msgid "    serial %s"
+msgstr ""
+
+#, c-format
+msgid "DTU code %d D"
+msgstr ""
+
+msgid ""
+"The server refuses the connection: Sun Ray services do not listen on 7009"
+msgstr ""
+
+msgid "No server answers: no route, a timeout or an unknown name"
+msgstr ""
+
+msgid "The server has dropped the connection: connecting again"
+msgstr ""
+
+msgid "Connected, the session draws nothing (no X server for it?)"
+msgstr ""
+
+msgid "The server denies this terminal or card access"
+msgstr ""
+
+msgid "Click: what to check on the server and here"
+msgstr ""
+
+msgid "No card in the terminal"
+msgstr ""
+
+#, c-format
+msgid "Physical card: %s"
+msgstr ""
+
+msgid "as is: the server reads the card itself"
+msgstr ""
+
+msgid "adapted: the number read here, the card stays free"
+msgstr ""
+
+#, c-format
+msgid "Virtual card%s%s"
+msgstr ""
+
+msgid "the server reads it (ATR, APDU)"
+msgstr ""
+
+msgid "the token is stated directly"
+msgstr ""
+
+msgid "Destroy"
+msgstr ""
+
+msgid "Create"
+msgstr ""
+
+msgid "Connect"
+msgstr ""
+
+msgid "Pass"
+msgstr ""
+
+msgid "Add"
+msgstr ""
+
+msgid "Cancel"
+msgstr ""
+
+msgid "New virtual card"
+msgstr ""
+
+msgid "Another server"
+msgstr ""
+
+msgid "A copy of the card"
+msgstr ""
+
+msgid "Pass a folder"
+msgstr ""
+
+msgid "Add a port"
+msgstr ""
+
+msgid "Sun Ray DTU emulator"
+msgstr ""
+
+#, c-format
+msgid "The folder path is too long (%d bytes, at most %d)"
+msgstr ""
+
+msgid "A folder as a flash drive of the session"
+msgstr ""
+
+msgid "A folder of this computer as a flash drive of the session."
+msgstr ""
+
+msgid "Changes in the session come back to the folder. Path:"
+msgstr ""
+
+#, c-format
+msgid "Card %s created: %s"
+msgstr ""
+
+#, c-format
+msgid "Register on the server: token %s"
+msgstr ""
+
+#, c-format
+msgid "Card created: %s (the token is in the clipboard)"
+msgstr ""
+
+msgid "The token is in the clipboard. Register it for a user:"
+msgstr ""
+
+msgid "A pseudo-MAC of its own for each network (on/off)"
+msgstr ""
+
+msgid "Pass the pseudo-MAC to the session"
+msgstr ""
+
+msgid "Pass the pseudo-MAC to the clipboard"
+msgstr ""
+
+msgid "Synchronize the keyboard layout (on/off)"
+msgstr ""
+
+msgid "Pass newly plugged drives to the session (on/off)"
+msgstr ""
+
+msgid "Prevent a server failure on a sudden drive removal (on/off)"
+msgstr ""
+
+msgid "Insert / remove the card"
+msgstr ""
+
+msgid "Full screen (on/off)"
+msgstr ""
+
+msgid "Full screen: the resolution of the current monitor (on/off)"
+msgstr ""
+
+msgid "Window size: as the session"
+msgstr ""
+
+msgid "Window size: fit the current window"
+msgstr ""
+
+msgid "The whole menu at the pointer (also in full screen)"
+msgstr ""
+
+msgid "?"
+msgstr ""
+
+msgid ""
+"Shortcuts: click one (or Enter) and press the new keys; Backspace — none."
+msgstr ""
+
+msgid "A shortcut needs Ctrl, Alt or Super; its keys do not reach the session."
+msgstr ""
+
+msgid "press the keys…"
+msgstr ""
+
+msgid "Close"
+msgstr ""
+
+msgid "Defaults"
+msgstr ""
+
+msgid "Shortcuts"
+msgstr ""
+
+#, c-format
+msgid "%s was the shortcut of «%s» — that one has none now"
+msgstr ""
+
+msgid "Press the new shortcut; Esc — cancel, Backspace — none"
+msgstr ""
+
+#, c-format
+msgid ""
+"%s: a shortcut needs Ctrl, Alt or Super (the key itself is for the session)"
+msgstr ""
+
+msgid "All shortcuts are the defaults"
+msgstr ""
+
+#, c-format
+msgid ""
+"Built %s %s; the terminal's pseudo-MAC is in the status bar (menu Server: "
+"one per network)"
+msgstr ""
+
+msgid "Sun Ray DTU emulator (srclient, srusb)"
+msgstr ""
+
+msgid ""
+"A software terminal for Sun Ray Server Software 4.0: screen, keyboard, "
+"sound, cards, USB drives, folders"
+msgstr ""
+
+msgid "Reconnected"
+msgstr ""
+
+msgid "Connect to another Sun Ray server."
+msgstr ""
+
+msgid "Address or name (TCP 7009):"
+msgstr ""
+
+msgid "The clipboard of the session comes here by itself, when in the session:"
+msgstr ""
+
+msgid "  srcopy — the selection,  srcopy -c — the clipboard,  command | srcopy"
+msgstr ""
+
+msgid "Then paste it here as usual (Ctrl+V, the middle button)."
+msgstr ""
+
+#, c-format
+msgid "%s: no such folder"
+msgstr ""
+
+#, c-format
+msgid "%s: removed from the list"
+msgstr ""
+
+msgid ""
+"A drive pulled out while the session writes: srusb answers for it until the "
+"server is quiet"
+msgstr ""
+
+msgid ""
+"A drive pulled out: gone at once, as from a DTU (the server may hang if it "
+"was writing)"
+msgstr ""
+
+#, c-format
+msgid "A virtual copy of the card in %s:"
+msgstr ""
+
+#, c-format
+msgid "%s.%s — name (for this list):"
+msgstr ""
+
+#, c-format
+msgid "New smart card %s (a random number)."
+msgstr ""
+
+msgid "Name (for this list, e.g. the user):"
+msgstr ""
+
+#, c-format
+msgid "Destroy the virtual card %s?"
+msgstr ""
+
+msgid "Its registration on the server stays."
+msgstr ""
+
+msgid ""
+"A port for the terminal's RS-232 (its port on the server: $UTDEVROOT/dev/"
+"term/a)."
+msgstr ""
+
+msgid ""
+"A path (/dev/pts/3 — e.g. the serial port of a virtual machine), or pty —"
+msgstr ""
+
+msgid ""
+"a new pseudo-terminal for programs of this computer (pty:LINK — with a "
+"link), or tcp:HOST:PORT"
+msgstr ""
+
+#, c-format
+msgid "RS-232: %s removed from the list"
+msgstr ""
+
+#, c-format
+msgid "Pseudo-MAC: one per terminal network — %s"
+msgstr ""
+
+#, c-format
+msgid "Pseudo-MAC: one for this computer — %s"
+msgstr ""
+
+#, c-format
+msgid "Pseudo-MAC %s: in the clipboard"
+msgstr ""
+
+#, c-format
+msgid ""
+"The session is %dx%d: it started with another resolution (Window size: as "
+"the session)"
+msgstr ""
+
+#, c-format
+msgid ""
+"Terminal with pseudo-MAC %s is running already on this computer (another "
+"window): not connecting"
+msgstr ""

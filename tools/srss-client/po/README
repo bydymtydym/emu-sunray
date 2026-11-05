@@ -1,0 +1,14 @@
+Переводы окна srclient (srui.c). В коде — английский текст: _("…") — перевести здесь же, N_("…") —
+пометка в таблице (переводится там, где показывается). Перевод — po/ЯЗЫК.po, при запуске
+srclient-launch.sh собирается msgfmt в build/srss-client/share/locale/ЯЗЫК/LC_MESSAGES/srclient.mo;
+srclient читает .mo сам (без libintl): ищет $SR_LOCALEDIR, иначе КАТАЛОГ_ПРОГРАММЫ/../share/locale,
+иначе КАТАЛОГ_ПРОГРАММЫ/locale. Язык — по локали (LC_ALL, LC_MESSAGES, LANG) или из меню
+«? → Язык / Language» (srclient.conf lang=ЯЗЫК|en); в меню — все найденные каталоги, название —
+поле заголовка X-Native-Language.
+
+Строки в коде изменились — обновить шаблон и переводы:
+  xgettext -k_ -kN_ --from-code=UTF-8 --no-location --package-name=srclient -o po/srclient.pot srui.c
+  msgmerge -U --no-location po/ru.po po/srclient.pot     # новые — пустые, изменённые — «fuzzy»
+  msgfmt -c --statistics -o /dev/null po/ru.po           # проверка форматов (%s, %d) и полноты
+Новый язык: msginit -i po/srclient.pot -l ЯЗЫК -o po/ЯЗЫК.po --no-translator, в заголовок —
+"X-Native-Language: НАЗВАНИЕ\n", перевести msgstr.

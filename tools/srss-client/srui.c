@@ -13,7 +13,8 @@
  *   USB: srusb -c as a child (stdin: commands, stdout: events). Servers: the SRSS announcements
  *   on 224.101.101.101:7009. Cards: ~/.config/srclient/cards.tsv (TYPE.ID <tab> NAME).
  *   -M: mock — the same window with made-up servers, drives, readers, cards; no network.
- *   Text follows the locale (ru, else English) or the choice in the ? menu (srclient.conf lang=en|ru).
+ *   Text: English in the code (_(), N_()), translations — po/LANG.po built to .mo (srclient-launch.sh,
+ *   msgfmt) and read here; the language — of the locale or chosen in the ? menu (srclient.conf lang=).
  */
 #include <X11/Xft/Xft.h>
 #include <sys/wait.h>
@@ -27,11 +28,107 @@
 #include <ctype.h>
 
 static int ui;                              /* menu and status bar shown (not -K, not full screen) */
-static int ru;                              /* Russian text */
-static int ru_env;                          /* ... by the locale of the environment */
-static int lang;                            /* the menu's choice: 0 - as the environment, 1 - English, 2 - Russian
-                                               (srclient.conf lang=en|ru, no line - as the environment) */
-#define TR(en, rus) (ru ? (rus) : (en))
+/* ---------- translations: po/LANG.po -> LOCALEDIR/LANG/LC_MESSAGES/srclient.mo (msgfmt; the launcher
+   builds them into build/srss-client/share/locale). LOCALEDIR: $SR_LOCALEDIR, else BINDIR/../share/locale,
+   else BINDIR/locale. The .mo is read here (its originals are sorted: binary search), no libintl —
+   the language changes at once and the code builds anywhere. _() — the text in the window's
+   language, N_() — marks a text translated where it is shown ---------- */
+#define N_(s) s
+#define _(s) tr(s)
+static char *mo; static unsigned mo_n, mo_o, mo_t; static int mo_sw;   /* the catalog shown; byte order */
+static char lang_env[16];                   /* the language of the locale ("" — C, POSIX) */
+static char lang_set[16];                   /* chosen in the menu (srclient.conf lang=), "" — as the locale */
+static int ru;                              /* the language shown is Russian: decimal comma, the DTU codes page */
+static char locdir[600];
+struct lng { char code[16], name[64]; };
+static struct lng lngs[16]; static int nlng; /* the catalogs found (the menu) */
+static unsigned mo_u32(const char *m, unsigned o, int sw)
+{
+    unsigned v; memcpy(&v, m + o, 4);
+    return sw ? (v >> 24) | (v >> 8 & 0xff00) | (v << 8 & 0xff0000) | (v << 24) : v;
+}
+/* the catalog of language CODE (malloc'ed; 0 — none or broken): every string inside the file and
+   ending with NUL — a broken file is not read past its end */
+static char *mo_read(const char *code, unsigned *n, unsigned *o, unsigned *t, int *sw)
+{
+    char p[700]; FILE *f; long sz; char *m; unsigned i;
+    if (!code[0] || !locdir[0]) return 0;
+    snprintf(p, sizeof p, "%s/%s/LC_MESSAGES/srclient.mo", locdir, code);
+    if (!(f = fopen(p, "rb"))) return 0;
+    fseek(f, 0, SEEK_END); sz = ftell(f); rewind(f);
+    if (sz < 28 || sz > 4 << 20 || !(m = malloc(sz + 1))) { fclose(f); return 0; }
+    if (fread(m, 1, sz, f) != (size_t)sz) { fclose(f); free(m); return 0; }
+    fclose(f);
+    if (mo_u32(m, 0, 0) == 0x950412deU) *sw = 0; else if (mo_u32(m, 0, 1) == 0x950412deU) *sw = 1;
+    else { free(m); return 0; }
+    *n = mo_u32(m, 8, *sw); *o = mo_u32(m, 12, *sw); *t = mo_u32(m, 16, *sw);
+    if (*n > 100000 || *o > sz || *t > sz || *n * 8 > sz - *o || *n * 8 > sz - *t) { free(m); return 0; }
+    for (i = 0; i < *n * 2; i++) {
+        unsigned b = i < *n ? *o + i * 8 : *t + (i - *n) * 8, l = mo_u32(m, b, *sw), off = mo_u32(m, b + 4, *sw);
+        if (off >= sz || l >= sz - off || m[off + l]) { free(m); return 0; }
+    }
+    return m;
+}
+static const char *tr(const char *s)
+{
+    unsigned lo = 0, hi = mo_n, k; int c;
+    if (!mo) return s;
+    while (lo < hi) {
+        k = (lo + hi) / 2;
+        if (!(c = strcmp(s, mo + mo_u32(mo, mo_o + k * 8 + 4, mo_sw)))) return mo + mo_u32(mo, mo_t + k * 8 + 4, mo_sw);
+        if (c < 0) hi = k; else lo = k + 1;
+    }
+    return s;
+}
+/* a header field of a catalog (the translation of ""): X-Native-Language — its name in the menu */
+static void mo_field(const char *m, unsigned n, unsigned o, unsigned t, int sw, const char *k, char *v, int vs)
+{
+    const char *h, *e; int kl = strlen(k);
+    v[0] = 0;
+    if (!n || mo_u32(m, o, sw)) return;              /* entry 0: the empty msgid */
+    for (h = m + mo_u32(m, t + 4, sw); *h; h = e + (*e == '\n')) {
+        e = strchr(h, '\n'); if (!e) e = h + strlen(h);
+        if (!strncmp(h, k, kl) && h[kl] == ':') { snprintf(v, vs, "%.*s", (int)(e - h - kl - 1), h + kl + 1); break; }
+    }
+    while (*v == ' ') memmove(v, v + 1, strlen(v));
+}
+static void lang_scan(const char *a0)        /* LOCALEDIR, the catalogs in it */
+{
+    char d[600], p[700], *s; const char *e = getenv("SR_LOCALEDIR"); DIR *dd; struct dirent *de; struct stat st;
+    snprintf(d, sizeof d, "%s", a0 ? a0 : "");
+    if ((s = strrchr(d, '/'))) *s = 0; else strcpy(d, ".");
+    if (e && *e) snprintf(locdir, sizeof locdir, "%s", e);
+    else {
+        snprintf(locdir, sizeof locdir, "%s/../share/locale", d);
+        if (stat(locdir, &st)) snprintf(locdir, sizeof locdir, "%s/locale", d);
+    }
+    nlng = 0;
+    if (!(dd = opendir(locdir))) return;
+    while ((de = readdir(dd)) && nlng < 16) {
+        unsigned n, o, t; int sw; char *m;
+        if (de->d_name[0] == '.' || strlen(de->d_name) >= sizeof lngs[0].code) continue;
+        snprintf(p, sizeof p, "%s", de->d_name);
+        if (!(m = mo_read(p, &n, &o, &t, &sw))) continue;
+        snprintf(lngs[nlng].code, sizeof lngs[0].code, "%s", p);
+        mo_field(m, n, o, t, sw, "X-Native-Language", lngs[nlng].name, sizeof lngs[0].name);
+        if (!lngs[nlng].name[0]) snprintf(lngs[nlng].name, sizeof lngs[0].name, "%s", p);
+        free(m); nlng++;
+    }
+    closedir(dd);
+}
+static void lang_apply(void)                 /* the catalog of the chosen language, or of the locale */
+{
+    const char *c = lang_set[0] ? lang_set : lang_env;
+    free(mo); mo = 0;
+    if (strcmp(c, "en")) mo = mo_read(c, &mo_n, &mo_o, &mo_t, &mo_sw);
+    ru = mo && !strncmp(c, "ru", 2);
+}
+static const char *lang_name(const char *code)
+{
+    int i;
+    for (i = 0; i < nlng; i++) if (!strcmp(lngs[i].code, code)) return lngs[i].name;
+    return "English";
+}
 static XftFont *uf, *ufs; static int fa, fh, fsa, fsh;   /* font, small font: ascent, height */
 static int MH, SH, IH;                      /* menu bar, status bar, menu item heights */
 static int tw, th;                          /* size of the application window */
@@ -144,10 +241,10 @@ static unsigned long pix(unsigned rgb)
 }
 static void ui_paste(int why, int n)
 {
-    if (why == PC_QUEUED) ui_msg(TR("Pasting %d characters (Esc: stop)", "Вставка: %d символов (Esc — остановить)"), n);
-    else ui_msg(TR("Paste stopped (%s): %d characters not typed", "Вставка остановлена (%s): не набрано символов: %d"),
-                why == PC_KEY ? TR("a key", "клавиша") : why == PC_CARD ? TR("card", "карта") :
-                why == PC_SESSION ? TR("another session", "другой сеанс") : TR("connection lost", "нет связи"), n);
+    if (why == PC_QUEUED) ui_msg(_("Pasting %d characters (Esc: stop)"), n);
+    else ui_msg(_("Paste stopped (%s): %d characters not typed"),
+                why == PC_KEY ? _("a key") : why == PC_CARD ? _("card") :
+                why == PC_SESSION ? _("another session") : _("connection lost"), n);
 }
 static void xcol(XftColor *c, unsigned rgb)
 {
@@ -170,9 +267,9 @@ static void text_s(XftDraw *d, XftColor *c, int x, int y, const char *s)
 }
 static void fmt_size(unsigned long long b, char *o, int sz)
 {
-    if (!b) { snprintf(o, sz, "%s", TR("no medium", "нет носителя")); return; }
-    if (b >= 1000000000ULL) snprintf(o, sz, "%.1f %s", b / 1e9, TR("GB", "ГБ"));
-    else snprintf(o, sz, "%.0f %s", b / 1e6, TR("MB", "МБ"));
+    if (!b) { snprintf(o, sz, "%s", _("no medium")); return; }
+    if (b >= 1000000000ULL) snprintf(o, sz, "%.1f %s", b / 1e9, _("GB"));
+    else snprintf(o, sz, "%.0f %s", b / 1e6, _("MB"));
     if (ru) { char *p = strchr(o, '.'); if (p) *p = ','; }
 }
 static const char *mac(void)                /* SN as 08:00:20:fe:00:a0 */
@@ -449,14 +546,14 @@ static void card_put(const char *tok)
 static void card_out(void)
 {
     if (!card_in) return;
-    card(0); card_rdr = -1; ui_msg("%s", TR("Card removed", "Карта вынута"));
+    card(0); card_rdr = -1; ui_msg("%s", _("Card removed"));
 }
 static void card_insert(int i)              /* the inserted one chosen again: removed */
 {
     if (i < 0 || i >= ncd) return;
     if (i == card_cur()) { card_out(); return; }
     card_rdr = -1; card_put(cds[i].tok);
-    ui_msg(TR("Card inserted: %s", "Карта вставлена: %s"), card_label(i));
+    ui_msg(_("Card inserted: %s"), card_label(i));
 }
 static void card_from_reader(int r)
 {
@@ -466,15 +563,14 @@ static void card_from_reader(int r)
     snprintf(tok, sizeof tok, "%s.%s", rds[r].type[0] ? rds[r].type : "Asyncunknown", rds[r].id[0] ? rds[r].id : "0");
     card_put(tok);
     if (card_in || card_swap_t > 0 || mock)
-        ui_msg(TR("The card of %s: in the session", "Карта из ридера %s — в сеансе"), rds[r].name);
-    else ui_warn(TR("The card of %s: no connection to it (another program has it?)",
-                    "Карта из ридера %s: нет связи с ней (её заняла другая программа?)"), rds[r].name);
+        ui_msg(_("The card of %s: in the session"), rds[r].name);
+    else ui_warn(_("The card of %s: no connection to it (another program has it?)"), rds[r].name);
 }
 /* srpcsc.c: a card put into reader R — into the session (as into the slot of a DTU), or a note */
 static void rdr_inserted(int r)
 {
     if (rdr_auto) card_from_reader(r);
-    else ui_msg(TR("A card in %s: Cards — to put it into the session", "Карта в ридере %s — в сеанс: меню Карты"), rds[r].name);
+    else ui_msg(_("A card in %s: Cards — to put it into the session"), rds[r].name);
 }
 /* ... taken out of reader R: out of the session too, if it was there */
 static void rdr_removed(int r)
@@ -483,7 +579,7 @@ static void rdr_removed(int r)
     if (card_swap_t > 0) { card_swap_t = 0; card_rdr = -1; }      /* it was to go in after the other */
     if (card_in) {
         card(0);
-        ui_msg(TR("The card is out of %s: out of the session too", "Карта вынута из ридера %s — и из сеанса"), rds[r].name);
+        ui_msg(_("The card is out of %s: out of the session too"), rds[r].name);
     }
 }
 static void card_add(const char *tok, const char *name)
@@ -511,7 +607,7 @@ static void card_delete(int i)
 {
     if (i < 0 || i >= ncd) return;
     if (i == card_cur()) card(0);
-    ui_msg(TR("Virtual card destroyed: %s", "Виртуальная карта уничтожена: %s"), card_label(i));
+    ui_msg(_("Virtual card destroyed: %s"), card_label(i));
     memmove(cds + i, cds + i + 1, (ncd - i - 1) * sizeof *cds); ncd--;
     cards_save();
 }
@@ -527,8 +623,8 @@ static void usb_cmd(const char *f, ...)
         if (sscanf(l, "%15s %63s", c, sys) == 2)
             for (i = 0; i < nud; i++) if (!strcmp(uds[i].sys, sys)) {
                 uds[i].passed = !strcmp(c, "pass");
-                ui_msg(uds[i].passed ? TR("%s: passed to the session", "%s: передан в сеанс")
-                                     : TR("%s: given back to this computer", "%s: возвращён этому компьютеру"), uds[i].name);
+                ui_msg(uds[i].passed ? _("%s: passed to the session")
+                                     : _("%s: given back to this computer"), uds[i].name);
             }
         menus_refresh(); ui_status_redraw(); return;
     }
@@ -578,41 +674,36 @@ static struct ud *ud_find(const char *sys)
     return 0;
 }
 /* "note KEY\tARG...": srusb's messages in the window's language (the arguments — strings) */
-static const struct { const char *key, *en, *ru; int warn; } NOTES[] = {
-    { "nodev", "%s: %s (udev rule 70-srusb.rules?)", "%s: %s (правило udev 70-srusb.rules?)", 1 },
-    { "claim", "%s: interface %s is not taken: %s", "%s: интерфейс %s не занят: %s", 1 },
-    { "hostmount", "%s: mounted on this computer (%s) — not passed", "%s: смонтирован на этом компьютере (%s) — не передан", 1 },
-    { "notserved", "%s: not in the session any more (logout?) — given back, pass it again",
-      "%s: больше не в сеансе (выход?) — возвращён, передайте снова", 1 },
-    { "hostbusy", "%s: mounted on this computer (%s) and in use: %s — close them, then pass it",
-      "%s: смонтирован на этом компьютере (%s) и занят: %s — закройте их и передайте снова", 1 },
-    { "nosuch", "%s: no such device", "%s: нет такого устройства" },
-    { "notdir", "%s: not a folder", "%s: не каталог" },
-    { "locked", "%s: passed already — this folder, one inside it or the one it is inside of (maybe by another emulator)",
-      "%s: уже передан — этот каталог, вложенный в него или внешний (возможно, другим эмулятором)", 1 },
-    { "already", "%s: passed already", "%s: уже передан" },
-    { "replug", "%s: plugged in again", "%s: подключён заново" },
-    { "gone", "%s: the folder is gone — given back", "%s: каталога больше нет — возвращён", 1 },
-    { "lost", "%s: the folder is gone — the session's changes are NOT saved", "%s: каталога нет — изменения сеанса НЕ сохранены", 1 },
-    { "sernodev", "RS-232: %s: %s", "RS-232: %s: %s", 1 },
-    { "werr", "%s: the session's writes are refused — no room for them on this computer (%s)",
-      "%s: запись сеанса отклонена — на этом компьютере нет для неё места (%s)", 1 },
+static const struct { const char *key, *en; int warn; } NOTES[] = {
+    { "nodev", N_("%s: %s (udev rule 70-srusb.rules?)"), 1 },
+    { "claim", N_("%s: interface %s is not taken: %s"), 1 },
+    { "hostmount", N_("%s: mounted on this computer (%s) — not passed"), 1 },
+    { "notserved", N_("%s: not in the session any more (logout?) — given back, pass it again"), 1 },
+    { "hostbusy", N_("%s: mounted on this computer (%s) and in use: %s — close them, then pass it"), 1 },
+    { "nosuch", N_("%s: no such device") },
+    { "notdir", N_("%s: not a folder") },
+    { "locked", N_("%s: passed already — this folder, one inside it or the one it is inside of (maybe by another emulator)"), 1 },
+    { "already", N_("%s: passed already") },
+    { "replug", N_("%s: plugged in again") },
+    { "gone", N_("%s: the folder is gone — given back"), 1 },
+    { "lost", N_("%s: the folder is gone — the session's changes are NOT saved"), 1 },
+    { "sernodev", N_("RS-232: %s: %s"), 1 },
+    { "werr", N_("%s: the session's writes are refused — no room for them on this computer (%s)"), 1 },
 };
 static void usb_note(char *l)
 {
     char *a[8] = { "", "", "", "", "", "", "", "" }, *k = l, *t; int n = 0, i;
     if ((t = strchr(l, '\t'))) { *t++ = 0; while (n < 8 && t) { a[n++] = t; if ((t = strchr(t, '\t'))) *t++ = 0; } }
     if (!strcmp(k, "sync")) {                /* PATH NEW CHANGED MOVED DELETED FLAGS (c — conflicts, e — errors) */
-        ui_msg(TR("%s: %s new, %s changed, %s moved, %s deleted%s%s", "%s: новых %s, изменено %s, перенесено %s, удалено %s%s%s"),
+        ui_msg(_("%s: %s new, %s changed, %s moved, %s deleted%s%s"),
                folder_short(a[0]), a[1], a[2], a[3], a[4],
-               strchr(a[5], 'c') ? TR(" (changed on both sides: this computer's kept, the session's — *.from-session)",
-                                      " (изменён с обеих сторон: файл компьютера сохранён, из сеанса — *.from-session)") : "",
-               strchr(a[5], 'e') ? TR(" (errors: see the log)", " (ошибки — в журнале)") : "");
+               strchr(a[5], 'c') ? _(" (changed on both sides: this computer's kept, the session's — *.from-session)") : "",
+               strchr(a[5], 'e') ? _(" (errors: see the log)") : "");
         return;
     }
     for (i = 0; i < (int)(sizeof NOTES / sizeof NOTES[0]); i++)
         if (!strcmp(k, NOTES[i].key)) {
-            const char *f = TR(NOTES[i].en, NOTES[i].ru), *p0 = folder_short(a[0]);
+            const char *f = _(NOTES[i].en), *p0 = folder_short(a[0]);
             if (NOTES[i].warn) ui_warn(f, p0, a[1], a[2], a[3]); else ui_msg(f, p0, a[1], a[2], a[3]);
             return;
         }
@@ -640,21 +731,19 @@ static void usb_line(char *l)
             for (k = 0; k < nrepass; k++)
                 if (!strcmp(usb_repass[k], sys)) { usb_repass[k][0] = 0; usb_cmd("pass %s", sys); break; }
         }
-        if (!strcmp(kind, "dir") && was == -1) ui_msg(TR("Folder %s: in the session as a flash drive", "Каталог %s — в сеансе как флешка"), u->name);
-        else if (u->passed && was != 1) ui_msg(TR("%s: passed to the session", "%s: передан в сеанс"), u->name);
-        else if (!u->passed && was == 1) ui_msg(TR("%s: given back to this computer", "%s: возвращён этому компьютеру"), u->name);
-        else if (was == -1) ui_msg(TR("%s: on this computer (the drives icon: pass to the session)", "%s: на этом компьютере (значок накопителей — передать в сеанс)"), u->name);
+        if (!strcmp(kind, "dir") && was == -1) ui_msg(_("Folder %s: in the session as a flash drive"), u->name);
+        else if (u->passed && was != 1) ui_msg(_("%s: passed to the session"), u->name);
+        else if (!u->passed && was == 1) ui_msg(_("%s: given back to this computer"), u->name);
+        else if (was == -1) ui_msg(_("%s: on this computer (the drives icon: pass to the session)"), u->name);
     } else if (sscanf(l, "drain %63s", sys) == 1 && (u = ud_find(sys))) {
         /* given back: srusb waits until the session has written all (DRAIN_QUIET s quiet) */
         u->drain = 1;
-        ui_warn(TR("%s: waiting until the session has written everything — do not unplug",
-                  "%s: ждём, пока сеанс допишет, — не вынимайте"), u->name);
+        ui_warn(_("%s: waiting until the session has written everything — do not unplug"), u->name);
     } else if (sscanf(l, "undrain %63s", sys) == 1 && (u = ud_find(sys))) {
-        u->drain = 0; ui_msg(TR("%s: stays in the session", "%s: остаётся в сеансе"), u->name);
+        u->drain = 0; ui_msg(_("%s: stays in the session"), u->name);
     } else if (sscanf(l, "lost %63s %llu", sys, &sz) == 2) {
         char b[32]; fmt_size(sz, b, sizeof b);
-        ui_warn(TR("The drive was pulled out while the session was writing: %s not written to it",
-                  "Накопитель вынут, пока сеанс писал: на него не записано %s"), b);
+        ui_warn(_("The drive was pulled out while the session was writing: %s not written to it"), b);
     } else if (sscanf(l, "act %63s %15s", sys, st) == 2 && (u = ud_find(sys))) {
         u->act = !strcmp(st, "io") ? ACT_IO : !strcmp(st, "sync") ? ACT_SYNC : !strcmp(st, "replug") ? ACT_REPLUG : ACT_IDLE;
         if (tip && tip_kind == H_USB) tip_draw();
@@ -667,28 +756,27 @@ static void usb_line(char *l)
            start; given back on Exit — passed again */
         if (!strcmp(u->kind, "dir") && leave_kind != 2) folder_on(u->path, 0);
         if (strstr(l + 4, " gone")) ;           /* the folder is gone: the note said it */
-        else if (!strcmp(u->kind, "dir")) ui_msg(TR("%s: given back (the changes are in the folder)", "%s: возвращён (изменения — в каталоге)"), u->name);
-        else ui_msg(TR("%s: unplugged", "%s: вынут"), u->name);
+        else if (!strcmp(u->kind, "dir")) ui_msg(_("%s: given back (the changes are in the folder)"), u->name);
+        else ui_msg(_("%s: unplugged"), u->name);
         *u = uds[--nud];
     } else if (sscanf(l, "busy %63s %n", sys, &off) == 1 && off) {
         u = ud_find(sys);
-        ui_warn(TR("%s: used by another program on this computer (%s) — not passed",
-                  "%s: занят другой программой на этом компьютере (%s) — не передан"), u ? u->name : sys, l + off);
+        ui_warn(_("%s: used by another program on this computer (%s) — not passed"), u ? u->name : sys, l + off);
     } else if (!strncmp(l, "ser ", 4)) {          /* the serial port: dev PATH | pty PATH LINK | off */
         char k[8], a1[300], a2[300]; int m = sscanf(l + 4, "%7s %299s %299s", k, a1, a2);
         ser_ptyp[0] = ser_ptyl[0] = 0; ser_tcp_up = 0;
         if (m == 3 && !strcmp(k, "pty")) {
             snprintf(ser_ptyp, sizeof ser_ptyp, "%s", a1); snprintf(ser_ptyl, sizeof ser_ptyl, "%s", a2);
             if (!ser_conf) snprintf(ser_cur, sizeof ser_cur, "pty:%.290s", a2);
-            ui_msg(TR("RS-232: pseudo-terminal %s (link %s)", "RS-232: псевдотерминал %s (ссылка %s)"), a1, folder_short(a2));
+            ui_msg(_("RS-232: pseudo-terminal %s (link %s)"), a1, folder_short(a2));
         } else if (m >= 2 && !strcmp(k, "dev")) {
             if (!ser_conf) snprintf(ser_cur, sizeof ser_cur, "%s", a1);
-            ui_msg(TR("RS-232: %s", "RS-232: %s"), a1);
+            ui_msg(_("RS-232: %s"), a1);
         } else if (m >= 2 && !strcmp(k, "tcp")) {
             ser_tcp_up = 1;
             if (!ser_conf) snprintf(ser_cur, sizeof ser_cur, "tcp:%.290s", a1);
-            ui_msg(TR("RS-232: TCP %s connected", "RS-232: TCP %s подключено"), a1);
-        } else if (!strcmp(k, "off")) ui_msg("%s", TR("RS-232: off", "RS-232 выключен"));
+            ui_msg(_("RS-232: TCP %s connected"), a1);
+        } else if (!strcmp(k, "off")) ui_msg("%s", _("RS-232: off"));
     } else if (!strncmp(l, "note ", 5)) usb_note(l + 5);
     else if (!strncmp(l, "msg ", 4)) ui_msg("%s", l + 4);
     menus_refresh(); ui_status_redraw();
@@ -713,11 +801,9 @@ static void usb_read(void)
         if (now() - usb_restart_w > 60) { usb_restart_w = now(); usb_restarts = 0; }
         if (usb_restarts++ < 5) {
             usb_restart_t = now() + 2;
-            if (usb_clean) ui_msg("%s", TR("srusb stopped: restarting", "srusb остановлен — перезапуск"));
-            else ui_warn("%s", TR("srusb exited: restarting (folders' changes not yet applied are lost)",
-                                 "srusb завершился — перезапуск (неперенесённые изменения каталогов потеряны)"));
-        } else ui_warn("%s", TR("USB passthrough stopped (srusb exits again and again, see the log)",
-                               "Проброс USB остановлен (srusb завершается снова и снова, см. журнал)"));
+            if (usb_clean) ui_msg("%s", _("srusb stopped: restarting"));
+            else ui_warn("%s", _("srusb exited: restarting (folders' changes not yet applied are lost)"));
+        } else ui_warn("%s", _("USB passthrough stopped (srusb exits again and again, see the log)"));
         usb_clean = 0;
         menus_refresh(); ui_status_redraw(); return;
     }
@@ -796,7 +882,7 @@ static void server_switch(const char *addr)
     struct hostent *he;
     if (!strcmp(addr, srvname)) return;
     if (!mock) {
-        if (!(he = gethostbyname(addr))) { ui_msg(TR("Unknown server: %s", "Неизвестный сервер: %s"), addr); return; }
+        if (!(he = gethostbyname(addr))) { ui_msg(_("Unknown server: %s"), addr); return; }
         memcpy(&srv.sin_addr, he->h_addr, 4); srvarg[0] = 0;
     }
     snprintf(srvname, sizeof srvname, "%s", mock ? addr : inet_ntoa(srv.sin_addr));
@@ -807,7 +893,7 @@ static void server_switch(const char *addr)
         usb_stop(); usb_start(argv0);         /* USB to the new server (and its SN: sn_pick) */
         sn_changed = 0;
     }
-    ui_title(); ui_msg(TR("Connected to %s", "Подключение к %s"), srvname);
+    ui_title(); ui_msg(_("Connected to %s"), srvname);
 }
 /* leaving (another server, Exit, the window closed) while drives are in the session: they are given
    back first, as with the tick taken off (srusb waits until the session has written all: SRSS aborts
@@ -824,10 +910,8 @@ static int usb_busy(void)
 static void leave_note(void)
 {
     int n = usb_busy();
-    if (leave_kind == 2) ui_warn(TR("Exit: waiting until the session has written to the drives (%d) — Exit again: at once",
-                                    "Выход: ждём, пока сеанс допишет на накопители (%d), — «Выход» ещё раз: сразу"), n);
-    else ui_warn(TR("To %s: waiting until the session has written to the drives (%d) — choose it again: at once",
-                    "Переход на %s: ждём, пока сеанс допишет на накопители (%d), — выбрать ещё раз: сразу"), leave_addr, n);
+    if (leave_kind == 2) ui_warn(_("Exit: waiting until the session has written to the drives (%d) — Exit again: at once"), n);
+    else ui_warn(_("To %s: waiting until the session has written to the drives (%d) — choose it again: at once"), leave_addr, n);
 }
 static void leave_do(int kind, const char *addr)
 {
@@ -974,7 +1058,7 @@ static void ser_choose(const char *spec)
     ser_conf = 1; conf_set("serial", spec[0] ? spec : "off");
     if (mock) {
         if (ser_is_pty(spec)) { strcpy(ser_ptyp, "/dev/pts/7"); snprintf(ser_ptyl, sizeof ser_ptyl, "%s", spec[3] ? spec + 4 : "/run/user/1000/srserial"); }
-        ui_msg(spec[0] ? TR("RS-232: %s", "RS-232: %s") : "%s", spec[0] ? spec : TR("RS-232: off", "RS-232 выключен"));
+        ui_msg(spec[0] ? _("RS-232: %s") : "%s", spec[0] ? spec : _("RS-232: off"));
     } else usb_cmd("serial %s", spec[0] ? spec : "off");
     menus_refresh();
 }
@@ -985,8 +1069,7 @@ static void ser_hand_add(const char *t)
     if (t[0] == '~' && (t[1] == '/' || !t[1]) && h) snprintf(p, sizeof p, "%s%s", h, t + 1);
     else snprintf(p, sizeof p, "%s", t);
     if (p[0] != '/' && !ser_is_pty(p) && (strncmp(p, "tcp:", 4) || !strchr(p + 4, ':'))) {
-        ui_warn(TR("RS-232: %s — a path (/dev/pts/3), pty or tcp:HOST:PORT is needed",
-                   "RS-232: %s — нужен путь (/dev/pts/3), pty или tcp:ХОСТ:ПОРТ"), p);
+        ui_warn(_("RS-232: %s — a path (/dev/pts/3), pty or tcp:HOST:PORT is needed"), p);
         return;
     }
     for (i = 0; i < nsh && strcmp(shs[i].spec, p); i++) ;
@@ -997,14 +1080,14 @@ static const char *ser_label(const char *spec)
 {
     static char b[400];
     if (!strncmp(spec, "tcp:", 4)) {
-        snprintf(b, sizeof b, TR("TCP %s%s", "TCP %s%s"), spec + 4, !strcmp(spec, ser_cur) && !ser_tcp_up ? TR(" (not connected)", " (не подключено)") : "");
+        snprintf(b, sizeof b, _("TCP %s%s"), spec + 4, !strcmp(spec, ser_cur) && !ser_tcp_up ? _(" (not connected)") : "");
     } else if (ser_is_pty(spec)) {
-        const char *lk = spec[3] ? spec + 4 : TR("$XDG_RUNTIME_DIR/srserial", "$XDG_RUNTIME_DIR/srserial");
-        if (!strcmp(spec, ser_cur) && ser_ptyp[0]) snprintf(b, sizeof b, TR("Pseudo-terminal %s (%s)", "Псевдотерминал %s (%s)"), ser_ptyp, folder_short(ser_ptyl));
-        else snprintf(b, sizeof b, TR("New pseudo-terminal (%s)", "Новый псевдотерминал (%s)"), folder_short(lk));
+        const char *lk = spec[3] ? spec + 4 : _("$XDG_RUNTIME_DIR/srserial");
+        if (!strcmp(spec, ser_cur) && ser_ptyp[0]) snprintf(b, sizeof b, _("Pseudo-terminal %s (%s)"), ser_ptyp, folder_short(ser_ptyl));
+        else snprintf(b, sizeof b, _("New pseudo-terminal (%s)"), folder_short(lk));
     } else {
         struct stat st;
-        snprintf(b, sizeof b, "%s%s", folder_short(spec), stat(spec, &st) ? TR(" (no device)", " (нет устройства)") : "");
+        snprintf(b, sizeof b, "%s%s", folder_short(spec), stat(spec, &st) ? _(" (no device)") : "");
     }
     return b;
 }
@@ -1026,19 +1109,19 @@ static int ser_items(struct mi *it, int n)
 {
     int i, off = usb_in < 0 && !mock ? F_DIS : 0;
     ser_scan();
-    if (off) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("The port needs srusb (it is off)", "Порту нужен srusb (он выключен)"));
+    if (off) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", _("The port needs srusb (it is off)"));
     n = add(it, n, A_SER_OFF, 0, F_RAD | (!ser_cur[0] ? F_ON : 0) | off, 0, "%s",
-            TR("Off (nothing attached)", "Выключен (ничего не подключено)"));
-    n = HDR(n, TR("Ports of this computer", "Порты этого компьютера"));
-    if (!nsp) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("none found", "не найдено"));
+            _("Off (nothing attached)"));
+    n = HDR(n, _("Ports of this computer"));
+    if (!nsp) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", _("none found"));
     for (i = 0; i < nsp; i++)
         n = add(it, n, A_SER, i, F_RAD | (!strcmp(sps[i].spec, ser_cur) ? F_ON : 0) | off, sps[i].name, "%s", sps[i].spec);
-    if (nsh) n = HDR(n, TR("Added by hand", "Добавленные вручную"));
+    if (nsh) n = HDR(n, _("Added by hand"));
     for (i = 0; i < nsh; i++)
         n = add(it, n, A_SER_HAND, i, F_RAD | (!strcmp(shs[i].spec, ser_cur) ? F_ON : 0) | off, 0, "%s", ser_label(shs[i].spec));
     n = SEP(n);
-    n = add(it, n, A_SER_ADD, 0, off, 0, "%s", TR("Add a port…", "Добавить порт…"));
-    n = add(it, n, A_NONE, M_SDEL, F_SUB | (nsh ? 0 : F_DIS), 0, "%s", TR("Remove from the list", "Убрать из списка"));
+    n = add(it, n, A_SER_ADD, 0, off, 0, "%s", _("Add a port…"));
+    n = add(it, n, A_NONE, M_SDEL, F_SUB | (nsh ? 0 : F_DIS), 0, "%s", _("Remove from the list"));
     return n;
 }
 
@@ -1048,43 +1131,43 @@ static int servers_items(struct mi *it, int n)
     for (i = 0; i < nsv; i++) {
         int on = sv_cur() == &svs[i];
         cur |= on;
-        snprintf(k, sizeof k, TR("%d sessions", "сеансов: %d"), svs[i].sessions);
+        snprintf(k, sizeof k, _("%d sessions"), svs[i].sessions);
         n = add(it, n, A_SRV, i, F_RAD | (on ? F_ON : 0), k, "%s  %s", svs[i].host, svs[i].addr);
     }
-    if (!cur) n = add(it, n, A_NONE, 0, F_RAD | F_ON, TR("no announcements", "без анонса"), "%s", srvname);
-    n = add(it, n, A_SRV_OTHER, 0, 0, hk_of(A_SRV_OTHER), "%s", TR("Another server…", "Другой сервер…"));
+    if (!cur) n = add(it, n, A_NONE, 0, F_RAD | F_ON, _("no announcements"), "%s", srvname);
+    n = add(it, n, A_SRV_OTHER, 0, 0, hk_of(A_SRV_OTHER), "%s", _("Another server…"));
     return n;
 }
 static int drives_items(struct mi *it, int n)
 {
     int i; char sz[40];
-    n = HDR(n, TR("USB drives of this computer", "USB-накопители этого компьютера"));
-    if (usb_in < 0 && !mock) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("USB passthrough is off (srusb)", "Проброс USB выключен (srusb)"));
+    n = HDR(n, _("USB drives of this computer"));
+    if (usb_in < 0 && !mock) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", _("USB passthrough is off (srusb)"));
     else {
         int k = 0;
         for (i = 0; i < nud; i++) k += strcmp(uds[i].kind, "dir") != 0;
-        if (!k) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("No USB drives on this computer", "На этом компьютере нет USB-накопителей"));
+        if (!k) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", _("No USB drives on this computer"));
     }
     {   int g;                               /* by kind: flash drives, then CD/DVD under their own title; folders below */
         for (g = 0; g < 2; g++) {
             int any = 0;
             for (i = 0; i < nud; i++) {
                 if (!strcmp(uds[i].kind, "dir") || (g == 1) != !strcmp(uds[i].kind, "cd")) continue;
-                if (!any++ && g) { n = SEP(n); n = HDR(n, TR("USB CD/DVD drives", "USB-приводы CD/DVD")); }
+                if (!any++ && g) { n = SEP(n); n = HDR(n, _("USB CD/DVD drives")); }
                 fmt_size(uds[i].size, sz, sizeof sz);
                 /* the tick shows what was asked: given back — off at once, "waiting" while the session writes */
                 n = add(it, n, A_USB, i, F_CHK | (uds[i].passed && !uds[i].drain ? F_ON : 0), sz, "%s%s", uds[i].name,
-                        uds[i].passed && uds[i].drain ? TR(" — waiting until the session has written", " — ждём, пока сеанс допишет") : "");
+                        uds[i].passed && uds[i].drain ? _(" — waiting until the session has written") : "");
             }
         }
     }
     if (nfo) n = SEP(n);
-    if (nfo) n = HDR(n, TR("Folders of this computer", "Каталоги этого компьютера"));
+    if (nfo) n = HDR(n, _("Folders of this computer"));
     for (i = 0; i < nfo; i++) {
         struct ud *u = folder_ud(i); int ok = folder_ok(i), on = u && u->passed, dr = on && u->drain;
         n = add(it, n, A_FOLDER, i, F_CHK | (on && !dr ? F_ON : 0) | ((!ok && !on) || (usb_in < 0 && !mock) ? F_DIS : 0),
-                fos[i].serial, "%s%s%s", folder_show(i), ok ? "" : TR(" (no folder)", " (нет каталога)"),
-                dr ? TR(" — waiting until the session has written", " — ждём, пока сеанс допишет") : "");
+                fos[i].serial, "%s%s%s", folder_show(i), ok ? "" : _(" (no folder)"),
+                dr ? _(" — waiting until the session has written") : "");
     }
     return n;
 }
@@ -1096,58 +1179,58 @@ static int menu_build(int m, int arg, struct mi *it)
         for (i = 0; i < NMB; i++) n = add(it, n, A_NONE, mbar[i], F_SUB, 0, "%s", mb_title(i));
         break;
     case M_HELP:
-        n = add(it, n, A_CODES, 0, 0, hk_of(A_CODES), "%s", TR("DTU error codes", "Коды ошибок DTU"));
+        n = add(it, n, A_CODES, 0, 0, hk_of(A_CODES), "%s", _("DTU error codes"));
         n = SEP(n);
-        n = add(it, n, A_ABOUT, 0, 0, 0, "%s", TR("About…", "О проекте…"));
+        n = add(it, n, A_ABOUT, 0, 0, 0, "%s", _("About…"));
         n = SEP(n);
-        n = add(it, n, A_NONE, M_LANG, F_SUB, 0, "%s", TR("Language / Язык", "Язык / Language"));
+        n = add(it, n, A_NONE, M_LANG, F_SUB, 0, "%s", _("Language / Язык"));
         break;
-    case M_LANG:                             /* each language in itself */
-        n = add(it, n, A_LANG, 0, F_RAD | (!lang ? F_ON : 0), ru_env ? "Русский" : "English", "%s",
-                TR("As in the settings of the environment", "Как в настройках текущего окружения"));
+    case M_LANG:                             /* each language in itself: English and the catalogs found */
+        n = add(it, n, A_LANG, -1, F_RAD | (!lang_set[0] ? F_ON : 0), lang_name(lang_env), "%s",
+                _("As in the settings of the environment"));
         n = SEP(n);
-        n = add(it, n, A_LANG, 1, F_RAD | (lang == 1 ? F_ON : 0), 0, "%s", "English");
-        n = add(it, n, A_LANG, 2, F_RAD | (lang == 2 ? F_ON : 0), 0, "%s", "Русский");
+        n = add(it, n, A_LANG, -2, F_RAD | (!strcmp(lang_set, "en") ? F_ON : 0), 0, "%s", "English");
+        for (i = 0; i < nlng; i++)
+            n = add(it, n, A_LANG, i, F_RAD | (!strcmp(lang_set, lngs[i].code) ? F_ON : 0), 0, "%s", lngs[i].name);
         break;
     case M_DTU:
-        n = HDR(n, TR("Servers", "Серверы"));
+        n = HDR(n, _("Servers"));
         n = servers_items(it, n);
         n = SEP(n);
-        n = add(it, n, A_RECONNECT, 0, 0, hk_of(A_RECONNECT), "%s", TR("Reconnect", "Переподключиться"));
+        n = add(it, n, A_RECONNECT, 0, 0, hk_of(A_RECONNECT), "%s", _("Reconnect"));
         n = SEP(n);
         /* the terminal's name for the server: one for this host, or one per terminal network */
         n = add(it, n, A_MAC_NET, 0, F_CHK | (sn_pernet ? F_ON : 0) | (sn_auto && !mock ? 0 : F_DIS),
-                sn_auto ? hk_of(A_MAC_NET) : TR("set by -n", "задан -n"), "%s",
-                TR("A pseudo-MAC of its own for each network", "Свой псевдо-MAC для каждой сети"));
-        n = add(it, n, A_MAC_TYPE, 0, SN[0] ? 0 : F_DIS, hk_of(A_MAC_TYPE), TR("Pass the pseudo-MAC to the session (%s)", "Передать псевдо-MAC в сеанс (%s)"), SN);
-        n = add(it, n, A_MAC_CLIP, 0, SN[0] ? 0 : F_DIS, hk_of(A_MAC_CLIP), TR("Pass the pseudo-MAC to the clipboard (%s)", "Передать псевдо-MAC в буфер обмена (%s)"), SN);
+                sn_auto ? hk_of(A_MAC_NET) : _("set by -n"), "%s",
+                _("A pseudo-MAC of its own for each network"));
+        n = add(it, n, A_MAC_TYPE, 0, SN[0] ? 0 : F_DIS, hk_of(A_MAC_TYPE), _("Pass the pseudo-MAC to the session (%s)"), SN);
+        n = add(it, n, A_MAC_CLIP, 0, SN[0] ? 0 : F_DIS, hk_of(A_MAC_CLIP), _("Pass the pseudo-MAC to the clipboard (%s)"), SN);
         n = SEP(n);
-        n = add(it, n, A_EXIT, 0, 0, hk_of(A_EXIT), "%s", TR("Exit", "Выход"));
+        n = add(it, n, A_EXIT, 0, 0, hk_of(A_EXIT), "%s", _("Exit"));
         break;
     case M_SRV:
         n = servers_items(it, n);
         break;
     case M_KBD:
-        n = add(it, n, A_PASTE, 0, 0, hk_of(A_PASTE), "%s", TR("Pass the clipboard to the session", "Передать содержимое буфера в сеанс"));
-        n = add(it, n, A_GET, 0, 0, hk_of(A_GET) ? hk_of(A_GET) : TR("srcopy in the session", "srcopy в сеансе"), "%s",
-                TR("Get the clipboard of the session…", "Получить содержимое буфера из сеанса…"));
+        n = add(it, n, A_PASTE, 0, 0, hk_of(A_PASTE), "%s", _("Pass the clipboard to the session"));
+        n = add(it, n, A_GET, 0, 0, hk_of(A_GET) ? hk_of(A_GET) : _("srcopy in the session"), "%s",
+                _("Get the clipboard of the session…"));
         n = SEP(n);
-        n = add(it, n, A_LSYNC, 0, F_CHK | (lsync ? F_ON : 0), hk_of(A_LSYNC), "%s", TR("Synchronize the keyboard layout", "Синхронизировать раскладку"));
-        n = add(it, n, A_LFLIP, 0, lsync ? 0 : F_DIS, hk_of(A_LFLIP), "%s", TR("Fix a layout synchronization failure", "Исправить сбой синхронизации раскладок"));
+        n = add(it, n, A_LSYNC, 0, F_CHK | (lsync ? F_ON : 0), hk_of(A_LSYNC), "%s", _("Synchronize the keyboard layout"));
+        n = add(it, n, A_LFLIP, 0, lsync ? 0 : F_DIS, hk_of(A_LFLIP), "%s", _("Fix a layout synchronization failure"));
         n = SEP(n);
-        n = add(it, n, A_KEYS, 0, 0, hk_of(A_KEYS), "%s", TR("Shortcuts…", "Горячие клавиши…"));
+        n = add(it, n, A_KEYS, 0, 0, hk_of(A_KEYS), "%s", _("Shortcuts…"));
         break;
     case M_USB:
         n = drives_items(it, n);
         n = SEP(n);
-        n = add(it, n, A_DIR, 0, usb_in < 0 && !mock ? F_DIS : 0, hk_of(A_DIR), "%s", TR("Pass a folder…", "Передать каталог…"));
-        n = add(it, n, A_NONE, M_FDEL, F_SUB | (nfo ? 0 : F_DIS), 0, "%s", TR("Remove a folder from the list", "Убрать каталог из списка"));
+        n = add(it, n, A_DIR, 0, usb_in < 0 && !mock ? F_DIS : 0, hk_of(A_DIR), "%s", _("Pass a folder…"));
+        n = add(it, n, A_NONE, M_FDEL, F_SUB | (nfo ? 0 : F_DIS), 0, "%s", _("Remove a folder from the list"));
         n = SEP(n);
         n = add(it, n, A_USB_AUTO, 0, F_CHK | (usb_auto ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), hk_of(A_USB_AUTO), "%s",
-                TR("Pass newly plugged drives to the session", "Передавать в сеанс вновь вставленные накопители"));
+                _("Pass newly plugged drives to the session"));
         n = add(it, n, A_USB_SINK, 0, F_CHK | (usb_sink ? F_ON : 0) | (usb_in < 0 && !mock ? F_DIS : 0), hk_of(A_USB_SINK), "%s",
-                TR("Prevent a server failure on a sudden drive removal (by faking the drive)",
-                   "Предотвращать сбой сервера обманом при внезапном отключении накопителя"));
+                _("Prevent a server failure on a sudden drive removal (by faking the drive)"));
         break;
     case M_DRIVES:
         n = drives_items(it, n);
@@ -1162,40 +1245,40 @@ static int menu_build(int m, int arg, struct mi *it)
         for (i = 0; i < nsh; i++) n = add(it, n, A_SER_DEL, i, 0, 0, "%s", ser_label(shs[i].spec));
         break;
     case M_CARDS:
-        n = HDR(n, TR("Virtual cards", "Виртуальные карты"));
-        if (!ncd) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("none (create one)", "нет (создайте)"));
+        n = HDR(n, _("Virtual cards"));
+        if (!ncd) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", _("none (create one)"));
         for (i = 0; i < ncd; i++) n = add(it, n, A_CARD, i, F_RAD | (i == card_cur() ? F_ON : 0), 0, "%s", card_label(i));
-        n = HDR(n, TR("Card readers of this computer", "Ридеры этого компьютера"));
-        if (!nrd) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("none (PC/SC)", "нет (PC/SC)"));
+        n = HDR(n, _("Card readers of this computer"));
+        if (!nrd) n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", _("none (PC/SC)"));
         for (i = 0; i < nrd; i++) {
             n = add(it, n, A_RDR, i, F_RAD | (card_in && card_rdr == i ? F_ON : 0) | (rds[i].present ? 0 : F_DIS),
-                    rds[i].present ? rds[i].type : TR("no card", "нет карты"), "%s", rds[i].name);
+                    rds[i].present ? rds[i].type : _("no card"), "%s", rds[i].name);
         }
         for (i = 0; i < nrd; i++) if (rds[i].present && rds[i].id[0])
-            n = add(it, n, A_RDR_COPY, i, 0, 0, TR("Copy the card of %s…", "Скопировать карту из %s…"), rds[i].name);
+            n = add(it, n, A_RDR_COPY, i, 0, 0, _("Copy the card of %s…"), rds[i].name);
         if (nrd) {
             n = add(it, n, A_RDR_AUTO, 0, F_CHK | (rdr_auto ? F_ON : 0), 0, "%s",
-                    TR("A card put into a reader: into the session", "Карту, вставленную в ридер, — сразу в сеанс"));
+                    _("A card put into a reader: into the session"));
             /* adapted: the number read here, the server gets an old card of the type it knows (the card
                stays free for this computer); as is: the server reads the card itself */
             n = add(it, n, A_RDR_MODE, 0, F_RAD | (!rdr_asis ? F_ON : 0), 0, "%s",
-                    TR("Pass an adapted card (by its number)", "Передавать адаптированную карту (по номеру)"));
+                    _("Pass an adapted card (by its number)"));
             n = add(it, n, A_RDR_MODE, 1, F_RAD | (rdr_asis ? F_ON : 0), 0, "%s",
-                    TR("Pass the card as is", "Передавать карту как есть"));
+                    _("Pass the card as is"));
         }
         n = SEP(n);
         if (card_cur() >= 0)                 /* which one: the virtual card's name, the reader */
-            n = add(it, n, A_CARD_OUT, 0, 0, hk_of(A_CARD_TGL), TR("Remove the inserted card (%s)", "Извлечь вставленную карту (%s)"),
+            n = add(it, n, A_CARD_OUT, 0, 0, hk_of(A_CARD_TGL), _("Remove the inserted card (%s)"),
                     cds[card_cur()].name[0] ? cds[card_cur()].name : cds[card_cur()].tok);
         else if (card_in && card_rdr >= 0 && card_rdr < nrd)
-            n = add(it, n, A_CARD_OUT, 0, 0, hk_of(A_CARD_TGL), TR("Remove the inserted card (reader %s)", "Извлечь вставленную карту (ридер %s)"),
+            n = add(it, n, A_CARD_OUT, 0, 0, hk_of(A_CARD_TGL), _("Remove the inserted card (reader %s)"),
                     rds[card_rdr].name);
         else if (card_in)
-            n = add(it, n, A_CARD_OUT, 0, 0, hk_of(A_CARD_TGL), TR("Remove the inserted card (%s.%s)", "Извлечь вставленную карту (%s.%s)"), CARD, CARDID);
-        else n = add(it, n, A_CARD_OUT, 0, F_DIS, hk_of(A_CARD_TGL), "%s", TR("No card inserted", "Карта не вставлена"));
+            n = add(it, n, A_CARD_OUT, 0, 0, hk_of(A_CARD_TGL), _("Remove the inserted card (%s.%s)"), CARD, CARDID);
+        else n = add(it, n, A_CARD_OUT, 0, F_DIS, hk_of(A_CARD_TGL), "%s", _("No card inserted"));
         n = SEP(n);
-        n = add(it, n, A_NONE, M_NEWTYPE, F_SUB, 0, "%s", TR("Create a virtual card", "Создать виртуальную карту"));
-        n = add(it, n, A_NONE, M_DEL, F_SUB | (ncd ? 0 : F_DIS), 0, "%s", TR("Destroy a virtual card", "Уничтожить виртуальную карту"));
+        n = add(it, n, A_NONE, M_NEWTYPE, F_SUB, 0, "%s", _("Create a virtual card"));
+        n = add(it, n, A_NONE, M_DEL, F_SUB | (ncd ? 0 : F_DIS), 0, "%s", _("Destroy a virtual card"));
         break;
     case M_NEWTYPE:
         for (i = 0; i < NCTYPES; i++) n = add(it, n, A_CARD_NEW, i, 0, 0, "%s…", CTYPES[i]);
@@ -1204,20 +1287,20 @@ static int menu_build(int m, int arg, struct mi *it)
         for (i = 0; i < ncd; i++) n = add(it, n, A_CARD_DEL, i, 0, 0, "%s…", card_label(i));
         break;
     case M_VIEW:
-        n = add(it, n, A_FULL, 0, F_CHK | (fullscr ? F_ON : 0), hk_of(A_FULL), "%s", TR("Full screen", "Полный экран"));
-        n = add(it, n, A_FS_RES, 0, F_CHK | (fs_res ? F_ON : 0), hk_of(A_FS_RES), "%s", TR("Full screen: the resolution of the current monitor", "В полном экране — разрешение текущего монитора"));
+        n = add(it, n, A_FULL, 0, F_CHK | (fullscr ? F_ON : 0), hk_of(A_FULL), "%s", _("Full screen"));
+        n = add(it, n, A_FS_RES, 0, F_CHK | (fs_res ? F_ON : 0), hk_of(A_FS_RES), "%s", _("Full screen: the resolution of the current monitor"));
         n = SEP(n);
-        n = add(it, n, A_NONE, M_RES, F_SUB, 0, TR("Window size: %dx%d", "Размер окна: %dx%d"), W, H);
+        n = add(it, n, A_NONE, M_RES, F_SUB, 0, _("Window size: %dx%d"), W, H);
         break;
     case M_RES: {                            /* full screen at the monitor's resolution: shown, grey */
         int lk = fullscr && fs_res && !kiosk ? F_DIS : 0;
         for (i = 0; i < NRES; i++)
             n = add(it, n, A_RES, i, F_RAD | (RES[i][0] == W && RES[i][1] == H ? F_ON : 0) | lk, 0, "%dx%d", RES[i][0], RES[i][1]);
         n = SEP(n);
-        n = add(it, n, A_RES_SCREEN, 0, lk, 0, TR("The screen: %dx%d", "Экран: %dx%d"), DisplayWidth(dpy, DefaultScreen(dpy)), DisplayHeight(dpy, DefaultScreen(dpy)));
-        n = add(it, n, A_RES_WIN, 0, fullscr ? F_DIS : 0, hk_of(A_RES_WIN), "%s", TR("Fit the current window", "По текущему размеру окна"));
-        if (sess_w) n = add(it, n, A_RES_SESS, 0, lk, hk_of(A_RES_SESS), TR("As the session: %dx%d", "Как у сеанса: %dx%d"), sess_w, sess_h);
-        n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", TR("A session keeps its size: the new one — after logout", "Сеанс сохраняет размер: новый — после выхода"));
+        n = add(it, n, A_RES_SCREEN, 0, lk, 0, _("The screen: %dx%d"), DisplayWidth(dpy, DefaultScreen(dpy)), DisplayHeight(dpy, DefaultScreen(dpy)));
+        n = add(it, n, A_RES_WIN, 0, fullscr ? F_DIS : 0, hk_of(A_RES_WIN), "%s", _("Fit the current window"));
+        if (sess_w) n = add(it, n, A_RES_SESS, 0, lk, hk_of(A_RES_SESS), _("As the session: %dx%d"), sess_w, sess_h);
+        n = add(it, n, A_NONE, 0, F_DIS, 0, "%s", _("A session keeps its size: the new one — after logout"));
         break; }
     }
     return n;
@@ -1299,7 +1382,7 @@ static void wm_icon(void)
 static void ui_title(void)
 {
     char t[300]; struct sv *s = sv_cur();
-    snprintf(t, sizeof t, TR("Sun Ray DTU emulator — %s", "Эмулятор Sun Ray DTU — %s"), s ? s->host : srvname);
+    snprintf(t, sizeof t, _("Sun Ray DTU emulator — %s"), s ? s->host : srvname);
     {   XTextProperty tp; char *l = t;
         if (Xutf8TextListToTextProperty(dpy, &l, 1, XUTF8StringStyle, &tp) == Success) { XSetWMName(dpy, top, &tp); XFree(tp.value); }
         XChangeProperty(dpy, top, XInternAtom(dpy, "_NET_WM_NAME", False), XInternAtom(dpy, "UTF8_STRING", False), 8,
@@ -1336,7 +1419,7 @@ static void doc_open(int code)
         strncat(d, "/../../../tools/srss-client/doc", sizeof d - strlen(d) - 1);
     } else snprintf(d, sizeof d, ".");
     snprintf(f, sizeof f, "%s/dtu-codes.%s.html", d, ru ? "ru" : "en");
-    if (!realpath(f, u)) { ui_msg(TR("No page %s", "Нет страницы %s"), f); return; }
+    if (!realpath(f, u)) { ui_msg(_("No page %s"), f); return; }
     snprintf(f, sizeof f, "file://%s%s", u, code ? "#c" : "");
     if (code) snprintf(f + strlen(f), sizeof f - strlen(f), "%d", code);
     {   pid_t p = fork();                    /* the browser apart from the window (double fork: no zombie) */
@@ -1346,12 +1429,12 @@ static void doc_open(int code)
         }
         if (p > 0) waitpid(p, 0, 0);
     }
-    ui_msg(TR("Opening %s", "Открывается %s"), f);
+    ui_msg(_("Opening %s"), f);
 }
 static const char *mb_title(int i)
 {
-    return i == 0 ? TR("Server", "Сервер") : i == 1 ? TR("Keyboard", "Клавиатура") : i == 2 ? TR("Storage", "Накопители") :
-           i == 3 ? TR("Cards", "Карты") : i == 4 ? "RS-232" : i == 5 ? TR("Display", "Экран") : "?";
+    return i == 0 ? _("Server") : i == 1 ? _("Keyboard") : i == 2 ? _("Storage") :
+           i == 3 ? _("Cards") : i == 4 ? "RS-232" : i == 5 ? _("Display") : "?";
 }
 static void sb_hit(int x0, int x1, int kind)
 {
@@ -1372,14 +1455,14 @@ static void ui_status_redraw(void)
     XSetForeground(dpy, ugc, px_line); XDrawLine(dpy, top, ugc, 0, y, tw, y);
     /* left: the server and the terminal's MAC (sn_pick: one for this host, or per network), the resolution */
     snprintf(l, sizeof l, "%s%s%s%s%s%s", s ? s->host : "", s ? " (" : "", srvname, s ? ")" : "",
-             SN[0] ? TR(" · pseudo-MAC ", " · псевдо-MAC ") : "", SN[0] ? mac() : "");
+             SN[0] ? _(" · pseudo-MAC ") : "", SN[0] ? mac() : "");
     w = 6 + 12 + 6 + textw(l) + 6;
     sb_item_bg(2, 2 + w, H_SRV);
     icon(top, &ico_server, 8, y + (SH - 16) / 2, act || mock ? px_green : tconnecting ? px_orange : px_red);
     text(tdraw, &c_text, 8 + 12 + 6, ty, l);
     sb_hit(2, 2 + w, H_SRV);
     x = 2 + w + 6;
-    if (sess_w) snprintf(l, sizeof l, TR("%d×%d · session %d×%d", "%d×%d · сеанс %d×%d"), W, H, sess_w, sess_h);
+    if (sess_w) snprintf(l, sizeof l, _("%d×%d · session %d×%d"), W, H, sess_w, sess_h);
     else snprintf(l, sizeof l, "%d×%d", W, H);
     w = textw(l) + 12;
     sb_item_bg(x, x + w, H_RES);
@@ -1387,7 +1470,7 @@ static void ui_status_redraw(void)
     sb_hit(x, x + w, H_RES);
     x += w + 10;
     if (dtu_shown) {                         /* the DTU's OSD code: hover — what, click — the page */
-        snprintf(l, sizeof l, TR("Error %d D", "Ошибка %d D"), dtu_shown);
+        snprintf(l, sizeof l, _("Error %d D"), dtu_shown);
         w = textw(l) + 12;
         sb_item_bg(x, x + w, H_CODE);
         text(tdraw, &c_err, x + 6, ty, l);
@@ -1396,7 +1479,7 @@ static void ui_status_redraw(void)
     }
     /* right: the card, the drives */
     {   int r = tw - 4, c = card_cur();
-        cs = !card_in ? TR("no card", "нет карты") : card_rdr >= 0 ? rds[card_rdr].name :
+        cs = !card_in ? _("no card") : card_rdr >= 0 ? rds[card_rdr].name :
              c >= 0 && cds[c].name[0] ? cds[c].name : CARDID;
         w = 6 + 20 + 6 + textw(cs) + 6;
         sb_item_bg(r - w, r, H_CARD);
@@ -1458,89 +1541,83 @@ static int tip_lines(int kind, char l[][200], int *bold)
     if (kind == H_SRV) {
         if (!s) {
             snprintf(l[n++], 200, "%s", srvname);
-            snprintf(l[n++], 200, "%s", TR("No announcement from this server (224.101.101.101:7009)", "Анонса этого сервера нет (224.101.101.101:7009)"));
+            snprintf(l[n++], 200, "%s", _("No announcement from this server (224.101.101.101:7009)"));
         } else {
             snprintf(l[n++], 200, "%s  ·  %s", s->host, s->addr);
-            for (i = 0; i < s->nif; i++) snprintf(l[n++], 200, TR("Interface %s", "Интерфейс %s"), s->ifs[i]);
-            snprintf(l[n++], 200, TR("Sessions: %d, idle: %d", "Сеансов: %d, простаивают: %d"), s->sessions, s->idles);
-            snprintf(l[n++], 200, TR("Load %.2f, %d CPU × %d MHz", "Загрузка %.2f, %d ЦП × %d МГц"), s->load, s->cpus, s->clock);
-            snprintf(l[n++], 200, TR("Up %ld h %02ld min", "Работает %ld ч %02ld мин"), s->up / 3600, s->up / 60 % 60);
-            snprintf(l[n++], 200, TR("Announced %.0f s ago", "Анонс %.0f с назад"), now() - s->seen);
+            for (i = 0; i < s->nif; i++) snprintf(l[n++], 200, _("Interface %s"), s->ifs[i]);
+            snprintf(l[n++], 200, _("Sessions: %d, idle: %d"), s->sessions, s->idles);
+            snprintf(l[n++], 200, _("Load %.2f, %d CPU × %d MHz"), s->load, s->cpus, s->clock);
+            snprintf(l[n++], 200, _("Up %ld h %02ld min"), s->up / 3600, s->up / 60 % 60);
+            snprintf(l[n++], 200, _("Announced %.0f s ago"), now() - s->seen);
         }
-        snprintf(l[n++], 200, TR("Terminal (pseudo-MAC %s): %s", "Терминал (псевдо-MAC %s): %s"), mac(), act || mock ? TR("connected", "подключён") : TR("connecting…", "подключение…"));
+        snprintf(l[n++], 200, _("Terminal (pseudo-MAC %s): %s"), mac(), act || mock ? _("connected") : _("connecting…"));
     } else if (kind == H_SER) {
-        snprintf(l[n++], 200, "%s", TR("RS-232 of the terminal (its port on the server: $UTDEVROOT/dev/term/a)",
-                                       "RS-232 терминала (на сервере — $UTDEVROOT/dev/term/a)"));
-        if (usb_in < 0 && !mock) snprintf(l[n++], 200, "%s", TR("The port needs srusb (it is off)", "Порту нужен srusb (он выключен)"));
-        else if (!ser_cur[0]) snprintf(l[n++], 200, "%s", TR("Off", "Выключен"));
-        else if (ser_ptyp[0]) snprintf(l[n++], 200, TR("Pseudo-terminal %s (link %s)", "Псевдотерминал %s (ссылка %s)"), ser_ptyp, folder_short(ser_ptyl));
+        snprintf(l[n++], 200, "%s", _("RS-232 of the terminal (its port on the server: $UTDEVROOT/dev/term/a)"));
+        if (usb_in < 0 && !mock) snprintf(l[n++], 200, "%s", _("The port needs srusb (it is off)"));
+        else if (!ser_cur[0]) snprintf(l[n++], 200, "%s", _("Off"));
+        else if (ser_ptyp[0]) snprintf(l[n++], 200, _("Pseudo-terminal %s (link %s)"), ser_ptyp, folder_short(ser_ptyl));
         else if (!strncmp(ser_cur, "tcp:", 4))
-            snprintf(l[n++], 200, ser_tcp_up ? TR("TCP %s: connected", "TCP %s — подключено") : TR("TCP %s: not connected (again every 3 s)", "TCP %s — не подключено (снова каждые 3 с)"), ser_cur + 4);
+            snprintf(l[n++], 200, ser_tcp_up ? _("TCP %s: connected") : _("TCP %s: not connected (again every 3 s)"), ser_cur + 4);
         else snprintf(l[n++], 200, "%s", ser_label(ser_cur));
-        snprintf(l[n++], 200, "%s", TR("Click: choose the port", "Щелчок — выбрать порт"));
+        snprintf(l[n++], 200, "%s", _("Click: choose the port"));
         *bold = 0;
     } else if (kind == H_RES) {
-        snprintf(l[n++], 200, TR("Resolution %dx%d", "Разрешение %dx%d"), W, H);
+        snprintf(l[n++], 200, _("Resolution %dx%d"), W, H);
         if (sess_w) {
-            snprintf(l[n++], 200, TR("The session: %dx%d (started with another resolution)", "Сеанс: %dx%d (запущен с другим разрешением)"), sess_w, sess_h);
-            snprintf(l[n++], 200, "%s", TR("The rest of the screen is black", "Остаток экрана — чёрный"));
+            snprintf(l[n++], 200, _("The session: %dx%d (started with another resolution)"), sess_w, sess_h);
+            snprintf(l[n++], 200, "%s", _("The rest of the screen is black"));
         }
-        snprintf(l[n++], 200, "%s", TR("A session keeps the resolution it started with;", "Сеанс сохраняет разрешение, с которым запущен;"));
-        snprintf(l[n++], 200, "%s", TR("a new one applies after logout. Click: choose", "новое — после выхода. Щелчок — выбрать"));
+        snprintf(l[n++], 200, "%s", _("A session keeps the resolution it started with;"));
+        snprintf(l[n++], 200, "%s", _("a new one applies after logout. Click: choose"));
     } else if (kind == H_USB) {
-        if (!nud && !nfo) { snprintf(l[n++], 200, "%s", TR("No USB drives on this computer", "На этом компьютере нет USB-накопителей")); *bold = 0; }
+        if (!nud && !nfo) { snprintf(l[n++], 200, "%s", _("No USB drives on this computer")); *bold = 0; }
         for (i = 0; i < nud && n < 18; i++) {
             fmt_size(uds[i].size, sz, sizeof sz);
             if (!strcmp(uds[i].kind, "dir")) continue;      /* folders: below */
             snprintf(l[n++], 200, "%s%s — %s%s", uds[i].name, !strcmp(uds[i].kind, "cd") ? " (CD/DVD)" : "",
-                     uds[i].passed ? TR("in the session", "в сеансе") : TR("on this computer", "на этом компьютере"),
-                     uds[i].passed && uds[i].drain ? TR(": waiting until the session has written everything — do not unplug",
-                                                        ": ждём, пока сеанс допишет, — не вынимайте") :
-                     uds[i].passed && uds[i].act == ACT_IO ? TR(": transfers", ": обмен данными") : "");
+                     uds[i].passed ? _("in the session") : _("on this computer"),
+                     uds[i].passed && uds[i].drain ? _(": waiting until the session has written everything — do not unplug") :
+                     uds[i].passed && uds[i].act == ACT_IO ? _(": transfers") : "");
             snprintf(l[n++], 200, "    %s, %s", uds[i].model[0] ? uds[i].model : uds[i].vp, sz);
-            snprintf(l[n++], 200, TR("    serial %s  ·  %s", "    серийный %s  ·  %s"), uds[i].serial[0] ? uds[i].serial : "—", uds[i].vp);
+            snprintf(l[n++], 200, _("    serial %s  ·  %s"), uds[i].serial[0] ? uds[i].serial : "—", uds[i].vp);
         }
         for (i = 0; i < nfo && n < 17; i++) {
-            const char *as[] = { "", TR(": transfers", ": обмен данными"),
-                TR(": the session's changes are being written to the folder", ": изменения сеанса переносятся в каталог"),
-                TR(": being plugged in again (the folder has changed)", ": переподключается (каталог изменился)") };
+            const char *as[] = { "", _(": transfers"),
+                _(": the session's changes are being written to the folder"),
+                _(": being plugged in again (the folder has changed)") };
             struct ud *u = folder_ud(i);
             if (u && u->passed) {
                 fmt_size(u->size, sz, sizeof sz);
-                snprintf(l[n++], 200, TR("%s (folder) — in the session%s", "%s (каталог) — в сеансе%s"), folder_show(i),
-                         u->drain ? TR(": given back once the session has written everything", ": вернётся, когда сеанс допишет") : as[u->act & 3]);
-                snprintf(l[n++], 200, TR("    serial %s  ·  volume %s", "    серийный %s  ·  том %s"), fos[i].serial, sz);
+                snprintf(l[n++], 200, _("%s (folder) — in the session%s"), folder_show(i),
+                         u->drain ? _(": given back once the session has written everything") : as[u->act & 3]);
+                snprintf(l[n++], 200, _("    serial %s  ·  volume %s"), fos[i].serial, sz);
             } else {
-                snprintf(l[n++], 200, TR("%s (folder) — %s", "%s (каталог) — %s"), folder_show(i),
-                         folder_ok(i) ? TR("on this computer", "на этом компьютере") : TR("no such folder", "каталога нет"));
-                snprintf(l[n++], 200, TR("    serial %s", "    серийный %s"), fos[i].serial);
+                snprintf(l[n++], 200, _("%s (folder) — %s"), folder_show(i),
+                         folder_ok(i) ? _("on this computer") : _("no such folder"));
+                snprintf(l[n++], 200, _("    serial %s"), fos[i].serial);
             }
         }
     } else if (kind == H_CODE) {
-        snprintf(l[n++], 200, TR("DTU code %d D", "Код DTU %d D"), dtu_shown);
-        snprintf(l[n++], 200, "%s", dtu_shown == 22 ? TR("The server refuses the connection: Sun Ray services do not listen on 7009",
-                                                         "Сервер отклоняет подключение: службы Sun Ray не слушают порт 7009") :
-                 dtu_shown == 27 ? TR("No server answers: no route, a timeout or an unknown name",
-                                      "Сервер не отвечает: нет маршрута, таймаут или неизвестное имя") :
-                 dtu_shown == 24 ? TR("The server has dropped the connection: connecting again",
-                                      "Сервер разорвал соединение — подключаемся снова") :
-                 dtu_shown == 26 ? TR("Connected, the session draws nothing (no X server for it?)",
-                                      "Подключено, сеанс ничего не рисует (нет X-сервера сеанса?)") :
-                 dtu_shown == 6 ? TR("The server denies this terminal or card access", "Сервер отказал терминалу или карте в доступе") : "");
-        snprintf(l[n++], 200, "%s", TR("Click: what to check on the server and here", "Щелчок — что проверить на сервере и здесь"));
+        snprintf(l[n++], 200, _("DTU code %d D"), dtu_shown);
+        snprintf(l[n++], 200, "%s", dtu_shown == 22 ? _("The server refuses the connection: Sun Ray services do not listen on 7009") :
+                 dtu_shown == 27 ? _("No server answers: no route, a timeout or an unknown name") :
+                 dtu_shown == 24 ? _("The server has dropped the connection: connecting again") :
+                 dtu_shown == 26 ? _("Connected, the session draws nothing (no X server for it?)") :
+                 dtu_shown == 6 ? _("The server denies this terminal or card access") : "");
+        snprintf(l[n++], 200, "%s", _("Click: what to check on the server and here"));
     } else if (kind == H_CARD) {
         int c = card_cur();
-        if (!card_in) { snprintf(l[n++], 200, "%s", TR("No card in the terminal", "Карты в терминале нет")); *bold = 0; }
+        if (!card_in) { snprintf(l[n++], 200, "%s", _("No card in the terminal")); *bold = 0; }
         else if (card_rdr >= 0) {
-            snprintf(l[n++], 200, TR("Physical card: %s", "Физическая карта: %s"), rds[card_rdr].name);
+            snprintf(l[n++], 200, _("Physical card: %s"), rds[card_rdr].name);
             snprintf(l[n++], 200, "%s.%s", CARD, CARDID);
             snprintf(l[n++], 200, "ATR %s", rds[card_rdr].atr);
-            snprintf(l[n++], 200, "%s", rdr_pass() ? TR("as is: the server reads the card itself", "как есть: сервер читает карту сам")
-                                                   : TR("adapted: the number read here, the card stays free", "адаптированная: номер прочитан здесь, карта свободна"));
+            snprintf(l[n++], 200, "%s", rdr_pass() ? _("as is: the server reads the card itself")
+                                                   : _("adapted: the number read here, the card stays free"));
         } else {
-            snprintf(l[n++], 200, TR("Virtual card%s%s", "Виртуальная карта%s%s"), c >= 0 && cds[c].name[0] ? ": " : "", c >= 0 ? cds[c].name : "");
+            snprintf(l[n++], 200, _("Virtual card%s%s"), c >= 0 && cds[c].name[0] ? ": " : "", c >= 0 ? cds[c].name : "");
             snprintf(l[n++], 200, "%s.%s", CARD, CARDID);
-            snprintf(l[n++], 200, "%s", card_emul ? TR("the server reads it (ATR, APDU)", "сервер читает её сам (ATR, APDU)") : TR("the token is stated directly", "токен сообщается серверу прямо"));
+            snprintf(l[n++], 200, "%s", card_emul ? _("the server reads it (ATR, APDU)") : _("the token is stated directly"));
         }
     }
     return n;
@@ -1780,12 +1857,12 @@ static void dlg_draw(void)
         XFillRectangle(dpy, dlg.w, ugc, 22 + textw(b), y + 4, 1, fh);
     }
     for (i = 0; i < (dlg.kind == D_INFO ? 1 : 2); i++) {
-        const char *s = i == 0 ? (dlg.kind == D_DELCARD ? TR("Destroy", "Уничтожить") :
-                                  dlg.kind == D_NEWCARD || dlg.kind == D_COPYCARD ? TR("Create", "Создать") :
-                                  dlg.kind == D_SERVER ? TR("Connect", "Подключить") :
-                                  dlg.kind == D_DIR ? TR("Pass", "Передать") :
-                                  dlg.kind == D_SERIAL ? TR("Add", "Добавить") : "OK")
-                               : TR("Cancel", "Отмена");
+        const char *s = i == 0 ? (dlg.kind == D_DELCARD ? _("Destroy") :
+                                  dlg.kind == D_NEWCARD || dlg.kind == D_COPYCARD ? _("Create") :
+                                  dlg.kind == D_SERVER ? _("Connect") :
+                                  dlg.kind == D_DIR ? _("Pass") :
+                                  dlg.kind == D_SERIAL ? _("Add") : "OK")
+                               : _("Cancel");
         int x = dlg.wd - 16 - (i + 1) * bw - i * 8, yb = dlg.ht - 14 - (fh + 10);
         dlg.bx[i] = x;
         XSetForeground(dpy, ugc, i == 0 ? px_hlbg : px_bar); XFillRectangle(dpy, dlg.w, ugc, x, yb, bw, fh + 10);
@@ -1822,14 +1899,14 @@ static void dlg_focus(Window w)               /* viewable now: the keys come her
 static const char *dlg_title(int kind)
 {
     switch (kind) {
-    case D_NEWCARD: return TR("New virtual card", "Новая виртуальная карта");
-    case D_DELCARD: return TR("Destroy a virtual card", "Уничтожить виртуальную карту");
-    case D_SERVER: return TR("Another server", "Другой сервер");
-    case D_COPYCARD: return TR("A copy of the card", "Копия карты");
-    case D_DIR: return TR("Pass a folder", "Передать каталог");
-    case D_SERIAL: return TR("Add a port", "Добавить порт");
+    case D_NEWCARD: return _("New virtual card");
+    case D_DELCARD: return _("Destroy a virtual card");
+    case D_SERVER: return _("Another server");
+    case D_COPYCARD: return _("A copy of the card");
+    case D_DIR: return _("Pass a folder");
+    case D_SERIAL: return _("Add a port");
     }
-    return TR("Sun Ray DTU emulator", "Эмулятор Sun Ray DTU");
+    return _("Sun Ray DTU emulator");
 }
 static void dlg_open(int kind, int arg, const char *l1, const char *l2, const char *l3)
 {
@@ -1858,7 +1935,7 @@ static void dir_pass(const char *t)
     if (t[0] == '~' && (t[1] == '/' || !t[1]) && h) n = snprintf(p, sizeof p, "%s%s", h, t + 1);
     else n = snprintf(p, sizeof p, "%s", t);
     if (n >= (int)sizeof p) {                /* a folder list line, a command: not cut */
-        ui_msg(TR("The folder path is too long (%d bytes, at most %d)", "Слишком длинный путь каталога (%d байт, не больше %d)"),
+        ui_msg(_("The folder path is too long (%d bytes, at most %d)"),
                n, (int)sizeof p - 1);
         return;
     }
@@ -1869,7 +1946,7 @@ static void dir_pass(const char *t)
         memset(u, 0, sizeof *u); snprintf(u->sys, sizeof u->sys, "dir%d", nud); strcpy(u->kind, "dir");
         strcpy(u->vp, "folder"); strcpy(u->serial, "SRDIR0123456789ABCDE"); u->passed = 1; u->size = 2164293632ULL;
         snprintf(u->name, sizeof u->name, "%s", b && b[1] ? b + 1 : p); snprintf(u->path, sizeof u->path, "%s", p);
-        ui_msg(TR("Folder %s: in the session as a flash drive", "Каталог %s — в сеансе как флешка"), u->name);
+        ui_msg(_("Folder %s: in the session as a flash drive"), u->name);
         menus_refresh();
     } else usb_cmd("dir %s", p);
 }
@@ -1890,7 +1967,7 @@ static void dir_dialog(void)
            portal of the desktop session, on another display or desktop */
         setenv("GDK_DEBUG", "no-portals", 1); setenv("GTK_USE_PORTAL", "0", 1);
         execlp("zenity", "zenity", "--file-selection", "--directory", "--filename", start, "--title",
-               TR("A folder as a flash drive of the session", "Каталог — как флешка в сеансе"), (char *)0);
+               _("A folder as a flash drive of the session"), (char *)0);
         _exit(127);
     }
     close(po[1]);
@@ -1907,8 +1984,8 @@ static void dir_pick_read(void)
     pick_buf[pick_n] = 0; pick_buf[strcspn(pick_buf, "\n")] = 0;
     if (WIFEXITED(st) && WEXITSTATUS(st) == 127) {            /* no zenity: type the path */
         char v[200];
-        dlg_open(D_DIR, 0, TR("A folder of this computer as a flash drive of the session.", "Каталог этого компьютера — как флешка в сеансе."),
-                 TR("Changes in the session come back to the folder. Path:", "Изменения в сеансе возвращаются в каталог. Путь:"), 0);
+        dlg_open(D_DIR, 0, _("A folder of this computer as a flash drive of the session."),
+                 _("Changes in the session come back to the folder. Path:"), 0);
         if (!conf_get("folder", v, sizeof v)) strcpy(v, "~/");
         snprintf(dlg.text, sizeof dlg.text, "%s", v);
     } else if (WIFEXITED(st) && !WEXITSTATUS(st) && pick_buf[0]) dir_pass(pick_buf);
@@ -1925,10 +2002,10 @@ static void dlg_close(int ok)
         char l1[300], l3[300];
         if (kind == D_NEWCARD) card_new(arg, t);
         else { char tok[200]; snprintf(tok, sizeof tok, "%s.%s", rds[arg].type, rds[arg].id); card_add(tok, t); }
-        snprintf(l1, sizeof l1, TR("Card %s created: %s", "Карта %s создана: %s"), t[0] ? t : "", cds[ncd - 1].tok);
-        snprintf(l3, sizeof l3, TR("Register on the server: token %s", "Зарегистрировать на сервере: токен %s"), cds[ncd - 1].tok);
-        ui_msg(TR("Card created: %s (the token is in the clipboard)", "Карта создана: %s (токен — в буфере обмена)"), cds[ncd - 1].tok);
-        dlg_open(D_INFO, 0, l1, TR("The token is in the clipboard. Register it for a user:", "Токен — в буфере обмена. Зарегистрируйте карту за пользователем:"), l3);
+        snprintf(l1, sizeof l1, _("Card %s created: %s"), t[0] ? t : "", cds[ncd - 1].tok);
+        snprintf(l3, sizeof l3, _("Register on the server: token %s"), cds[ncd - 1].tok);
+        ui_msg(_("Card created: %s (the token is in the clipboard)"), cds[ncd - 1].tok);
+        dlg_open(D_INFO, 0, l1, _("The token is in the clipboard. Register it for a user:"), l3);
     } else if (kind == D_DELCARD) card_delete(arg);
     else if (kind == D_SERVER && t[0]) leave(1, t);
     else if (kind == D_DIR && t[0]) dir_pass(t);
@@ -1990,35 +2067,35 @@ static void dlg_key(XKeyEvent *e)
 #define KM_S 4
 #define KM_W 8
 #define KM_CAS (KM_C | KM_A | KM_S)
-struct hk { const char *id, *en, *ru; int act, dm; KeySym dk; int m; KeySym k; };
+struct hk { const char *id, *en; int act, dm; KeySym dk; int m; KeySym k; };
 static struct hk hks[] = {               /* id 0: a section title */
-    { 0, "Server", "Сервер", 0, 0, 0, 0, 0 },
-    { "reconnect", "Reconnect", "Переподключиться", A_RECONNECT, 0, 0, 0, 0 },
-    { "server", "Another server…", "Другой сервер…", A_SRV_OTHER, 0, 0, 0, 0 },
-    { "macnet", "A pseudo-MAC of its own for each network (on/off)", "Свой псевдо-MAC для каждой сети (вкл./выкл.)", A_MAC_NET, 0, 0, 0, 0 },
-    { "mactype", "Pass the pseudo-MAC to the session", "Передать псевдо-MAC в сеанс", A_MAC_TYPE, 0, 0, 0, 0 },
-    { "macclip", "Pass the pseudo-MAC to the clipboard", "Передать псевдо-MAC в буфер обмена", A_MAC_CLIP, 0, 0, 0, 0 },
-    { "exit", "Exit", "Выход", A_EXIT, 0, 0, 0, 0 },
-    { 0, "Keyboard", "Клавиатура", 0, 0, 0, 0, 0 },
-    { "paste", "Pass the clipboard to the session", "Передать содержимое буфера в сеанс", A_PASTE, KM_CAS, XK_v, 0, 0 },
-    { "get", "Get the clipboard of the session…", "Получить содержимое буфера из сеанса…", A_GET, 0, 0, 0, 0 },
-    { "lsync", "Synchronize the keyboard layout (on/off)", "Синхронизировать раскладку (вкл./выкл.)", A_LSYNC, 0, 0, 0, 0 },
-    { "lflip", "Fix a layout synchronization failure", "Исправить сбой синхронизации раскладок", A_LFLIP, KM_CAS, XK_k, 0, 0 },
-    { "keys", "Shortcuts…", "Горячие клавиши…", A_KEYS, 0, 0, 0, 0 },
-    { 0, "Storage", "Накопители", 0, 0, 0, 0, 0 },
-    { "folder", "Pass a folder…", "Передать каталог…", A_DIR, 0, 0, 0, 0 },
-    { "auto", "Pass newly plugged drives to the session (on/off)", "Передавать в сеанс вновь вставленные накопители (вкл./выкл.)", A_USB_AUTO, 0, 0, 0, 0 },
-    { "sink", "Prevent a server failure on a sudden drive removal (on/off)", "Предотвращать сбой сервера при внезапном отключении накопителя (вкл./выкл.)", A_USB_SINK, 0, 0, 0, 0 },
-    { 0, "Cards", "Карты", 0, 0, 0, 0, 0 },
-    { "card", "Insert / remove the card", "Вставить / извлечь карту", A_CARD_TGL, KM_CAS, XK_c, 0, 0 },
-    { 0, "Display", "Экран", 0, 0, 0, 0, 0 },
-    { "full", "Full screen (on/off)", "Полный экран (вкл./выкл.)", A_FULL, KM_CAS, XK_f, 0, 0 },
-    { "fsres", "Full screen: the resolution of the current monitor (on/off)", "В полном экране — разрешение текущего монитора (вкл./выкл.)", A_FS_RES, 0, 0, 0, 0 },
-    { "ressess", "Window size: as the session", "Размер окна: как у сеанса", A_RES_SESS, 0, 0, 0, 0 },
-    { "reswin", "Window size: fit the current window", "Размер окна: по текущему размеру окна", A_RES_WIN, 0, 0, 0, 0 },
-    { "menu", "The whole menu at the pointer (also in full screen)", "Всё меню у указателя (и в полном экране)", A_MENU, KM_CAS, XK_m, 0, 0 },
-    { 0, "?", "?", 0, 0, 0, 0, 0 },
-    { "codes", "DTU error codes", "Коды ошибок DTU", A_CODES, 0, 0, 0, 0 },
+    { 0, N_("Server"), 0, 0, 0, 0, 0 },
+    { "reconnect", N_("Reconnect"), A_RECONNECT, 0, 0, 0, 0 },
+    { "server", N_("Another server…"), A_SRV_OTHER, 0, 0, 0, 0 },
+    { "macnet", N_("A pseudo-MAC of its own for each network (on/off)"), A_MAC_NET, 0, 0, 0, 0 },
+    { "mactype", N_("Pass the pseudo-MAC to the session"), A_MAC_TYPE, 0, 0, 0, 0 },
+    { "macclip", N_("Pass the pseudo-MAC to the clipboard"), A_MAC_CLIP, 0, 0, 0, 0 },
+    { "exit", N_("Exit"), A_EXIT, 0, 0, 0, 0 },
+    { 0, N_("Keyboard"), 0, 0, 0, 0, 0 },
+    { "paste", N_("Pass the clipboard to the session"), A_PASTE, KM_CAS, XK_v, 0, 0 },
+    { "get", N_("Get the clipboard of the session…"), A_GET, 0, 0, 0, 0 },
+    { "lsync", N_("Synchronize the keyboard layout (on/off)"), A_LSYNC, 0, 0, 0, 0 },
+    { "lflip", N_("Fix a layout synchronization failure"), A_LFLIP, KM_CAS, XK_k, 0, 0 },
+    { "keys", N_("Shortcuts…"), A_KEYS, 0, 0, 0, 0 },
+    { 0, N_("Storage"), 0, 0, 0, 0, 0 },
+    { "folder", N_("Pass a folder…"), A_DIR, 0, 0, 0, 0 },
+    { "auto", N_("Pass newly plugged drives to the session (on/off)"), A_USB_AUTO, 0, 0, 0, 0 },
+    { "sink", N_("Prevent a server failure on a sudden drive removal (on/off)"), A_USB_SINK, 0, 0, 0, 0 },
+    { 0, N_("Cards"), 0, 0, 0, 0, 0 },
+    { "card", N_("Insert / remove the card"), A_CARD_TGL, KM_CAS, XK_c, 0, 0 },
+    { 0, N_("Display"), 0, 0, 0, 0, 0 },
+    { "full", N_("Full screen (on/off)"), A_FULL, KM_CAS, XK_f, 0, 0 },
+    { "fsres", N_("Full screen: the resolution of the current monitor (on/off)"), A_FS_RES, 0, 0, 0, 0 },
+    { "ressess", N_("Window size: as the session"), A_RES_SESS, 0, 0, 0, 0 },
+    { "reswin", N_("Window size: fit the current window"), A_RES_WIN, 0, 0, 0, 0 },
+    { "menu", N_("The whole menu at the pointer (also in full screen)"), A_MENU, KM_CAS, XK_m, 0, 0 },
+    { 0, N_("?"), 0, 0, 0, 0, 0 },
+    { "codes", N_("DTU error codes"), A_CODES, 0, 0, 0, 0 },
 };
 #define NHK (int)(sizeof hks / sizeof hks[0])
 static const char *hk_name(int m, KeySym k)     /* Ctrl+Alt+Shift+Super+KEY, "" — none */
@@ -2102,25 +2179,23 @@ static void keys_draw(void)
     int i, y, bxw = 260, x2;
     XSetForeground(dpy, ugc, px_menu); XFillRectangle(dpy, kw.w, ugc, 0, 0, kw.wd, kw.ht);
     XSetForeground(dpy, ugc, px_line); XDrawRectangle(dpy, kw.w, ugc, 0, 0, kw.wd - 1, kw.ht - 1);
-    text(kw.d, &c_text, 16, 12, TR("Shortcuts: click one (or Enter) and press the new keys; Backspace — none.",
-                                   "Горячие клавиши: щёлкните строку (или Enter) и нажмите новое сочетание; Backspace — без него."));
-    text(kw.d, &c_dim, 16, 12 + fh + 4, TR("A shortcut needs Ctrl, Alt or Super; its keys do not reach the session.",
-                                           "В сочетании нужен Ctrl, Alt или Super; эти клавиши в сеанс не передаются."));
+    text(kw.d, &c_text, 16, 12, _("Shortcuts: click one (or Enter) and press the new keys; Backspace — none."));
+    text(kw.d, &c_dim, 16, 12 + fh + 4, _("A shortcut needs Ctrl, Alt or Super; its keys do not reach the session."));
     x2 = kw.wd - 16 - bxw;
     for (i = 0, y = kw.y0; i < NHK; i++, y += kw.rh) {
-        if (!hks[i].id) { text_s(kw.d, &c_dim, 16, y + kw.rh - fsh - 1, TR(hks[i].en, hks[i].ru)); continue; }
+        if (!hks[i].id) { text_s(kw.d, &c_dim, 16, y + kw.rh - fsh - 1, _(hks[i].en)); continue; }
         if (i == kw.sel || i == kw.cap) { XSetForeground(dpy, ugc, px_hlbg); XFillRectangle(dpy, kw.w, ugc, 8, y, kw.wd - 16, kw.rh); }
-        text(kw.d, i == kw.sel || i == kw.cap ? &c_hl : &c_text, 28, y + (kw.rh - fh) / 2, TR(hks[i].en, hks[i].ru));
+        text(kw.d, i == kw.sel || i == kw.cap ? &c_hl : &c_text, 28, y + (kw.rh - fh) / 2, _(hks[i].en));
         XSetForeground(dpy, ugc, i == kw.cap ? px_white : px_bar); XFillRectangle(dpy, kw.w, ugc, x2, y + 1, bxw, kw.rh - 2);
         XSetForeground(dpy, ugc, i == kw.cap ? px_blue : px_line); XDrawRectangle(dpy, kw.w, ugc, x2, y + 1, bxw - 1, kw.rh - 3);
-        {   const char *t = i == kw.cap ? TR("press the keys…", "нажмите сочетание…") :
+        {   const char *t = i == kw.cap ? _("press the keys…") :
                             hks[i].k ? hk_name(hks[i].m, hks[i].k) : "—";
             text(kw.d, i == kw.cap || hks[i].k ? &c_text : &c_dim, x2 + 8, y + (kw.rh - fh) / 2, t);
         }
     }
     if (kw.note[0]) text(kw.d, kw.note_err ? &c_err : &c_msg, 16, y + 6, kw.note);
     for (i = 0; i < 2; i++) {
-        const char *s = i == 0 ? TR("Close", "Закрыть") : TR("Defaults", "По умолчанию");
+        const char *s = i == 0 ? _("Close") : _("Defaults");
         int x = kw.wd - 16 - (i + 1) * kw.bw - i * 8;
         kw.bx[i] = x;
         XSetForeground(dpy, ugc, i == 0 ? px_hlbg : px_bar); XFillRectangle(dpy, kw.w, ugc, x, kw.by, kw.bw, fh + 10);
@@ -2134,12 +2209,11 @@ static void keys_open(void)
     if (kw.open || dlg.open) return;
     pop_close(0); tip_hide();
     memset(&kw, 0, sizeof kw); kw.sel = kw.cap = -1;
-    for (i = 0; i < NHK; i++) if (textw(TR(hks[i].en, hks[i].ru)) > w) w = textw(TR(hks[i].en, hks[i].ru));
+    for (i = 0; i < NHK; i++) if (textw(_(hks[i].en)) > w) w = textw(_(hks[i].en));
     kw.wd = 28 + w + 24 + 260 + 16;
-    i = textw(TR("Shortcuts: click one (or Enter) and press the new keys; Backspace — none.",
-                 "Горячие клавиши: щёлкните строку (или Enter) и нажмите новое сочетание; Backspace — без него.")) + 32;
+    i = textw(_("Shortcuts: click one (or Enter) and press the new keys; Backspace — none.")) + 32;
     if (i > kw.wd) kw.wd = i;
-    kw.bw = textw(TR("Defaults", "По умолчанию")) + 32; if (kw.bw < 104) kw.bw = 104;
+    kw.bw = textw(_("Defaults")) + 32; if (kw.bw < 104) kw.bw = 104;
     kw.rh = fh + 8; kw.y0 = 12 + 2 * (fh + 4) + 8;
     while (kw.rh > fh + 2 && kw.y0 + NHK * kw.rh + fh + 12 + fh + 10 + 16 > sh - 40) kw.rh--;   /* a small screen */
     kw.by = kw.y0 + NHK * kw.rh + fh + 16; kw.ht = kw.by + fh + 10 + 14;
@@ -2148,7 +2222,7 @@ static void keys_open(void)
     if (y + kw.ht > sh) y = sh - kw.ht;
     if (y < 0) y = 0;
     if (x < 0) x = 0;
-    kw.w = dlg_window(x, y, kw.wd, kw.ht, TR("Shortcuts", "Горячие клавиши"));
+    kw.w = dlg_window(x, y, kw.wd, kw.ht, _("Shortcuts"));
     kw.d = XftDrawCreate(dpy, kw.w, vis, DefaultColormap(dpy, DefaultScreen(dpy)));
     if (nkeys || shiftmask) { nkeys = 0; shiftmask = 0; if (act) send_kbd(); }
     kw.open = 1;
@@ -2174,8 +2248,8 @@ static void keys_set(int i, int m, KeySym k)   /* taken from another item: that 
     if (k) for (j = 0; j < NHK; j++)
         if (j != i && hks[j].id && hks[j].k == k && hks[j].m == m) {
             hks[j].m = hks[j].k = 0; hk_save(j);
-            keys_note(0, TR("%s was the shortcut of «%s» — that one has none now", "%s было у «%s» — там теперь без сочетания"),
-                      hk_name(m, k), TR(hks[j].en, hks[j].ru));
+            keys_note(0, _("%s was the shortcut of «%s» — that one has none now"),
+                      hk_name(m, k), _(hks[j].en));
         }
     hks[i].m = m; hks[i].k = k; hk_save(i);
 }
@@ -2185,7 +2259,7 @@ static void keys_cap(int i)
 {
     if (kw.cap < 0) XGrabKeyboard(dpy, kw.w, False, GrabModeAsync, GrabModeAsync, CurrentTime);
     kw.sel = kw.cap = i;
-    keys_note(0, "%s", TR("Press the new shortcut; Esc — cancel, Backspace — none", "Нажмите новое сочетание; Esc — отмена, Backspace — без сочетания"));
+    keys_note(0, "%s", _("Press the new shortcut; Esc — cancel, Backspace — none"));
 }
 static void keys_uncap(void)
 {
@@ -2211,8 +2285,7 @@ static void keys_key(XKeyEvent *e)
         if (!m && k == XK_Escape) { keys_uncap(); kw.note[0] = 0; }
         else if (!m && (k == XK_BackSpace || k == XK_Delete || k == XK_KP_Delete)) { keys_set(i, 0, 0); keys_uncap(); }
         else if (!(m & (KM_C | KM_A | KM_W)))
-            keys_note(1, TR("%s: a shortcut needs Ctrl, Alt or Super (the key itself is for the session)",
-                            "%s: в сочетании нужен Ctrl, Alt или Super (сама клавиша — для сеанса)"), hk_name(m, k));
+            keys_note(1, _("%s: a shortcut needs Ctrl, Alt or Super (the key itself is for the session)"), hk_name(m, k));
         else { keys_set(i, m, k); keys_uncap(); }
         keys_draw(); return;
     }
@@ -2232,7 +2305,7 @@ static void keys_click(XButtonEvent *b)
         if (b->x >= kw.bx[0] && b->x < kw.bx[0] + kw.bw) { keys_close(); return; }
         if (b->x >= kw.bx[1] && b->x < kw.bx[1] + kw.bw) {
             for (i = 0; i < NHK; i++) if (hks[i].id) { hks[i].m = hks[i].dm; hks[i].k = hks[i].dk; hk_save(i); }
-            keys_uncap(); keys_note(0, "%s", TR("All shortcuts are the defaults", "Все сочетания — по умолчанию"));
+            keys_uncap(); keys_note(0, "%s", _("All shortcuts are the defaults"));
             keys_draw(); return;
         }
     }
@@ -2249,28 +2322,24 @@ static void do_action(int a, int arg)
     case A_EXIT: leave(2, 0); break;
     case A_CODES: doc_open(0); break;
     case A_ABOUT:
-        dlg_open(D_INFO, 0, TR("Sun Ray DTU emulator (srclient, srusb)",
-                               "Эмулятор Sun Ray DTU (srclient, srusb)"),
-                 TR("A software terminal for Sun Ray Server Software 4.0: screen, keyboard, sound, cards, USB drives, folders",
-                    "Программный терминал для Sun Ray Server Software 4.0: экран, клавиатура, звук, карты, накопители, каталоги"),
-                 TR("Built " __DATE__ " " __TIME__ "; the terminal's pseudo-MAC is in the status bar (menu Server: one per network)",
-                    "Собран " __DATE__ " " __TIME__ "; псевдо-MAC терминала — в строке состояния (меню «Сервер»: свой для каждой сети)"));
+        snprintf(l, sizeof l, _("Built %s %s; the terminal's pseudo-MAC is in the status bar (menu Server: one per network)"), __DATE__, __TIME__);
+        dlg_open(D_INFO, 0, _("Sun Ray DTU emulator (srclient, srusb)"),
+                 _("A software terminal for Sun Ray Server Software 4.0: screen, keyboard, sound, cards, USB drives, folders"),
+                 l);
         break;
     case A_RECONNECT:
         if (!mock) { memset(conns, 0, sizeof conns); cc = act = 0; connect_7009(); }
-        ui_msg("%s", TR("Reconnected", "Переподключение")); break;
+        ui_msg("%s", _("Reconnected")); break;
     case A_SRV: if (arg < nsv) leave(1, svs[arg].addr); break;
     case A_SRV_OTHER:
-        dlg_open(D_SERVER, 0, TR("Connect to another Sun Ray server.", "Подключиться к другому серверу Sun Ray."),
-                 TR("Address or name (TCP 7009):", "Адрес или имя (TCP 7009):"), 0);
+        dlg_open(D_SERVER, 0, _("Connect to another Sun Ray server."),
+                 _("Address or name (TCP 7009):"), 0);
         break;
     case A_PASTE: paste_req = 1; break;
     case A_GET:                              /* the session sends it itself: srcopy draws it as pixels */
-        dlg_open(D_INFO, 0, TR("The clipboard of the session comes here by itself, when in the session:",
-                               "Буфер сеанса приходит сюда сам, когда в сеансе выполнить:"),
-                 TR("  srcopy — the selection,  srcopy -c — the clipboard,  command | srcopy",
-                    "  srcopy — выделенное,  srcopy -c — буфер обмена,  команда | srcopy"),
-                 TR("Then paste it here as usual (Ctrl+V, the middle button).", "Затем вставляйте здесь как обычно (Ctrl+V, средняя кнопка)."));
+        dlg_open(D_INFO, 0, _("The clipboard of the session comes here by itself, when in the session:"),
+                 _("  srcopy — the selection,  srcopy -c — the clipboard,  command | srcopy"),
+                 _("Then paste it here as usual (Ctrl+V, the middle button)."));
         break;
     case A_LSYNC: lsync = !lsync; if (lsync) sync_layout(); break;
     case A_LFLIP: sgroup = !sgroup; sync_layout(); break;
@@ -2283,14 +2352,14 @@ static void do_action(int a, int arg)
         {   struct ud *u = folder_ud(arg);
             if (u && u->passed && !u->drain) usb_cmd("release %s", u->sys);
             else if (folder_ok(arg)) dir_pass(fos[arg].path);
-            else ui_msg(TR("%s: no such folder", "%s: каталога нет"), folder_show(arg));
+            else ui_msg(_("%s: no such folder"), folder_show(arg));
         }
         break;
     case A_FDEL:
         if (arg >= nfo) break;
         {   struct ud *u = folder_ud(arg);
             if (u && u->passed) usb_cmd("release %s", u->sys);
-            ui_msg(TR("%s: removed from the list", "%s: убран из списка"), folder_show(arg));
+            ui_msg(_("%s: removed from the list"), folder_show(arg));
             memmove(fos + arg, fos + arg + 1, (nfo - arg - 1) * sizeof *fos); nfo--;
             folders_save(); menus_refresh();
         }
@@ -2298,10 +2367,8 @@ static void do_action(int a, int arg)
     case A_USB_AUTO: usb_auto = !usb_auto; usb_cmd("auto %d", usb_auto); break;
     case A_USB_SINK:
         usb_sink = !usb_sink; usb_cmd("sink %d", usb_sink); conf_set("unplug", usb_sink ? "answer" : "gone");
-        ui_msg("%s", usb_sink ? TR("A drive pulled out while the session writes: srusb answers for it until the server is quiet",
-                                   "Накопитель вынут во время записи: эмулятор отвечает за него, пока сервер не замолчит")
-                              : TR("A drive pulled out: gone at once, as from a DTU (the server may hang if it was writing)",
-                                   "Вынутый накопитель пропадает сразу, как у DTU (сервер может зависнуть, если писал)"));
+        ui_msg("%s", usb_sink ? _("A drive pulled out while the session writes: srusb answers for it until the server is quiet")
+                              : _("A drive pulled out: gone at once, as from a DTU (the server may hang if it was writing)"));
         break;
     case A_CARD: card_insert(arg); break;
     case A_RDR: card_from_reader(arg); break;
@@ -2312,36 +2379,33 @@ static void do_action(int a, int arg)
         if (card_in && card_rdr >= 0) card_from_reader(card_rdr);   /* again, the other way */
         break;
     case A_RDR_COPY:
-        snprintf(l, sizeof l, TR("A virtual copy of the card in %s:", "Виртуальная копия карты из %s:"), rds[arg].name);
-        snprintf(l2, sizeof l2, TR("%s.%s — name (for this list):", "%s.%s — название (для этого списка):"), rds[arg].type, rds[arg].id);
+        snprintf(l, sizeof l, _("A virtual copy of the card in %s:"), rds[arg].name);
+        snprintf(l2, sizeof l2, _("%s.%s — name (for this list):"), rds[arg].type, rds[arg].id);
         dlg_open(D_COPYCARD, arg, l, l2, 0);
         break;
     case A_CARD_OUT: card_out(); break;
     case A_CARD_NEW:
-        snprintf(l, sizeof l, TR("New smart card %s (a random number).", "Новая смарт-карта %s (случайный номер)."), CTYPES[arg]);
-        dlg_open(D_NEWCARD, arg, l, TR("Name (for this list, e.g. the user):", "Название (для этого списка, например пользователь):"), 0);
+        snprintf(l, sizeof l, _("New smart card %s (a random number)."), CTYPES[arg]);
+        dlg_open(D_NEWCARD, arg, l, _("Name (for this list, e.g. the user):"), 0);
         break;
     case A_CARD_DEL:
         if (arg < ncd) {
-            snprintf(l, sizeof l, TR("Destroy the virtual card %s?", "Уничтожить виртуальную карту %s?"), card_label(arg));
-            dlg_open(D_DELCARD, arg, l, TR("Its registration on the server stays.", "Регистрация на сервере останется."), 0);
+            snprintf(l, sizeof l, _("Destroy the virtual card %s?"), card_label(arg));
+            dlg_open(D_DELCARD, arg, l, _("Its registration on the server stays."), 0);
         }
         break;
     case A_SER_OFF: ser_choose(""); break;
     case A_SER: if (arg < nsp) ser_choose(sps[arg].spec); break;
     case A_SER_HAND: if (arg < nsh) ser_choose(shs[arg].spec); break;
     case A_SER_ADD:
-        dlg_open(D_SERIAL, 0, TR("A port for the terminal's RS-232 (its port on the server: $UTDEVROOT/dev/term/a).",
-                                 "Порт для RS-232 терминала (на сервере — $UTDEVROOT/dev/term/a)."),
-                 TR("A path (/dev/pts/3 — e.g. the serial port of a virtual machine), or pty —",
-                    "Путь (/dev/pts/3 — например, последовательный порт виртуальной машины) или pty —"),
-                 TR("a new pseudo-terminal for programs of this computer (pty:LINK — with a link), or tcp:HOST:PORT",
-                    "новый псевдотерминал для программ этого компьютера (pty:ССЫЛКА — со ссылкой), или tcp:ХОСТ:ПОРТ"));
+        dlg_open(D_SERIAL, 0, _("A port for the terminal's RS-232 (its port on the server: $UTDEVROOT/dev/term/a)."),
+                 _("A path (/dev/pts/3 — e.g. the serial port of a virtual machine), or pty —"),
+                 _("a new pseudo-terminal for programs of this computer (pty:LINK — with a link), or tcp:HOST:PORT"));
         snprintf(dlg.text, sizeof dlg.text, "pty");
         break;
     case A_SER_DEL:
         if (arg >= nsh) break;
-        ui_msg(TR("RS-232: %s removed from the list", "RS-232: %s убран из списка"), ser_label(shs[arg].spec));
+        ui_msg(_("RS-232: %s removed from the list"), ser_label(shs[arg].spec));
         if (!strcmp(shs[arg].spec, ser_cur)) ser_choose("");
         memmove(shs + arg, shs + arg + 1, (nsh - arg - 1) * sizeof *shs); nsh--;
         ser_hand_save(); menus_refresh();
@@ -2351,8 +2415,8 @@ static void do_action(int a, int arg)
         if (!sn_auto || mock) break;
         sn_pernet = !sn_pernet; conf_set("pseudo_mac", sn_pernet ? "network" : 0);
         memset(conns, 0, sizeof conns); cc = act = 0; connect_7009();
-        ui_msg(sn_pernet ? TR("Pseudo-MAC: one per terminal network — %s", "Псевдо-MAC — свой для каждой сети: %s")
-                         : TR("Pseudo-MAC: one for this computer — %s", "Псевдо-MAC — один для этого компьютера: %s"), mac());
+        ui_msg(sn_pernet ? _("Pseudo-MAC: one per terminal network — %s")
+                         : _("Pseudo-MAC: one for this computer — %s"), mac());
         ui_title(); menus_refresh();
         break;
     case A_MAC_TYPE:                         /* typed as the paste: into the focused field of the session */
@@ -2363,7 +2427,7 @@ static void do_action(int a, int arg)
         free(clip_text); clip_text = (unsigned char *)strdup(SN); clip_len = strlen(SN);
         XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), win, CurrentTime);
         XSetSelectionOwner(dpy, XA_PRIMARY, win, CurrentTime);
-        ui_msg(TR("Pseudo-MAC %s: in the clipboard", "Псевдо-MAC %s — в буфере обмена"), SN);
+        ui_msg(_("Pseudo-MAC %s: in the clipboard"), SN);
         break;
     case A_CARD_TGL: card(!card_in); break;
     case A_MENU: if (!kiosk) ui_menu_key(); break;
@@ -2376,8 +2440,10 @@ static void do_action(int a, int arg)
         }
         break;
     case A_LANG:
-        lang = arg; conf_set("lang", lang == 1 ? "en" : lang == 2 ? "ru" : 0);
-        ru = lang ? lang == 2 : ru_env;
+        if (arg >= nlng) break;
+        snprintf(lang_set, sizeof lang_set, "%s", arg == -1 ? "" : arg == -2 ? "en" : lngs[arg].code);
+        conf_set("lang", lang_set[0] ? lang_set : 0);
+        lang_apply();
         ui_title(); menubar_draw(); menus_refresh();
         break;
     case A_RES: if (arg < NRES) res_choose(RES[arg][0], RES[arg][1]); break;
@@ -2449,12 +2515,11 @@ static void ui_init(int argc, char **argv)
     (void)argc;
     if (!lc || !*lc) lc = getenv("LC_MESSAGES");
     if (!lc || !*lc) lc = getenv("LANG");
-    ru = ru_env = lc && !strncmp(lc, "ru", 2);
-    if (!mock) {
-        char v[16];
-        if (conf_get("lang", v, sizeof v)) lang = !strcmp(v, "en") ? 1 : !strcmp(v, "ru") ? 2 : 0;
-        if (lang) ru = lang == 2;
-    }
+    if (lc && strcmp(lc, "C") && strcmp(lc, "POSIX"))   /* ru_RU.UTF-8 -> ru */
+        snprintf(lang_env, sizeof lang_env, "%.*s", (int)strcspn(lc, "_.@"), lc);
+    lang_scan(argv[0]);
+    if (!mock) conf_get("lang", lang_set, sizeof lang_set);
+    lang_apply();
     ui = !kiosk;
     uf = XftFontOpenName(dpy, DefaultScreen(dpy), fn ? fn : "Sans-10");
     ufs = XftFontOpenName(dpy, DefaultScreen(dpy), "Sans-8");
@@ -2684,8 +2749,7 @@ static void ui_io(fd_set *rf)
 /* the session repainted less than the screen: it started with another resolution (srclient.c) */
 static void ui_session_size(void)
 {
-    if (sess_w) ui_msg(TR("The session is %dx%d: it started with another resolution (Window size: as the session)",
-                          "Сеанс %d×%d — запущен с другим разрешением (Размер окна → как у сеанса)"), sess_w, sess_h);
+    if (sess_w) ui_msg(_("The session is %dx%d: it started with another resolution (Window size: as the session)"), sess_w, sess_h);
     menus_refresh(); ui_status_redraw();
 }
 
@@ -2698,8 +2762,7 @@ static void ui_tick(double t)
     }
     if (!usb_tried && !kiosk && !mock && srvname[0] && (SN[0] || sn_busy)) {
         usb_tried = 1; sn_changed = 0;
-        if (sn_busy) ui_warn(TR("Terminal with pseudo-MAC %s is running already on this computer (another window): not connecting",
-                               "Терминал с псевдо-MAC %s уже запущен на этом компьютере (другое окно) — подключения нет"), mac());
+        if (sn_busy) ui_warn(_("Terminal with pseudo-MAC %s is running already on this computer (another window): not connecting"), mac());
         else { usb_start(argv0); folders_repass(); menus_refresh(); ui_status_redraw(); }
     }
     if (usb_restart_t && t >= usb_restart_t && usb_in < 0) {

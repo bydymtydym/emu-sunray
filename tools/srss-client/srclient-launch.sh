@@ -33,6 +33,15 @@ if [ ! -x "$BIN" ] || [ "$SRC_DIR/srclient.c" -nt "$BIN" ] || [ "$SRC_DIR/srui.c
         msg "srclient build failed, see $LOG"; exit 1
     fi
 fi
+# translations: po/LANG.po -> share/locale/LANG/LC_MESSAGES/srclient.mo (srclient finds it by its path);
+# no msgfmt — the window is in English
+for po in "$SRC_DIR"/po/*.po; do
+    [ -f "$po" ] || continue
+    mo=$BIN_DIR/../share/locale/$(basename "$po" .po)/LC_MESSAGES/srclient.mo
+    if [ ! -f "$mo" ] || [ "$po" -nt "$mo" ]; then
+        mkdir -p "$(dirname "$mo")" && msgfmt -c -o "$mo" "$po" 2>>"$LOG" || echo "msgfmt $po failed" >>"$LOG"
+    fi
+done
 if [ "$SR_USB" != 0 ] && { [ ! -x "$USB" ] || [ "$SRC_DIR/srusb.c" -nt "$USB" ] || [ "$SRC_DIR/vdisk.c" -nt "$USB" ] || [ "$SRC_DIR/srser.c" -nt "$USB" ]; }; then
     cc -O2 -o "$USB" "$SRC_DIR/srusb.c" 2>>"$LOG" || { echo "srusb build failed" >>"$LOG"; SR_USB=0; }
 fi
