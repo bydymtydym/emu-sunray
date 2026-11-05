@@ -14,6 +14,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <wincrypt.h>
+#include <setupapi.h>
 #include <commctrl.h>
 #include <strings.h>
 #include <unistd.h>                           /* getopt */

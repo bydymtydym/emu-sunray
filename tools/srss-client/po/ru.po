@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: srclient\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-05 17:13+0300\n"
+"POT-Creation-Date: 2026-11-05 17:46+0300\n"
 "PO-Revision-Date: 2026-11-05 08:00+0300\n"
 "Last-Translator: emu-sunray\n"
 "Language-Team: Russian\n"
@@ -973,6 +973,10 @@ msgid "Drives: srusb without the rights of an administrator (folders only)"
 msgstr "Накопители: srusb без прав администратора (только каталоги)"
 
 #, c-format
+msgid "RS-232: %s — COM3, \\\\.\\pipe\\NAME or tcp:HOST:PORT is needed"
+msgstr "RS-232: %s — нужен COM3, \\\\.\\pipe\\ИМЯ или tcp:ХОСТ:ПОРТ"
+
+#, c-format
 msgid "Copied from the session: %lu bytes"
 msgstr "Скопировано из сеанса: %lu байт"
 
@@ -1003,9 +1007,28 @@ msgstr ""
 msgid "Server: %s"
 msgstr "Сервер: %s"
 
+msgid "A shortcut needs Ctrl, Alt or Win; its keys do not reach the session."
+msgstr ""
+"В сочетании нужен Ctrl, Alt или Win; эти клавиши в сеанс не передаются."
+
+#, c-format
+msgid ""
+"%s: a shortcut needs Ctrl, Alt or Win (the key itself is for the session)"
+msgstr "%s: в сочетании нужен Ctrl, Alt или Win (сама клавиша — для сеанса)"
+
 #, c-format
 msgid "Pseudo-MAC %s is in the clipboard"
 msgstr "Псевдо-MAC %s — в буфере обмена"
+
+msgid "Then paste it here as usual (Ctrl+V)."
+msgstr "Затем вставляйте здесь как обычно (Ctrl+V)."
+
+msgid ""
+"COM3, \\\\.\\pipe\\NAME (the serial port of a virtual machine) or "
+"tcp:HOST:PORT:"
+msgstr ""
+"COM3, \\\\.\\pipe\\ИМЯ (последовательный порт виртуальной машины) или "
+"tcp:ХОСТ:ПОРТ:"
 
 msgid "Sun Ray DTU emulator (srclient)"
 msgstr "Эмулятор Sun Ray DTU (srclient)"

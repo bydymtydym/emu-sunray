@@ -15,7 +15,7 @@ mkdir -p "$OUT/doc"
 RES=$(mktemp --suffix=.o)                  # the icon (srclient.rc: icons/srclient.ico, mkicon.py)
 (cd "$SRC_DIR" && ${CC%gcc}windres srclient.rc -O coff -o "$RES")
 $CC -O2 -Wall -Wno-format-truncation -static -mwindows -o "$OUT/srclient.exe" "$SRC_DIR/srclient.c" "$RES" \
-    -lws2_32 -liphlpapi -lwinmm -lcomctl32 -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32
+    -lws2_32 -liphlpapi -lwinmm -lcomctl32 -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -lsetupapi
 $CC -O2 -Wall -Wno-format-truncation -static -o "$OUT/srusb.exe" "$SRC_DIR/srusb.c" -lws2_32 -lsetupapi -lcfgmgr32
 rm -f "$RES"
 for po in "$SRC_DIR"/po/*.po; do

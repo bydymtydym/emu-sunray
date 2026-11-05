@@ -7,7 +7,7 @@ srclient читает .mo сам (без libintl): ищет $SR_LOCALEDIR, ин�
 поле заголовка X-Native-Language.
 
 Строки в коде изменились — обновить шаблон и переводы:
-  xgettext -k_ -kN_ --from-code=UTF-8 --no-location --package-name=srclient -o po/srclient.pot srui.c srdrv.c srwin.c
+  xgettext -k_ -kN_ --from-code=UTF-8 --no-location --package-name=srclient -o po/srclient.pot srui.c srdrv.c srsv.c srwin.c
   msgmerge -U --no-location po/ru.po po/srclient.pot     # новые — пустые, изменённые — «fuzzy»
   msgfmt -c --statistics -o /dev/null po/ru.po           # проверка форматов (%s, %d) и полноты
 Новый язык: msginit -i po/srclient.pot -l ЯЗЫК -o po/ЯЗЫК.po --no-translator, в заголовок —

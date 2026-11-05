@@ -611,9 +611,7 @@ static void hd_release(struct hd *h, const char *why)
 }
 #endif
 #include "vdisk.c"
-#ifndef _WIN32
 #include "srser.c"
-#endif
 /* Given back while the session may still write. pcfs on the server writes later (the copy is
    "done" while the data is still in its page cache); the drive gone then — its pageout thread
    loops for ever in pcfs_putapage (the write fails, the page is dirty again), holds the file
@@ -1031,7 +1029,15 @@ int main(int argc, char **argv)
         /* the serial port; a pty or TCP not open on the server: read to throw away (ser_input) */
         pf[np].fd = ser_cl >= 0 ? (ser_rd || ser_qn ? ser_fd : -1) : SER_VIRT ? ser_fd : -1;
         pf[np++].events = (ser_rd || ser_cl < 0 ? POLLIN : 0) | (ser_qn ? POLLOUT : 0);
+#ifdef _WIN32
+        if (poll(pf, np, ser_h != INVALID_HANDLE_VALUE ? 20 : 300) < 0 && errno != EINTR) { perror("poll"); break; }
+        if (ser_h != INVALID_HANDLE_VALUE) {                   /* a COM port, a pipe: looked at every 20 ms */
+            if (ser_rd || ser_cl < 0) ser_input();
+            if (ser_qn || ser_na) ser_flush_out();
+        }
+#else
         if (poll(pf, np, 300) < 0 && errno != EINTR) { perror("poll"); break; }
+#endif
         if (pf[3 + NCL].revents & POLLIN) ser_input();
         if (pf[3 + NCL].revents & POLLOUT || ser_na) ser_flush_out();      /* also a pty draining */
         ser_tick();

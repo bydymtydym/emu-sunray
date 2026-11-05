@@ -8,7 +8,7 @@
  * disk with Windows on it is never listed. VID:PID and the serial number — of the USB device (its
  * instance ID USB\VID_xxxx&PID_yyyy\SERIAL; one made up by Windows, with '&', is no serial).
  * The window talks to srusb over a TCP connection to 127.0.0.1 (-C PORT) instead of stdin/stdout.
- * No RS-232: srser.c is not built, its calls are empty here.
+ * RS-232 — srser.c: COM ports, named pipes, TCP.
  */
 #include <setupapi.h>
 #include <cfgmgr32.h>
@@ -122,19 +122,6 @@ static void event(const char *f, ...)
     l[n++] = '\n';
     send(ctl_fd, l, n, 0);
 }
-/* ---------- RS-232: none ---------- */
-static int ser_cl = -1, ser_fd = -1, ser_rd, ser_qn, ser_na; static char *ser_dev, ser_link[1];
-#define SER_VIRT 0
-static void ser_announce(void) {}
-static void ser_allocate(const char *l) { (void)l; }
-static void ser_switch(const char *spec) { event("note sernodev\t%s\t%s", spec, "no RS-232 on Windows"); }
-static void ser_message(struct cl *c, unsigned char *m, int n) { (void)c; (void)m; (void)n; }
-static void ser_closed(void) {}
-static void ser_init(void) {}
-static void ser_tick(void) {}
-static void ser_input(void) {}
-static void ser_flush_out(void) {}
-
 static void hd_event(struct hd *h)
 {
     event("dev %s %s %s %s %s %llu %s", h->sys, h->st == 2 ? "passed" : "host", h->cd ? "cd" : "disk", h->vp,

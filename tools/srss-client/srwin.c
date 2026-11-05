@@ -6,13 +6,15 @@
  * readers — winscard.dll, srpcsc.c), full screen. Settings and the log — %APPDATA%\srclient
  * (srclient.conf as on Linux: resolution=, pseudo_mac=, mic=, lang=, server=, usb_admin=). USB
  * drives and folders — srusb.exe next to the program (srusbw.c; the list and the commands — srdrv.c,
- * as in the X window); no RS-232. Built with MinGW-w64 (srclient-win.sh).
+ * as in the X window); RS-232 — srusb.exe too (srser.c: a COM port, a named pipe of a virtual machine,
+ * tcp:HOST:PORT; serial=, serial.tsv as on Linux). Built with MinGW-w64 (srclient-win.sh).
  */
 #include "sri18n.c"                           /* _(), N_(), the catalogs */
 #include "icons/server.xpm"
 #include "icons/display.xpm"
 #include "icons/mic.xpm"
 #include "icons/flash.xpm"
+#include "icons/rs232.xpm"
 #include "icons/card-in.xpm"
 #include "icons/card-out.xpm"
 
@@ -28,15 +30,18 @@ static int dtu_shown, quit;
 static char server_in[256]; static int server_set;
 static int in_card = -1;                      /* the input box asks the name of a new card of type CTYPES[in_card] */
 static int in_copy = -1;                      /* ... of a virtual copy of the card in reader in_copy */
+static int fs_res = 1;                        /* full screen: the resolution of the monitor (as srui.c) */
+static int prev_w, prev_h;                    /* before full screen */
 static const char *CTYPES[] = { "MicroPayflex", "acos3_16k" };   /* as srui.c */
 #define NCTYPES (int)(sizeof CTYPES / sizeof CTYPES[0])
-enum { H_SRV, H_RES, H_USB, H_CARD, H_MIC, H_CODE, NH };
+enum { H_SRV, H_RES, H_USB, H_SER, H_CARD, H_MIC, H_CODE, NH };
 static RECT hr[NH];                           /* the status bar items (empty: not shown) */
 enum { IDM_RECONNECT = 100, IDM_SERVER, IDM_MACNET, IDM_MACTYPE, IDM_MACCLIP, IDM_MIC, IDM_EXIT,
-       IDM_PASTE = 200, IDM_LSYNC, IDM_LFLIP, IDM_CARDS = 310, IDM_RDRS = 380, IDM_RDRAUTO = 390, IDM_CNEW = 392, IDM_CDEL = 900, IDM_RCOPY = 760, IDM_RMODE = 770, IDM_CARDOUT = 775,
-       IDM_FULL = 400, IDM_RES = 410, IDM_LANG_ENV = 500, IDM_LANG_EN, IDM_LANGS = 510, IDM_ABOUT = 530, IDM_CODES,
-       IDM_USB = 600, IDM_FOLDER = 640, IDM_FDEL = 680, IDM_DIR = 720, IDM_USB_AUTO, IDM_USB_SINK, IDM_USB_ADMIN };
-enum { MN_SRV, MN_KBD, MN_USB, MN_CARDS, MN_VIEW, MN_HELP, NMN };   /* the menu bar */
+       IDM_PASTE = 200, IDM_LSYNC, IDM_LFLIP, IDM_GET, IDM_KEYS, IDM_CARDS = 310, IDM_RDRS = 380, IDM_RDRAUTO = 390, IDM_CNEW = 392, IDM_CDEL = 900, IDM_RCOPY = 760, IDM_RMODE = 770, IDM_CARDOUT = 775, IDM_CARDTGL, IDM_SRV = 780,
+       IDM_FULL = 400, IDM_MENUKEY, IDM_FSRES, IDM_RESSCR, IDM_RESWIN, IDM_RESSESS, IDM_RES = 410, IDM_LANG_ENV = 500, IDM_LANG_EN, IDM_LANGS = 510, IDM_ABOUT = 530, IDM_CODES,
+       IDM_USB = 600, IDM_FOLDER = 640, IDM_FDEL = 680, IDM_DIR = 720, IDM_USB_AUTO, IDM_USB_SINK, IDM_USB_ADMIN,
+       IDM_SEROFF = 800, IDM_SERP = 801, IDM_SERH = 840, IDM_SERDEL = 860, IDM_SERADD = 880 };
+enum { MN_SRV, MN_KBD, MN_USB, MN_CARDS, MN_SER, MN_VIEW, MN_HELP, NMN };   /* the menu bar */
 #define WM_DIR_PICKED (WM_APP + 1)            /* the folder dialog's thread: lParam — the path (malloc'd UTF-8) */
 static const int RES[][2] = { {800, 600}, {1024, 768}, {1280, 720}, {1280, 800}, {1280, 1024},
     {1366, 768}, {1440, 900}, {1600, 900}, {1600, 1200}, {1680, 1050}, {1920, 1080}, {1920, 1200} };
@@ -235,6 +240,7 @@ static void usb_start(const char *a0)
     }
     usb_cmd("auto %d", usb_auto);
     usb_cmd("sink %d", usb_sink);
+    if (ser_conf) usb_cmd("serial %s", ser_cur[0] ? ser_cur : "off");
 }
 static void usb_accept(void)                  /* srusb has connected: the commands queued meanwhile */
 {
@@ -291,6 +297,126 @@ static void dir_pass(const char *p)
     if (!drv_realpath(p, rp, sizeof rp)) { ui_msg(_("%s: no such folder"), p); return; }
     folder_add(rp);
     usb_cmd("dir %s", rp);
+}
+
+/* ---------- RS-232: srusb.exe (srser.c) — a COM port, a named pipe (\\.\pipe\NAME: the serial port of
+   a virtual machine) or tcp:HOST:PORT; the ports added by hand — serial.tsv, as on Linux ---------- */
+struct sp { char spec[300], name[160]; };    /* spec: COM3, \\.\pipe\NAME, tcp:HOST:PORT; name: what the port is */
+static struct sp sps[32], shs[16]; static int nsp, nsh;   /* found on this computer; added by hand */
+static int in_ser;                            /* the input box asks a port */
+static void ser_scan(void)                    /* the COM ports present (Ports class): COM3 — "USB Serial Port" */
+{
+    static const GUID G_PORTS = { 0x4d36e978, 0xe325, 0x11ce, { 0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18 } };
+    HDEVINFO di = SetupDiGetClassDevsW(&G_PORTS, 0, 0, DIGCF_PRESENT); SP_DEVINFO_DATA dv; DWORD i;
+    nsp = 0;
+    if (di == INVALID_HANDLE_VALUE) return;
+    for (i = 0; nsp < 32 && (dv.cbSize = sizeof dv, SetupDiEnumDeviceInfo(di, i, &dv)); i++) {
+        HKEY k = SetupDiOpenDevRegKey(di, &dv, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ); WCHAR pn[64], fn[200], *q;
+        DWORD sz = sizeof pn, t;
+        if (k == INVALID_HANDLE_VALUE) continue;
+        pn[0] = 0;
+        if (RegQueryValueExW(k, L"PortName", 0, &t, (BYTE *)pn, &sz) || t != REG_SZ) pn[0] = 0;
+        RegCloseKey(k);
+        if (wcsncmp(pn, L"COM", 3)) continue;             /* LPT1… */
+        if (!SetupDiGetDeviceRegistryPropertyW(di, &dv, SPDRP_FRIENDLYNAME, 0, (BYTE *)fn, sizeof fn, 0)) fn[0] = 0;
+        if ((q = wcsstr(fn, L" (COM"))) *q = 0;            /* "USB Serial Port (COM3)" */
+        WideCharToMultiByte(CP_UTF8, 0, pn, -1, sps[nsp].spec, sizeof sps[nsp].spec, 0, 0);
+        WideCharToMultiByte(CP_UTF8, 0, fn, -1, sps[nsp].name, sizeof sps[nsp].name, 0, 0);
+        nsp++;
+    }
+    SetupDiDestroyDeviceInfoList(di);
+    for (i = 1; i < (DWORD)nsp; i++)                        /* COM2 before COM10 */
+        if (atoi(sps[i].spec + 3) < atoi(sps[i - 1].spec + 3)) { struct sp x = sps[i]; sps[i] = sps[i - 1]; sps[i - 1] = x; if (i > 1) i -= 2; }
+}
+static void ser_hand_save(void)
+{
+    char p[MAX_PATH + 20]; FILE *f; int i;
+    conf_file(p, sizeof p, "serial.tsv");
+    if (!(f = fopen(p, "w"))) { ui_warn("%s: %s", p, strerror(errno)); return; }
+    fprintf(f, "# srclient serial ports added by hand (RS-232 menu): COMn, \\\\.\\pipe\\NAME or tcp:HOST:PORT per line\n");
+    for (i = 0; i < nsh; i++) fprintf(f, "%s\n", shs[i].spec);
+    fclose(f);
+}
+static void ser_hand_load(void)
+{
+    char p[MAX_PATH + 20], l[400]; FILE *f;
+    conf_file(p, sizeof p, "serial.tsv"); nsh = 0;
+    if (!(f = fopen(p, "r"))) return;
+    while (fgets(l, sizeof l, f) && nsh < 16) {
+        l[strcspn(l, "\r\n")] = 0;
+        if (!l[0] || l[0] == '#') continue;
+        snprintf(shs[nsh].spec, sizeof shs[nsh].spec, "%.299s", l); shs[nsh].name[0] = 0; nsh++;
+    }
+    fclose(f);
+}
+static void ser_choose(const char *spec)
+{
+    snprintf(ser_cur, sizeof ser_cur, "%s", spec);
+    ser_conf = 1; conf_set("serial", spec[0] ? spec : "off");
+    usb_cmd("serial %s", spec[0] ? spec : "off");
+    ui_status_redraw();
+}
+static int ser_pipe_spec(const char *s) { return !strncasecmp(s, "\\\\.\\pipe\\", 9) && s[9]; }
+/* added in the input box: COM3 (com3, \\.\COM3), \\.\pipe\NAME or tcp:HOST:PORT; chosen at once */
+static void ser_hand_add(const char *t)
+{
+    char p[300]; int i;
+    while (*t == ' ') t++;
+    if (!strncmp(t, "\\\\.\\", 4) && !strncasecmp(t + 4, "COM", 3)) t += 4;
+    snprintf(p, sizeof p, "%s", t);
+    for (i = strlen(p); i > 0 && p[i - 1] == ' '; ) p[--i] = 0;
+    if (!strncasecmp(p, "COM", 3) && atoi(p + 3) > 0 && strspn(p + 3, "0123456789") == strlen(p + 3)) memcpy(p, "COM", 3);
+    else if (!ser_pipe_spec(p) && (strncmp(p, "tcp:", 4) || !strchr(p + 4, ':'))) {
+        ui_warn(_("RS-232: %s — COM3, \\\\.\\pipe\\NAME or tcp:HOST:PORT is needed"), p);
+        return;
+    }
+    for (i = 0; i < nsp && strcmp(sps[i].spec, p); i++) ;
+    if (i == nsp) {                                         /* a port of this computer: not in the hand list */
+        for (i = 0; i < nsh && strcmp(shs[i].spec, p); i++) ;
+        if (i == nsh && nsh < 16) { snprintf(shs[nsh].spec, sizeof shs[nsh].spec, "%s", p); shs[nsh++].name[0] = 0; ser_hand_save(); }
+    }
+    ser_choose(p);
+}
+static const char *ser_label(const char *spec)
+{
+    static char b[400]; int i;
+    if (!strncmp(spec, "tcp:", 4))
+        snprintf(b, sizeof b, _("TCP %s%s"), spec + 4, !strcmp(spec, ser_cur) && !ser_tcp_up ? _(" (not connected)") : "");
+    else if (ser_pipe_spec(spec)) snprintf(b, sizeof b, "%s", spec);
+    else {
+        for (i = 0; i < nsp && strcmp(sps[i].spec, spec); i++) ;
+        snprintf(b, sizeof b, "%s%s", spec, i < nsp ? "" : _(" (no device)"));
+    }
+    return b;
+}
+
+/* ---------- servers: SRSS announcements on 224.101.101.101:7009 (srsv.c) ---------- */
+#include "srsv.c"
+static void sv_changed(struct sv *s)
+{
+    if (s == sv_cur()) title();
+    if (htip) SendMessageW(htip, TTM_UPDATE, 0, 0);
+}
+static void sv_open(void)                     /* the group on every IPv4 interface that is up (as srui.c) */
+{
+    struct sockaddr_in a; struct ip_mreq m; BOOL one = TRUE; ULONG sz = 32768; IP_ADAPTER_ADDRESSES *aa, *p;
+    if ((msock = socket(AF_INET, SOCK_DGRAM, 0)) == (int)INVALID_SOCKET) { msock = -1; return; }
+    setsockopt(msock, SOL_SOCKET, SO_REUSEADDR, (char *)&one, sizeof one);   /* other srclient windows too */
+    memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(7009);
+    if (bind(msock, (struct sockaddr *)&a, sizeof a)) { closesocket(msock); msock = -1; return; }
+    m.imr_multiaddr.s_addr = inet_addr("224.101.101.101");
+    if (!(aa = malloc(sz))) return;
+    if (GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, 0, aa, &sz) == NO_ERROR)
+        for (p = aa; p; p = p->Next) {
+            IP_ADAPTER_UNICAST_ADDRESS *u;
+            if (p->OperStatus != IfOperStatusUp || p->IfType == IF_TYPE_SOFTWARE_LOOPBACK || (p->Flags & IP_ADAPTER_NO_MULTICAST)) continue;
+            for (u = p->FirstUnicastAddress; u; u = u->Next) {
+                if (u->Address.lpSockaddr->sa_family != AF_INET) continue;
+                m.imr_interface = ((struct sockaddr_in *)u->Address.lpSockaddr)->sin_addr;
+                setsockopt(msock, IPPROTO_IP, IP_ADD_MEMBERSHIP, (char *)&m, sizeof m);
+            }
+        }
+    free(aa);
 }
 
 /* ---------- the screen ---------- */
@@ -354,7 +480,8 @@ static void cursor(int hx, int hy, int w, int h, const unsigned char *d)
 static void title(void)
 {
     char t[300];
-    snprintf(t, sizeof t, _("Sun Ray DTU emulator — %s"), srvname);
+    struct sv *s = sv_cur();
+    snprintf(t, sizeof t, _("Sun Ray DTU emulator — %s"), s ? s->host : srvname);
     if (hw) SetWindowTextW(hw, wz(t));
 }
 
@@ -531,8 +658,7 @@ static int sc_hid(int sc, int ext, int vk)
     }
     return sc < (int)sizeof SC_HID ? SC_HID[sc] : 0;
 }
-static void card_toggle(void);
-static void ui_menu_key(void);
+static int hk_key(int c, int down);
 static void win_key(int sc, int ext, int vk, int down, int rep)
 {
     int m = sc_mod(sc, ext), c = sc_hid(sc, ext, vk), i;
@@ -548,15 +674,7 @@ static void win_key(int sc, int ext, int vk, int down, int rep)
         if (down) shiftmask |= m; else shiftmask &= ~m;
         send_kbd(); return;
     }
-    if ((shiftmask & 0x01) && (shiftmask & 0x44) && (shiftmask & 0x22)) {   /* Ctrl+Alt+Shift+… */
-        switch (c) {
-        case 0x0e: if (down) { sgroup = !sgroup; sync_layout(); } return;       /* K: fix the layout */
-        case 0x19: if (down) paste_req = 1; return;                              /* V: paste */
-        case 0x06: if (down) card_toggle(); return;                              /* C: card */
-        case 0x09: if (down && !kiosk) ui_fullscreen(!fullscr); return;          /* F: full screen */
-        case 0x10: if (down && !kiosk) ui_menu_key(); return;                    /* M: the menu */
-        }
-    }
+    if (hk_key(c, down)) return;              /* the window's shortcuts (Keyboard -> Shortcuts…) */
     if (!c) return;
     for (i = 0; i < nkeys && keys[i] != c; i++) ;
     if (down && i == nkeys && nkeys < 6) keys[nkeys++] = c;
@@ -569,10 +687,8 @@ static void win_layout_changed(HKL k)         /* the host's input language: us =
     if (getenv("SR_DEBUG")) fprintf(stderr, "input language %04x, group %d, session %d\n", LOWORD((ULONG_PTR)k), hgroup, sgroup);
     sync_layout();
 }
-/* the debug channel's key names: the X keysym names srctl uses */
-static int win_key_name(const char *n, int *mods)
-{
-    static const struct { const char *n; int h; } T[] = {
+/* the key names: the X keysym names (srctl, the shortcuts in srclient.conf — as on Linux) */
+static const struct { const char *n; int h; } KN[] = {
         {"Return", 0x28}, {"Escape", 0x29}, {"BackSpace", 0x2a}, {"Tab", 0x2b}, {"space", 0x2c},
         {"minus", 0x2d}, {"equal", 0x2e}, {"bracketleft", 0x2f}, {"bracketright", 0x30}, {"backslash", 0x31},
         {"semicolon", 0x33}, {"apostrophe", 0x34}, {"grave", 0x35}, {"comma", 0x36}, {"period", 0x37},
@@ -580,19 +696,22 @@ static int win_key_name(const char *n, int *mods)
         {"Insert", 0x49}, {"Home", 0x4a}, {"Prior", 0x4b}, {"Page_Up", 0x4b}, {"Delete", 0x4c}, {"End", 0x4d},
         {"Next", 0x4e}, {"Page_Down", 0x4e}, {"Right", 0x4f}, {"Left", 0x50}, {"Down", 0x51}, {"Up", 0x52},
         {"Num_Lock", 0x53}, {"Menu", 0x65} };
-    unsigned i;
+#define NKN (int)(sizeof KN / sizeof KN[0])
+static int win_key_name(const char *n, int *mods)   /* the debug channel's */
+{
+    int i;
     if (!n[1] && n[0] >= 'a' && n[0] <= 'z') return 4 + n[0] - 'a';
     if (!n[1] && n[0] >= 'A' && n[0] <= 'Z') { *mods |= 0x02; return 4 + n[0] - 'A'; }
     if (!n[1] && n[0] >= '1' && n[0] <= '9') return 0x1e + n[0] - '1';
     if (!strcmp(n, "0")) return 0x27;
     if ((n[0] == 'F' || n[0] == 'f') && atoi(n + 1) >= 1 && atoi(n + 1) <= 12) return 0x3a + atoi(n + 1) - 1;
-    for (i = 0; i < sizeof T / sizeof T[0]; i++) if (!strcmp(n, T[i].n)) return T[i].h;
+    for (i = 0; i < NKN; i++) if (!strcmp(n, KN[i].n)) return KN[i].h;
     return 0;
 }
 
 /* ---------- the status bar: icons at the left, then a separator and the text ---------- */
 struct xi { char **x; int w, h, nc, ok; unsigned rgb[16]; char none[16], sym[16]; unsigned char *ix; };
-static struct xi xi_srv = { xpm_server }, xi_disp = { xpm_display }, xi_mic = { xpm_mic }, xi_flash = { xpm_flash },
+static struct xi xi_srv = { xpm_server }, xi_disp = { xpm_display }, xi_mic = { xpm_mic }, xi_flash = { xpm_flash }, xi_rs232 = { xpm_rs232 },
                  xi_cin = { xpm_card_in }, xi_cout = { xpm_card_out };
 static int xi_parse(struct xi *c)             /* XPM, 1 character a pixel (icons/NAME.xpm) */
 {
@@ -649,6 +768,7 @@ static void status_layout(void)
     SetRect(&hr[H_RES], x, y, x + 30, c.bottom); x += 32;
     {   int i2, any = 0; for (i2 = 0; i2 < nud; i2++) any += uds[i2].passed;
         SetRect(&hr[H_USB], x, y, x + 34 + (any ? 12 : 0), c.bottom); x += 36 + (any ? 12 : 0); }
+    SetRect(&hr[H_SER], x, y, x + 40, c.bottom); x += 42;
     SetRect(&hr[H_CARD], x, y, x + 32, c.bottom); x += 34;
     if (mic_live) { SetRect(&hr[H_MIC], x, y, x + 22, c.bottom); x += 24; }
     if (dtu_shown) SetRect(&hr[H_CODE], x + 8, y, x + 8 + 110, c.bottom);
@@ -685,6 +805,9 @@ static void status_paint(HDC dc)
             DrawTextA(dc, t, -1, &q, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX); SelectObject(dc, f0);
         }
     }
+    /* RS-232: the DE-9 of the terminal — light: off, blue: a port chosen, orange: TCP not connected */
+    xi_draw(dc, &xi_rs232, hr[H_SER].left + 6, y + (SH - 12) / 2, !usb_running() || !ser_cur[0] ? C_LINE :
+            !strncmp(ser_cur, "tcp:", 4) && !ser_tcp_up ? C_ORANGE : C_BLUE);
     xi_draw(dc, card_in ? &xi_cin : &xi_cout, hr[H_CARD].left + 6, y + (SH - 13) / 2, card_rdr >= 0 ? C_BLUE : C_GREY);
     x = hr[H_CARD].right + 2;
     if (mic_live) { xi_draw(dc, &xi_mic, hr[H_MIC].left + 6, y + (SH - 16) / 2, mic_on && mic_fd >= 0 ? C_RED : C_GREY); x = hr[H_MIC].right + 2; }
@@ -731,9 +854,19 @@ static WCHAR *tip_text(int kind)              /* the tooltip of a status bar ite
 {
     char t[1200]; int n = 0;
     t[0] = 0;
-    if (kind == H_SRV)
-        n += snprintf(t + n, sizeof t - n, _("Terminal (pseudo-MAC %s): %s"), SN, act || mock ? _("connected") : _("connecting…")),
-        n += snprintf(t + n, sizeof t - n, "\n%s", srvname);
+    if (kind == H_SRV) {                       /* as srui.c: the announcement of the server */
+        struct sv *s = sv_cur(); int i;
+        if (!s) n += snprintf(t + n, sizeof t - n, "%s\n%s\n", srvname, _("No announcement from this server (224.101.101.101:7009)"));
+        else {
+            n += snprintf(t + n, sizeof t - n, "%s  ·  %s\n", s->host, s->addr);
+            for (i = 0; i < s->nif; i++) { n += snprintf(t + n, sizeof t - n, _("Interface %s"), s->ifs[i]); n += snprintf(t + n, sizeof t - n, "\n"); }
+            n += snprintf(t + n, sizeof t - n, _("Sessions: %d, idle: %d"), s->sessions, s->idles); n += snprintf(t + n, sizeof t - n, "\n");
+            n += snprintf(t + n, sizeof t - n, _("Load %.2f, %d CPU × %d MHz"), s->load, s->cpus, s->clock); n += snprintf(t + n, sizeof t - n, "\n");
+            n += snprintf(t + n, sizeof t - n, _("Up %ld h %02ld min"), s->up / 3600, s->up / 60 % 60); n += snprintf(t + n, sizeof t - n, "\n");
+            n += snprintf(t + n, sizeof t - n, _("Announced %.0f s ago"), now() - s->seen); n += snprintf(t + n, sizeof t - n, "\n");
+        }
+        n += snprintf(t + n, sizeof t - n, _("Terminal (pseudo-MAC %s): %s"), SN, act || mock ? _("connected") : _("connecting…"));
+    }
     else if (kind == H_RES) {
         n += snprintf(t + n, sizeof t - n, _("Resolution %dx%d"), W, H);
         if (sess_w) n += snprintf(t + n, sizeof t - n, "\n"), n += snprintf(t + n, sizeof t - n, _("The session: %dx%d (started with another resolution)"), sess_w, sess_h);
@@ -768,6 +901,14 @@ static WCHAR *tip_text(int kind)              /* the tooltip of a status bar ite
                 n += snprintf(t + n, sizeof t - n, "\n"); n += snprintf(t + n, sizeof t - n, _("    serial %s"), fos[i].serial);
             }
         }
+    } else if (kind == H_SER) {
+        n += snprintf(t + n, sizeof t - n, "%s\n", _("RS-232 of the terminal (its port on the server: $UTDEVROOT/dev/term/a)"));
+        if (!usb_running()) n += snprintf(t + n, sizeof t - n, "%s", _("The port needs srusb (it is off)"));
+        else if (!ser_cur[0]) n += snprintf(t + n, sizeof t - n, "%s", _("Off"));
+        else if (!strncmp(ser_cur, "tcp:", 4))
+            n += snprintf(t + n, sizeof t - n, ser_tcp_up ? _("TCP %s: connected") : _("TCP %s: not connected (again every 3 s)"), ser_cur + 4);
+        else n += snprintf(t + n, sizeof t - n, "%s", ser_label(ser_cur));
+        n += snprintf(t + n, sizeof t - n, "\n%s", _("Click: choose the port"));
     } else if (kind == H_CARD) {
         if (!card_in) n += snprintf(t + n, sizeof t - n, "%s", _("No card in the terminal"));
         else if (card_rdr >= 0) n += snprintf(t + n, sizeof t - n, _("Physical card: %s"), rds[card_rdr].name),
@@ -795,9 +936,11 @@ static WCHAR *tip_text(int kind)              /* the tooltip of a status bar ite
 }
 
 /* ---------- menus ---------- */
-static void mitem(HMENU m, UINT id, UINT fl, const char *text, const char *key)
+static const char *hk_of(int cmd);
+static void mitem(HMENU m, UINT id, UINT fl, const char *text, const char *key)   /* key 0: its shortcut */
 {
     char t[400];
+    if (!key && id) key = hk_of(id);
     snprintf(t, sizeof t, key && *key ? "%s\t%s" : "%s", text, key ? key : "");
     AppendMenuW(m, MF_STRING | fl, id, wz(t));
 }
@@ -841,15 +984,45 @@ static int card_is(int i)                     /* card i is the one stated (CARD.
     char t[300]; snprintf(t, sizeof t, "%s.%s", CARD, CARDID);
     return card_rdr < 0 && !strcmp(t, cds[i].tok);
 }
+/* the resolutions (Display -> Window size, the status bar's display icon), as srui.c M_RES; full screen
+   at the monitor's resolution: shown, grey */
+static void mon_size(int *w, int *h)          /* the monitor of the window */
+{
+    MONITORINFO mi; mi.cbSize = sizeof mi;
+    GetMonitorInfoW(MonitorFromWindow(hw, MONITOR_DEFAULTTONEAREST), &mi);
+    *w = mi.rcMonitor.right - mi.rcMonitor.left; *h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+}
+static void res_fill(HMENU m)
+{
+    int i, lk = fullscr && fs_res && !kiosk ? MF_GRAYED : 0, mw, mh; char t[100];
+    for (i = 0; i < NRES; i++) {
+        snprintf(t, sizeof t, "%dx%d", RES[i][0], RES[i][1]);
+        mitem(m, IDM_RES + i, MFT_RADIOCHECK | (RES[i][0] == W && RES[i][1] == H ? MF_CHECKED : 0) | lk, t, 0);
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, 0);
+    mon_size(&mw, &mh);
+    snprintf(t, sizeof t, _("The screen: %dx%d"), mw, mh); mitem(m, IDM_RESSCR, lk, t, 0);
+    mitem(m, IDM_RESWIN, fullscr ? MF_GRAYED : 0, _("Fit the current window"), 0);
+    if (sess_w) { snprintf(t, sizeof t, _("As the session: %dx%d"), sess_w, sess_h); mitem(m, IDM_RESSESS, lk, t, 0); }
+    mitem(m, 0, MF_GRAYED, _("A session keeps its size: the new one — after logout"), 0);
+}
 static void menu_fill(HMENU m, int which)
 {
     int i; char t[300];
     while (GetMenuItemCount(m) > 0) DeleteMenu(m, 0, MF_BYPOSITION);
     switch (which) {
-    case MN_SRV:
-        mitem(m, IDM_RECONNECT, 0, _("Reconnect"), 0);
+    case MN_SRV: {                           /* as srui.c M_DTU: the servers announced, the one connected to */
+        struct sv *c = sv_cur(); char k[60];
+        mhead(m, _("Servers"));
+        for (i = 0; i < nsv; i++) {
+            snprintf(k, sizeof k, _("%d sessions"), svs[i].sessions); snprintf(t, sizeof t, "%s  %s", svs[i].host, svs[i].addr);
+            mitem(m, IDM_SRV + i, MFT_RADIOCHECK | (c == &svs[i] ? MF_CHECKED : 0), t, k);
+        }
+        if (!c) mitem(m, 0, MFT_RADIOCHECK | MF_CHECKED, srvname, _("no announcements"));
         mitem(m, IDM_SERVER, 0, _("Another server…"), 0);
         AppendMenuW(m, MF_SEPARATOR, 0, 0);
+        mitem(m, IDM_RECONNECT, 0, _("Reconnect"), 0);
+        AppendMenuW(m, MF_SEPARATOR, 0, 0); }
         mitem(m, IDM_MACNET, (sn_pernet ? MF_CHECKED : 0) | (sn_auto ? 0 : MF_GRAYED), _("A pseudo-MAC of its own for each network"), 0);
         snprintf(t, sizeof t, _("Pass the pseudo-MAC to the session (%s)"), SN); mitem(m, IDM_MACTYPE, SN[0] ? 0 : MF_GRAYED, t, 0);
         snprintf(t, sizeof t, _("Pass the pseudo-MAC to the clipboard (%s)"), SN); mitem(m, IDM_MACCLIP, SN[0] ? 0 : MF_GRAYED, t, 0);
@@ -859,9 +1032,13 @@ static void menu_fill(HMENU m, int which)
         mitem(m, IDM_EXIT, 0, _("Exit"), 0);
         break;
     case MN_KBD:
-        mitem(m, IDM_PASTE, 0, _("Pass the clipboard to the session"), "Ctrl+Alt+Shift+V");
+        mitem(m, IDM_PASTE, 0, _("Pass the clipboard to the session"), 0);
+        mitem(m, IDM_GET, 0, _("Get the clipboard of the session…"), hk_of(IDM_GET) ? hk_of(IDM_GET) : _("srcopy in the session"));
+        AppendMenuW(m, MF_SEPARATOR, 0, 0);
         mitem(m, IDM_LSYNC, lsync ? MF_CHECKED : 0, _("Synchronize the keyboard layout"), 0);
-        mitem(m, IDM_LFLIP, lsync ? 0 : MF_GRAYED, _("Fix a layout synchronization failure"), "Ctrl+Alt+Shift+K");
+        mitem(m, IDM_LFLIP, lsync ? 0 : MF_GRAYED, _("Fix a layout synchronization failure"), 0);
+        AppendMenuW(m, MF_SEPARATOR, 0, 0);
+        mitem(m, IDM_KEYS, 0, _("Shortcuts…"), 0);
         break;
     case MN_USB: {
         int g, k = 0; char sz[40];
@@ -919,7 +1096,7 @@ static void menu_fill(HMENU m, int which)
         else if (card_in && card_rdr >= 0 && card_rdr < nrd) snprintf(t, sizeof t, _("Remove the inserted card (reader %s)"), rds[card_rdr].name);
         else if (card_in) snprintf(t, sizeof t, _("Remove the inserted card (%s.%s)"), CARD, CARDID);
         else snprintf(t, sizeof t, "%s", _("No card inserted"));
-        mitem(m, IDM_CARDOUT, card_in ? 0 : MF_GRAYED, t, "Ctrl+Alt+Shift+C");
+        mitem(m, IDM_CARDOUT, card_in ? 0 : MF_GRAYED, t, hk_of(IDM_CARDTGL));
         AppendMenuW(m, MF_SEPARATOR, 0, 0);
         {   HMENU a = CreatePopupMenu(), d = CreatePopupMenu();
             for (i = 0; i < NCTYPES; i++) { snprintf(t, sizeof t, "%s…", CTYPES[i]); mitem(a, IDM_CNEW + i, 0, t, 0); }
@@ -928,14 +1105,32 @@ static void menu_fill(HMENU m, int which)
             AppendMenuW(m, MF_POPUP | MF_STRING | (ncd ? 0 : MF_GRAYED), (UINT_PTR)d, wz(_("Destroy a virtual card")));
         }
         break; }
-    case MN_VIEW:
-        mitem(m, IDM_FULL, fullscr ? MF_CHECKED : 0, _("Full screen"), "Ctrl+Alt+Shift+F");
+    case MN_SER: {                           /* as srui.c M_RS232 */
+        int off = usb_running() ? 0 : MF_GRAYED;
+        ser_scan();
+        if (off) mitem(m, 0, MF_GRAYED, _("The port needs srusb (it is off)"), 0);
+        mitem(m, IDM_SEROFF, MFT_RADIOCHECK | (!ser_cur[0] ? MF_CHECKED : 0) | off, _("Off (nothing attached)"), 0);
+        mhead(m, _("Ports of this computer"));
+        if (!nsp) mitem(m, 0, MF_GRAYED, _("none found"), 0);
+        for (i = 0; i < nsp; i++) mitem(m, IDM_SERP + i, MFT_RADIOCHECK | (!strcmp(sps[i].spec, ser_cur) ? MF_CHECKED : 0) | off, sps[i].spec, sps[i].name);
+        if (nsh) mhead(m, _("Added by hand"));
+        for (i = 0; i < nsh; i++) mitem(m, IDM_SERH + i, MFT_RADIOCHECK | (!strcmp(shs[i].spec, ser_cur) ? MF_CHECKED : 0) | off, ser_label(shs[i].spec), 0);
         AppendMenuW(m, MF_SEPARATOR, 0, 0);
-        for (i = 0; i < NRES; i++) {
-            snprintf(t, sizeof t, "%d×%d", RES[i][0], RES[i][1]);
-            mitem(m, IDM_RES + i, RES[i][0] == W && RES[i][1] == H ? MF_CHECKED : 0, t, 0);
+        mitem(m, IDM_SERADD, off, _("Add a port…"), 0);
+        {   HMENU d = CreatePopupMenu();
+            for (i = 0; i < nsh; i++) mitem(d, IDM_SERDEL + i, 0, ser_label(shs[i].spec), 0);
+            AppendMenuW(m, MF_POPUP | MF_STRING | (nsh ? 0 : MF_GRAYED), (UINT_PTR)d, wz(_("Remove from the list")));
         }
-        break;
+        break; }
+    case MN_VIEW: {                          /* as srui.c M_VIEW */
+        HMENU r = CreatePopupMenu();
+        mitem(m, IDM_FULL, fullscr ? MF_CHECKED : 0, _("Full screen"), 0);
+        mitem(m, IDM_FSRES, fs_res ? MF_CHECKED : 0, _("Full screen: the resolution of the current monitor"), 0);
+        AppendMenuW(m, MF_SEPARATOR, 0, 0);
+        res_fill(r);
+        snprintf(t, sizeof t, _("Window size: %dx%d"), W, H);
+        AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)r, wz(t));
+        break; }
     case MN_HELP:
         mitem(m, IDM_LANG_ENV, !lang_set[0] ? MF_CHECKED : 0, _("As in the settings of the environment"), lang_name(lang_env));
         mitem(m, IDM_LANG_EN, !strcmp(lang_set, "en") ? MF_CHECKED : 0, "English", 0);
@@ -949,7 +1144,7 @@ static void menu_fill(HMENU m, int which)
 static const char *mb_title(int i)
 {
     return i == MN_SRV ? _("Server") : i == MN_KBD ? _("Keyboard") : i == MN_USB ? _("Storage") : i == MN_CARDS ? _("Cards") :
-           i == MN_VIEW ? _("Display") : "?";
+           i == MN_SER ? "RS-232" : i == MN_VIEW ? _("Display") : "?";
 }
 static void menus_build(void)
 {
@@ -1027,7 +1222,7 @@ static void card_insert(int i)                /* the inserted one chosen again: 
     card_rdr = -1; card_put(cds[i].tok);
     ui_msg(_("Card inserted: %s"), card_label(i));
 }
-static void card_toggle(void) { card(!card_in); }   /* Ctrl+Alt+Shift+C, as srui.c A_CARD_TGL */
+static void card_toggle(void) { card(!card_in); }   /* a shortcut (Ctrl+Alt+Shift+C), as srui.c A_CARD_TGL */
 static void card_from_reader(int r)
 {
     char tok[200];
@@ -1063,6 +1258,7 @@ static void ui_layout(void)                   /* the client area: W x H and the 
     } else {
         ox = oy = 0;
         st = GetWindowLongW(hw, GWL_STYLE); ex = GetWindowLongW(hw, GWL_EXSTYLE);
+        if (IsZoomed(hw)) { status_layout(); InvalidateRect(hw, 0, TRUE); return; }   /* maximized: the screen at the top left */
         SetRect(&r, 0, 0, W, H + SH);
         AdjustWindowRectEx(&r, st, GetMenu(hw) != 0, ex);
         SetWindowPos(hw, 0, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1076,6 +1272,8 @@ static void ui_fullscreen(int on)
     on = !!on;
     if (on == fullscr || !hw) return;
     fullscr = on;
+    if (on && fs_res && !kiosk) { int mw, mh; prev_w = W; prev_h = H; mon_size(&mw, &mh); set_resolution(mw, mh); }
+    else if (!on && prev_w) { set_resolution(prev_w, prev_h); prev_w = 0; }
     if (on) {
         MONITORINFO mi;
         wp.length = sizeof wp; GetWindowPlacement(hw, &wp); st = GetWindowLongW(hw, GWL_STYLE);
@@ -1149,6 +1347,7 @@ static void ui_tick(double t)
         if ((a || blink) && t - bt >= 0.35) { bt = t; blink = a ? !blink : 0; ui_status_redraw(); }
     }
     if (msg[0] && t - msg_t > 10) { msg[0] = 0; msg_warn = 0; ui_status_redraw(); }
+    if (t - last > 1 && sv_expire(t)) title();   /* a server silent for 2 min: off the list */
     if (t - last > 1) {                       /* the code a DTU would show: once it holds 3 s */
         static int cand; static double cand_t; int c, old = dtu_shown;
         c = tsock < 0 || tconnecting ? dtu_fail : dtu_denied ? 6 : !act ? 26 : 0;
@@ -1226,7 +1425,8 @@ static LRESULT CALLBACK in_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     if (m == WM_COMMAND && (LOWORD(w) == IDOK || LOWORD(w) == IDCANCEL)) {
         if (LOWORD(w) == IDOK) {
             WCHAR b[256]; GetDlgItemTextW(h, 100, b, 256);
-            if (in_card >= 0 || in_copy >= 0) {
+            if (in_ser) { char sp[300]; WideCharToMultiByte(CP_UTF8, 0, b, -1, sp, sizeof sp, 0, 0); if (sp[0]) ser_hand_add(sp); }
+            else if (in_card >= 0 || in_copy >= 0) {
                 char nm[256]; WideCharToMultiByte(CP_UTF8, 0, b, -1, nm, sizeof nm, 0, 0);
                 if (in_card >= 0) card_new(in_card, nm);
                 else if (in_copy < nrd) { char tok[200]; snprintf(tok, sizeof tok, "%s.%s", rds[in_copy].type, rds[in_copy].id); card_add(tok, nm); }
@@ -1239,7 +1439,7 @@ static LRESULT CALLBACK in_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         DestroyWindow(h); return 0;
     }
     if (m == WM_CLOSE) { DestroyWindow(h); return 0; }
-    if (m == WM_DESTROY) { hin = 0; if (in_card < 0 && in_copy < 0 && !server_set && !hw) quit = 1; in_card = in_copy = -1; return 0; }
+    if (m == WM_DESTROY) { hin = 0; if (in_card < 0 && in_copy < 0 && !in_ser && !server_set && !hw) quit = 1; in_card = in_copy = -1; in_ser = 0; return 0; }
     return DefWindowProcW(h, m, w, l);
 }
 static void input_box(const char *head, const char *prompt, const char *init)
@@ -1257,7 +1457,7 @@ static void input_box(const char *head, const char *prompt, const char *init)
     s = CreateWindowW(L"STATIC", wz(prompt), WS_CHILD | WS_VISIBLE, 12, 12, dw - 36, 20, hin, 0, 0, 0);
     e = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wz(init ? init : ""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
                         12, 36, dw - 36, 24, hin, (HMENU)100, 0, 0);
-    ok = CreateWindowW(L"BUTTON", wz(in_card >= 0 || in_copy >= 0 ? _("Create") : _("Connect")), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, dw - 220, 72, 96, 28, hin, (HMENU)IDOK, 0, 0);
+    ok = CreateWindowW(L"BUTTON", wz(in_ser ? _("Add") : in_card >= 0 || in_copy >= 0 ? _("Create") : _("Connect")), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, dw - 220, 72, 96, 28, hin, (HMENU)IDOK, 0, 0);
     cn = CreateWindowW(L"BUTTON", wz(_("Cancel")), WS_CHILD | WS_VISIBLE | WS_TABSTOP, dw - 116, 72, 92, 28, hin, (HMENU)IDCANCEL, 0, 0);
     SendMessageW(s, WM_SETFONT, (WPARAM)ufont, 0); SendMessageW(e, WM_SETFONT, (WPARAM)ufont, 0);
     SendMessageW(ok, WM_SETFONT, (WPARAM)ufont, 0); SendMessageW(cn, WM_SETFONT, (WPARAM)ufont, 0);
@@ -1275,6 +1475,285 @@ static void server_switch(const char *name)
     connect_7009(); title();
     if (usb_tried) { usb_stop(); usb_start(0); folders_repass(); }   /* USB to the new server */
     ui_msg(_("Server: %s"), srvname);
+}
+/* ---------- shortcuts (Keyboard -> Shortcuts…), as srui.c: srclient.conf key.ID=Ctrl+Alt+Shift+V, "" — none,
+   no line — the default. The key is its USB HID code (its place, not the layout); a shortcut needs Ctrl,
+   Alt or Win; its keys are not sent to the session ---------- */
+#define KM_C 1
+#define KM_A 2
+#define KM_S 4
+#define KM_W 8
+#define KM_CAS (KM_C | KM_A | KM_S)
+struct hk { const char *id, *en; int cmd, dm, dk, m, k; };
+static struct hk hks[] = {               /* id 0: a section title */
+    { 0, N_("Server"), 0, 0, 0, 0, 0 },
+    { "reconnect", N_("Reconnect"), IDM_RECONNECT, 0, 0, 0, 0 },
+    { "server", N_("Another server…"), IDM_SERVER, 0, 0, 0, 0 },
+    { "macnet", N_("A pseudo-MAC of its own for each network (on/off)"), IDM_MACNET, 0, 0, 0, 0 },
+    { "mactype", N_("Pass the pseudo-MAC to the session"), IDM_MACTYPE, 0, 0, 0, 0 },
+    { "macclip", N_("Pass the pseudo-MAC to the clipboard"), IDM_MACCLIP, 0, 0, 0, 0 },
+    { "mic", N_("The microphone of this computer to the session (on/off)"), IDM_MIC, 0, 0, 0, 0 },
+    { "exit", N_("Exit"), IDM_EXIT, 0, 0, 0, 0 },
+    { 0, N_("Keyboard"), 0, 0, 0, 0, 0 },
+    { "paste", N_("Pass the clipboard to the session"), IDM_PASTE, KM_CAS, 0x19, 0, 0 },
+    { "get", N_("Get the clipboard of the session…"), IDM_GET, 0, 0, 0, 0 },
+    { "lsync", N_("Synchronize the keyboard layout (on/off)"), IDM_LSYNC, 0, 0, 0, 0 },
+    { "lflip", N_("Fix a layout synchronization failure"), IDM_LFLIP, KM_CAS, 0x0e, 0, 0 },
+    { "keys", N_("Shortcuts…"), IDM_KEYS, 0, 0, 0, 0 },
+    { 0, N_("Storage"), 0, 0, 0, 0, 0 },
+    { "folder", N_("Pass a folder…"), IDM_DIR, 0, 0, 0, 0 },
+    { "auto", N_("Pass newly plugged drives to the session (on/off)"), IDM_USB_AUTO, 0, 0, 0, 0 },
+    { "sink", N_("Prevent a server failure on a sudden drive removal (on/off)"), IDM_USB_SINK, 0, 0, 0, 0 },
+    { 0, N_("Cards"), 0, 0, 0, 0, 0 },
+    { "card", N_("Insert / remove the card"), IDM_CARDTGL, KM_CAS, 0x06, 0, 0 },
+    { 0, N_("Display"), 0, 0, 0, 0, 0 },
+    { "full", N_("Full screen (on/off)"), IDM_FULL, KM_CAS, 0x09, 0, 0 },
+    { "fsres", N_("Full screen: the resolution of the current monitor (on/off)"), IDM_FSRES, 0, 0, 0, 0 },
+    { "ressess", N_("Window size: as the session"), IDM_RESSESS, 0, 0, 0, 0 },
+    { "reswin", N_("Window size: fit the current window"), IDM_RESWIN, 0, 0, 0, 0 },
+    { "menu", N_("The whole menu at the pointer (also in full screen)"), IDM_MENUKEY, KM_CAS, 0x10, 0, 0 },
+    { 0, N_("?"), 0, 0, 0, 0, 0 },
+    { "codes", N_("DTU error codes"), IDM_CODES, 0, 0, 0, 0 },
+};
+#define NHK (int)(sizeof hks / sizeof hks[0])
+static const char *hid_name(int c)       /* the X keysym name, 0 — none (not for a shortcut) */
+{
+    static char b[8]; int i;
+    if (c >= 0x04 && c <= 0x1d) { b[0] = 'a' + c - 0x04; b[1] = 0; return b; }
+    if (c >= 0x1e && c <= 0x27) { b[0] = c == 0x27 ? '0' : '1' + c - 0x1e; b[1] = 0; return b; }
+    if (c >= 0x3a && c <= 0x45) { snprintf(b, sizeof b, "F%d", c - 0x3a + 1); return b; }
+    for (i = 0; i < NKN; i++) if (KN[i].h == c) return KN[i].n;
+    return 0;
+}
+static const char *hk_name(int m, int k)        /* Ctrl+Alt+Shift+Win+KEY, "" — none */
+{
+    static char b[4][80]; static int bi; char *o = b[bi++ & 3]; const char *n;
+    o[0] = 0;
+    if (!k || !(n = hid_name(k))) return o;
+    snprintf(o, 80, "%s%s%s%s%s", m & KM_C ? "Ctrl+" : "", m & KM_A ? "Alt+" : "", m & KM_S ? "Shift+" : "", m & KM_W ? "Win+" : "", n);
+    {   char *l = o + strlen(o) - strlen(n);
+        if (*l >= 'a' && *l <= 'z') *l -= 'a' - 'A';   /* v -> V, space -> Space */
+    }
+    return o;
+}
+static int hk_parse(const char *s, int *m, int *k)   /* 0: not a shortcut; Super+ as Win+ (srclient.conf of Linux) */
+{
+    char b[80], *t, *p; int mm = 0, i;
+    snprintf(b, sizeof b, "%s", s);
+    for (t = b; (p = strchr(t, '+')) && p[1]; t = p + 1) {
+        *p = 0;
+        if (!strcasecmp(t, "Ctrl")) mm |= KM_C; else if (!strcasecmp(t, "Alt")) mm |= KM_A;
+        else if (!strcasecmp(t, "Shift")) mm |= KM_S; else if (!strcasecmp(t, "Win") || !strcasecmp(t, "Super")) mm |= KM_W;
+        else return 0;
+    }
+    for (*k = 0, i = 1; i < 0x66 && !*k; i++) if (hid_name(i) && !strcasecmp(t, hid_name(i))) *k = i;
+    if (!*k || !(mm & (KM_C | KM_A | KM_W))) return 0;
+    *m = mm;
+    return 1;
+}
+static void hk_load(void)
+{
+    int i; char k[40], v[80];
+    for (i = 0; i < NHK; i++) {
+        if (!hks[i].id) continue;
+        hks[i].m = hks[i].dm; hks[i].k = hks[i].dk;
+        snprintf(k, sizeof k, "key.%s", hks[i].id);
+        if (conf_get(k, v, sizeof v)) {
+            if (!v[0]) hks[i].m = hks[i].k = 0;
+            else if (!hk_parse(v, &hks[i].m, &hks[i].k)) { hks[i].m = hks[i].dm; hks[i].k = hks[i].dk; }
+        }
+    }
+}
+static void hk_save(int i)               /* the default: no line */
+{
+    char k[40];
+    snprintf(k, sizeof k, "key.%s", hks[i].id);
+    conf_set(k, hks[i].m == hks[i].dm && hks[i].k == hks[i].dk ? 0 : hk_name(hks[i].m, hks[i].k));
+}
+static const char *hk_of(int cmd)        /* the shortcut of a menu item, 0 — none */
+{
+    int i;
+    for (i = 0; i < NHK; i++) if (hks[i].id && hks[i].cmd == cmd && hks[i].k) return hk_name(hks[i].m, hks[i].k);
+    return 0;
+}
+static void command(int id);
+/* a key in the session's window (win_key, HID code C): a shortcut is done on the press; its press and
+   release are not sent. Kiosk (-K): only those not about the window */
+static int hk_key(int c, int down)
+{
+    int i, m = (shiftmask & 0x11 ? KM_C : 0) | (shiftmask & 0x44 ? KM_A : 0) | (shiftmask & 0x22 ? KM_S : 0) |
+               (shiftmask & 0x88 ? KM_W : 0);
+    if (!c || !(m & (KM_C | KM_A | KM_W))) return 0;
+    for (i = 0; i < NHK; i++)
+        if (hks[i].id && hks[i].k == c && hks[i].m == m) {
+            int a = hks[i].cmd;
+            if (down && (!kiosk || a == IDM_PASTE || a == IDM_LFLIP || a == IDM_CARDTGL)) command(a);
+            return 1;
+        }
+    return 0;
+}
+
+/* the window of shortcuts: a row per item (a click on it, or Enter — press the new shortcut;
+   Backspace/Delete — none), "Defaults", "Close" — as srui.c */
+static struct { HWND w; int wd, ht, sel, cap, y0, rh, fh, bw, by, bx[2], note_err; char note[300]; } kw;
+static void ktext(HDC dc, COLORREF c, int x, int y, const char *s)
+{
+    WCHAR *w = wz(s);
+    SetTextColor(dc, c); TextOutW(dc, x, y, w, (int)wcslen(w));
+}
+static int ktextw(HDC dc, const char *s)
+{
+    SIZE z; WCHAR *w = wz(s);
+    GetTextExtentPoint32W(dc, w, (int)wcslen(w), &z);
+    return z.cx;
+}
+static void keys_paint(HDC wdc)
+{
+    HDC dc = CreateCompatibleDC(wdc); HBITMAP bm = CreateCompatibleBitmap(wdc, kw.wd, kw.ht), ob = SelectObject(dc, bm);
+    int i, y, bxw = kw.fh * 13, x2 = kw.wd - 16 - bxw, sel; RECT r; HBRUSH b;
+    COLORREF hl = GetSysColor(COLOR_HIGHLIGHT), hlt = GetSysColor(COLOR_HIGHLIGHTTEXT), tx = rgbc(C_TEXT), dim = rgbc(C_GREY);
+    HPEN pl = CreatePen(PS_SOLID, 1, rgbc(C_LINE)), pb = CreatePen(PS_SOLID, 1, rgbc(C_BLUE)), op;
+    SetRect(&r, 0, 0, kw.wd, kw.ht); FillRect(dc, &r, GetSysColorBrush(COLOR_BTNFACE));
+    SetBkMode(dc, TRANSPARENT); SelectObject(dc, ufont); op = SelectObject(dc, pl);
+    ktext(dc, tx, 16, 12, _("Shortcuts: click one (or Enter) and press the new keys; Backspace — none."));
+    ktext(dc, dim, 16, 12 + kw.fh + 4, _("A shortcut needs Ctrl, Alt or Win; its keys do not reach the session."));
+    for (i = 0, y = kw.y0; i < NHK; i++, y += kw.rh) {
+        if (!hks[i].id) {                    /* a section title: smaller, as in the menus */
+            SelectObject(dc, sfont); ktext(dc, dim, 16, y + kw.rh - kw.fh, _(hks[i].en)); SelectObject(dc, ufont);
+            continue;
+        }
+        sel = i == kw.sel || i == kw.cap;
+        if (sel) { SetRect(&r, 8, y, kw.wd - 8, y + kw.rh); b = CreateSolidBrush(hl); FillRect(dc, &r, b); DeleteObject(b); }
+        ktext(dc, sel ? hlt : tx, 28, y + (kw.rh - kw.fh) / 2, _(hks[i].en));
+        SelectObject(dc, i == kw.cap ? pb : pl);
+        SelectObject(dc, GetSysColorBrush(i == kw.cap ? COLOR_WINDOW : COLOR_BTNFACE));
+        Rectangle(dc, x2, y + 1, x2 + bxw, y + kw.rh - 1);
+        {   const char *t = i == kw.cap ? _("press the keys…") : hks[i].k ? hk_name(hks[i].m, hks[i].k) : "—";
+            ktext(dc, i == kw.cap || hks[i].k ? tx : dim, x2 + 8, y + (kw.rh - kw.fh) / 2, t);
+        }
+    }
+    if (kw.note[0]) ktext(dc, rgbc(kw.note_err ? C_ERR : C_MSG), 16, y + 6, kw.note);
+    for (i = 0; i < 2; i++) {
+        const char *s = i == 0 ? _("Close") : _("Defaults");
+        int x = kw.wd - 16 - (i + 1) * kw.bw - i * 8;
+        kw.bx[i] = x;
+        SetRect(&r, x, kw.by, x + kw.bw, kw.by + kw.fh + 10);
+        DrawFrameControl(dc, &r, DFC_BUTTON, DFCS_BUTTONPUSH);
+        ktext(dc, tx, x + (kw.bw - ktextw(dc, s)) / 2, kw.by + 5, s);
+    }
+    BitBlt(wdc, 0, 0, kw.wd, kw.ht, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, op); DeleteObject(pl); DeleteObject(pb);
+    SelectObject(dc, ob); DeleteObject(bm); DeleteDC(dc);
+}
+static void keys_redraw(void) { InvalidateRect(kw.w, 0, FALSE); }
+static void keys_note(int err, const char *f, ...) __attribute__((format(printf, 2, 3)));
+static void keys_note(int err, const char *f, ...)
+{
+    va_list ap;
+    va_start(ap, f); vsnprintf(kw.note, sizeof kw.note, f, ap); va_end(ap);
+    kw.note_err = err;
+}
+static void keys_set(int i, int m, int k)   /* taken from another item: that one has none */
+{
+    int j;
+    kw.note[0] = 0;
+    if (k) for (j = 0; j < NHK; j++)
+        if (j != i && hks[j].id && hks[j].k == k && hks[j].m == m) {
+            hks[j].m = hks[j].k = 0; hk_save(j);
+            keys_note(0, _("%s was the shortcut of «%s» — that one has none now"), hk_name(m, k), _(hks[j].en));
+        }
+    hks[i].m = m; hks[i].k = k; hk_save(i);
+}
+static void keys_cap(int i)
+{
+    kw.sel = kw.cap = i;
+    keys_note(0, "%s", _("Press the new shortcut; Esc — cancel, Backspace — none"));
+}
+static void keys_step(int d)             /* Up/Down: the next item, not a title */
+{
+    int i = kw.sel, n;
+    for (n = 0; n < NHK; n++) {
+        i = i < 0 ? (d > 0 ? 0 : NHK - 1) : (i + d + NHK) % NHK;
+        if (hks[i].id) { kw.sel = i; return; }
+    }
+}
+static void keys_key(int sc, int ext, int vk)
+{
+    int k = sc_hid(sc, ext, vk), m = (GetKeyState(VK_CONTROL) < 0 ? KM_C : 0) | (GetKeyState(VK_MENU) < 0 ? KM_A : 0) |
+            (GetKeyState(VK_SHIFT) < 0 ? KM_S : 0) | (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0 ? KM_W : 0);
+    if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN) return;   /* wait for the key */
+    if (kw.cap >= 0) {
+        int i = kw.cap;
+        if (!m && vk == VK_ESCAPE) { kw.cap = -1; kw.note[0] = 0; }
+        else if (!m && (vk == VK_BACK || vk == VK_DELETE)) { keys_set(i, 0, 0); kw.cap = -1; }
+        else if (!hid_name(k)) return;       /* the keypad, Caps Lock…: not for a shortcut */
+        else if (!(m & (KM_C | KM_A | KM_W)))
+            keys_note(1, _("%s: a shortcut needs Ctrl, Alt or Win (the key itself is for the session)"), hk_name(m, k));
+        else { keys_set(i, m, k); kw.cap = -1; }
+        keys_redraw(); return;
+    }
+    if (vk == VK_ESCAPE || (vk == VK_F4 && m == KM_A)) { DestroyWindow(kw.w); return; }
+    if (vk == VK_UP) keys_step(-1);
+    else if (vk == VK_DOWN) keys_step(1);
+    else if ((vk == VK_RETURN || vk == VK_SPACE) && kw.sel >= 0) keys_cap(kw.sel);
+    else if (vk == VK_RETURN && kw.sel < 0) { DestroyWindow(kw.w); return; }
+    else if ((vk == VK_BACK || vk == VK_DELETE) && kw.sel >= 0) keys_set(kw.sel, 0, 0);
+    keys_redraw();
+}
+static void keys_click(int x, int y)
+{
+    int i;
+    if (y >= kw.by && y < kw.by + kw.fh + 10) {
+        if (x >= kw.bx[0] && x < kw.bx[0] + kw.bw) { DestroyWindow(kw.w); return; }
+        if (x >= kw.bx[1] && x < kw.bx[1] + kw.bw) {
+            for (i = 0; i < NHK; i++) if (hks[i].id) { hks[i].m = hks[i].dm; hks[i].k = hks[i].dk; hk_save(i); }
+            kw.cap = -1; keys_note(0, "%s", _("All shortcuts are the defaults"));
+            keys_redraw(); return;
+        }
+    }
+    i = y >= kw.y0 ? (y - kw.y0) / kw.rh : -1;
+    if (i >= 0 && i < NHK && hks[i].id) { keys_cap(i); keys_redraw(); }
+}
+static LRESULT CALLBACK keys_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m) {
+    case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); keys_paint(dc); EndPaint(h, &ps); return 0; }
+    case WM_ERASEBKGND: return 1;
+    case WM_KEYDOWN: case WM_SYSKEYDOWN: keys_key(l >> 16 & 0xff, l >> 24 & 1, (int)w); return 0;
+    case WM_KEYUP: case WM_SYSKEYUP: case WM_CHAR: case WM_SYSCHAR: return 0;   /* Alt, F10: not the system menu */
+    case WM_LBUTTONDOWN: keys_click((short)LOWORD(l), (short)HIWORD(l)); return 0;
+    case WM_DESTROY: kw.w = 0; return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+static void keys_open(void)
+{
+    static int reg; int i, w = 0; HDC dc; TEXTMETRICW tm; RECT r, pr, wa;
+    if (kw.w) { SetForegroundWindow(kw.w); return; }
+    if (!reg) {
+        WNDCLASSW wc; memset(&wc, 0, sizeof wc);
+        wc.lpfnWndProc = keys_proc; wc.hInstance = GetModuleHandleW(0); wc.hCursor = LoadCursor(0, IDC_ARROW);
+        wc.lpszClassName = L"SrKeys"; RegisterClassW(&wc); reg = 1;
+    }
+    memset(&kw, 0, sizeof kw); kw.sel = kw.cap = -1;
+    dc = GetDC(hw); SelectObject(dc, ufont); GetTextMetricsW(dc, &tm); kw.fh = tm.tmHeight;
+    for (i = 0; i < NHK; i++) if (ktextw(dc, _(hks[i].en)) > w) w = ktextw(dc, _(hks[i].en));
+    kw.wd = 28 + w + 24 + kw.fh * 13 + 16;
+    i = ktextw(dc, _("Shortcuts: click one (or Enter) and press the new keys; Backspace — none.")) + 32;
+    if (i > kw.wd) kw.wd = i;
+    kw.bw = ktextw(dc, _("Defaults")) + 32; if (kw.bw < kw.fh * 6) kw.bw = kw.fh * 6;
+    ReleaseDC(hw, dc);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    kw.rh = kw.fh + 8; kw.y0 = 12 + 2 * (kw.fh + 4) + 8;
+    while (kw.rh > kw.fh + 2 && kw.y0 + NHK * kw.rh + 2 * kw.fh + 60 + GetSystemMetrics(SM_CYCAPTION) > wa.bottom - wa.top) kw.rh--;   /* a small screen */
+    kw.by = kw.y0 + NHK * kw.rh + kw.fh + 16; kw.ht = kw.by + kw.fh + 10 + 14;
+    SetRect(&r, 0, 0, kw.wd, kw.ht); AdjustWindowRectEx(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_DLGMODALFRAME);
+    GetWindowRect(hw, &pr);
+    i = (pr.top + pr.bottom - (r.bottom - r.top)) / 2;
+    if (i + r.bottom - r.top > wa.bottom) i = wa.bottom - (r.bottom - r.top);
+    if (i < wa.top) i = wa.top;
+    kw.w = CreateWindowExW(WS_EX_DLGMODALFRAME, L"SrKeys", wz(_("Shortcuts")), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                           (pr.left + pr.right - (r.right - r.left)) / 2, i, r.right - r.left, r.bottom - r.top, hw, 0, GetModuleHandleW(0), 0);
 }
 static void command(int id)
 {
@@ -1302,6 +1781,7 @@ static void command(int id)
     }
     if (id >= IDM_CDEL && id < IDM_CDEL + 64) { card_delete(id - IDM_CDEL); return; }
     if (id >= IDM_RDRS && id < IDM_RDRS + 8) { card_from_reader(id - IDM_RDRS); return; }
+    if (id >= IDM_SRV && id < IDM_SRV + 16) { if (id - IDM_SRV < nsv) leave(1, svs[id - IDM_SRV].addr); return; }
     if (id >= IDM_USB && id < IDM_USB + 32) {     /* waiting for the session's quiet: a click keeps it there */
         int i = id - IDM_USB;
         if (i < nud) usb_cmd("%s %s", uds[i].passed && !uds[i].drain ? "release" : "pass", uds[i].sys);
@@ -1325,6 +1805,17 @@ static void command(int id)
         return;
     }
     if (id >= IDM_RES && id < IDM_RES + NRES) { res_choose(RES[id - IDM_RES][0], RES[id - IDM_RES][1]); return; }
+    if (id >= IDM_SERP && id < IDM_SERP + 32) { if (id - IDM_SERP < nsp) ser_choose(sps[id - IDM_SERP].spec); return; }
+    if (id >= IDM_SERH && id < IDM_SERH + 16) { if (id - IDM_SERH < nsh) ser_choose(shs[id - IDM_SERH].spec); return; }
+    if (id >= IDM_SERDEL && id < IDM_SERDEL + 16) {
+        int i = id - IDM_SERDEL;
+        if (i >= nsh) return;
+        ui_msg(_("RS-232: %s removed from the list"), ser_label(shs[i].spec));
+        if (!strcmp(shs[i].spec, ser_cur)) ser_choose("");
+        memmove(shs + i, shs + i + 1, (nsh - i - 1) * sizeof *shs); nsh--;
+        ser_hand_save();
+        return;
+    }
     if (id == IDM_LANG_ENV || id == IDM_LANG_EN || (id >= IDM_LANGS && id < IDM_LANGS + nlng)) {
         snprintf(lang_set, sizeof lang_set, "%s", id == IDM_LANG_ENV ? "" : id == IDM_LANG_EN ? "en" : lngs[id - IDM_LANGS].code);
         conf_set("lang", lang_set[0] ? lang_set : 0);
@@ -1357,11 +1848,32 @@ static void command(int id)
         break;
     case IDM_USB_ADMIN: usb_admin_set(!usb_admin); break;
     case IDM_PASTE: paste_req = 1; break;
+    case IDM_GET:                             /* the session sends it itself: srcopy draws it as pixels */
+        snprintf(t, sizeof t, "%s\n\n%s\n\n%s", _("The clipboard of the session comes here by itself, when in the session:"),
+                 _("  srcopy — the selection,  srcopy -c — the clipboard,  command | srcopy"), _("Then paste it here as usual (Ctrl+V)."));
+        modal_enter(); MessageBoxW(hw, wz(t), wz(_("Get the clipboard of the session…")), MB_OK | MB_ICONINFORMATION); modal_exit();
+        break;
+    case IDM_KEYS: keys_open(); break;
     case IDM_LSYNC: lsync = !lsync; conf_set("layout_sync", lsync ? 0 : "off"); if (lsync) sync_layout(); break;
     case IDM_LFLIP: sgroup = !sgroup; sync_layout(); break;
     case IDM_CARDOUT: card_out(); break;
+    case IDM_CARDTGL: card_toggle(); break;
+    case IDM_MENUKEY: ui_menu_key(); break;
     case IDM_RDRAUTO: rdr_auto = !rdr_auto; conf_set("reader", rdr_auto ? 0 : "manual"); break;
     case IDM_FULL: ui_fullscreen(!fullscr); break;
+    case IDM_FSRES:                           /* in full screen already: the monitor's resolution at once */
+        fs_res = !fs_res;
+        if (fs_res && fullscr && !kiosk) { int mw, mh; if (!prev_w) { prev_w = W; prev_h = H; } mon_size(&mw, &mh); set_resolution(mw, mh); }
+        break;
+    case IDM_RESSCR: { int mw, mh; mon_size(&mw, &mh); res_choose(mw, mh); break; }
+    case IDM_RESWIN: if (!fullscr) { RECT c; GetClientRect(hw, &c); res_choose(c.right & ~7, (c.bottom - SH) & ~1); } break;
+    case IDM_RESSESS: if (sess_w) res_choose(sess_w, sess_h); break;
+    case IDM_SEROFF: ser_choose(""); break;
+    case IDM_SERADD:
+        in_ser = 1;
+        input_box(_("A port for the terminal's RS-232 (its port on the server: $UTDEVROOT/dev/term/a)."),
+                  _("COM3, \\\\.\\pipe\\NAME (the serial port of a virtual machine) or tcp:HOST:PORT:"), "");
+        break;
     case IDM_CODES: doc_open(dtu_shown); break;
     case IDM_ABOUT:
         snprintf(t, sizeof t, "%s\n\n%s\n\n%s %s", _("Sun Ray DTU emulator (srclient)"),
@@ -1407,6 +1919,15 @@ static LRESULT CALLBACK wproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;                            /* Alt, F10, Alt+F4…: the session's, not the window's */
     case WM_SYSCHAR: case WM_CHAR: return 0;
     case WM_INPUTLANGCHANGE: win_layout_changed((HKL)l); break;
+    case WM_DISPLAYCHANGE:                   /* full screen with the monitor's resolution: the session follows */
+        if (fullscr) {
+            MONITORINFO mi; mi.cbSize = sizeof mi; GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
+            SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                         mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOACTIVATE);
+            if (fs_res && !kiosk) set_resolution(mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top);
+            ui_layout();
+        }
+        break;
     case WM_KILLFOCUS: if (nkeys || shiftmask) { nkeys = 0; shiftmask = 0; send_kbd(); } break;
     case WM_SETFOCUS: win_layout_changed(GetKeyboardLayout(0)); break;
     case WM_MOUSEMOVE: {
@@ -1422,9 +1943,12 @@ static LRESULT CALLBACK wproc(HWND h, UINT m, WPARAM w, LPARAM l)
             for (i = 0; i < NH; i++) if (PtInRect(&hr[i], (POINT){x, y})) break;
             if (i == H_CODE) { doc_open(dtu_shown); return 0; }
             if (i < NH && bit == 1) {
-                int sub = i == H_SRV || i == H_MIC ? MN_SRV : i == H_RES ? MN_VIEW : i == H_USB ? MN_USB : MN_CARDS;
+                int sub = i == H_SRV || i == H_MIC ? MN_SRV : i == H_USB ? MN_USB : i == H_SER ? MN_SER : MN_CARDS;
                 p.x = hr[i].left; p.y = hr[i].top; ClientToScreen(h, &p);
-                TrackPopupMenu(GetSubMenu(hmenu, sub), TPM_LEFTALIGN | TPM_BOTTOMALIGN, p.x, p.y, 0, h, 0);
+                if (i == H_RES) {            /* the resolutions themselves, as srui.c M_RES */
+                    HMENU r = CreatePopupMenu(); res_fill(r);
+                    TrackPopupMenu(r, TPM_LEFTALIGN | TPM_BOTTOMALIGN, p.x, p.y, 0, h, 0); DestroyMenu(r);
+                } else TrackPopupMenu(GetSubMenu(hmenu, sub), TPM_LEFTALIGN | TPM_BOTTOMALIGN, p.x, p.y, 0, h, 0);
             }
             return 0;
         }
@@ -1464,7 +1988,7 @@ static LRESULT CALLBACK wproc(HWND h, UINT m, WPARAM w, LPARAM l)
 }
 static void ui_init(int argc, char **argv)
 {
-    WNDCLASSW wc; NONCLIENTMETRICSW nm; INITCOMMONCONTROLSEX ic; int i; char v[32];
+    WNDCLASSW wc; NONCLIENTMETRICSW nm; INITCOMMONCONTROLSEX ic; int i; char v[320];
     (void)argc; (void)argv;
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = wproc; wc.hInstance = GetModuleHandleW(0); wc.hCursor = LoadCursor(0, IDC_ARROW);
@@ -1474,7 +1998,7 @@ static void ui_init(int argc, char **argv)
     ufont = CreateFontIndirectW(&nm.lfMessageFont);
     nm.lfMenuFont.lfHeight = nm.lfMenuFont.lfHeight * 85 / 100; sfont = CreateFontIndirectW(&nm.lfMenuFont);
     {   HDC dc = GetDC(0); SH = MulDiv(26, GetDeviceCaps(dc, LOGPIXELSY), 96); ReleaseDC(0, dc); }
-    hw = CreateWindowExW(0, L"SrClient", L"Sun Ray", WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX & ~WS_THICKFRAME,
+    hw = CreateWindowExW(0, L"SrClient", L"Sun Ray", WS_OVERLAPPEDWINDOW,
                          CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, 0, 0, GetModuleHandleW(0), 0);
     menus_build();
     ic.dwSize = sizeof ic; ic.dwICC = ICC_WIN95_CLASSES; InitCommonControlsEx(&ic);
@@ -1487,6 +2011,10 @@ static void ui_init(int argc, char **argv)
         SendMessageW(htip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
     }
     cards_load();
+    hk_load();
+    ser_hand_load();
+    if (conf_get("serial", v, sizeof v)) { ser_conf = 1; snprintf(ser_cur, sizeof ser_cur, "%s", strcmp(v, "off") ? v : ""); }
+    sv_open();
     rdr_auto = !(conf_get("reader", v, sizeof v) && !strcmp(v, "manual"));      /* the keys of srui.c */
     rdr_asis = conf_get("reader_mode", v, sizeof v) && !strcmp(v, "asis");
     ui_layout();
@@ -1515,6 +2043,7 @@ static void net_once(long us)
     dbg_fds(&rf);
     if (usb_lsn != INVALID_SOCKET) FD_SET(usb_lsn, &rf);
     if (usb_sk != INVALID_SOCKET) FD_SET(usb_sk, &rf);
+    if (msock >= 0) FD_SET(msock, &rf);
     tv.tv_sec = 0; tv.tv_usec = us;
     r = select(0, &rf, &wf, 0, &tv);
     if (r > 0 && tsock >= 0 && tconnecting && FD_ISSET(tsock, &wf)) connect_done();
@@ -1524,6 +2053,7 @@ static void net_once(long us)
     if (r > 0 && FD_ISSET(usock, &rf)) udp_io();
     if (r > 0 && usb_lsn != INVALID_SOCKET && FD_ISSET(usb_lsn, &rf)) usb_accept();
     if (r > 0 && usb_sk != INVALID_SOCKET && FD_ISSET(usb_sk, &rf)) usb_read();
+    if (r > 0 && msock >= 0 && FD_ISSET(msock, &rf)) sv_read();
     win_mic_poll();
     tick(now());
 }
