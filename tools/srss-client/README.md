@@ -3,9 +3,11 @@
 Подробности протокола и ход работы — `docs/srss-client/notes.md`.
 
 - `srclient.c` — клиент на C/Xlib (окно X, клавиатура, мышь, курсор, повтор потерянного, звук):
-  - Debian: `cc -O2 -o srclient srclient.c -lX11`
-  - Solaris 10 (Sun Studio): `/opt/SUNWspro/bin/cc -O -o srclient srclient.c
-    -I/usr/openwin/include -L/usr/openwin/lib -R/usr/openwin/lib -lX11 -lsocket -lnsl`
+  - Debian: `cc -O2 -o srclient srclient.c $(pkg-config --cflags --libs xft) -lX11`
+  - Solaris 10 (Sun Studio): `/opt/SUNWspro/bin/cc -O -DNO_UI -o srclient srclient.c
+    -I/usr/openwin/include -L/usr/openwin/lib -R/usr/openwin/lib -lX11 -lsocket -lnsl` — без окна
+    приложения (меню, строка состояния — `srui.c` только для Linux: ifaddrs, Xft); проверено
+    2026-11-05: собирается, псевдо-MAC по сети выбирается (`terminal 080020… (ХОСТ 192.168.122.0/24)`)
   - запуск: `srclient [-g WxH] [-n SN] [-c ТИП.ID] СЕРВЕР` (SN — 12 hex, «MAC» терминала, у каждого
     клиента свой; `-c MicroPayflex.000031db0000010a` — вставленная смарт-карта; `-a ФАЙЛ` — звук:
     48 кГц, 16 бит, порядок байт машины; Linux: `-a /dev/stdout | aplay -f S16_LE -r 48000 -c 1`,

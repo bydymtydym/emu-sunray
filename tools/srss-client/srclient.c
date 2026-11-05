@@ -1,9 +1,9 @@
 /*
  * srclient.c — software Sun Ray DTU for SRSS 4.0 (X11 window, keyboard, mouse).
  * Protocol: docs/srss-client/notes.md (reverse engineered). Builds on Linux and Solaris 10:
- *   Linux:      cc -O2 -o srclient srclient.c -lX11
- *   Solaris 10: cc -O -o srclient srclient.c -I/usr/openwin/include -L/usr/openwin/lib \
- *               -R/usr/openwin/lib -lX11 -lsocket -lnsl
+ *   Linux:      cc -O2 -o srclient srclient.c $(pkg-config --cflags --libs xft) -lX11
+ *   Solaris 10: cc -O -DNO_UI -o srclient srclient.c -I/usr/openwin/include -L/usr/openwin/lib \
+ *               -R/usr/openwin/lib -lX11 -lsocket -lnsl   (no window of srui.c: Linux only)
  * Usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] [-L] SERVER
  *   -n: the terminal's SN ("MAC", 12 hex); by default it is made from this host and the terminal
  *   network the server is reached by (sn_pick), shown in the status bar.
