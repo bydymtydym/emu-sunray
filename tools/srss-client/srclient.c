@@ -1013,7 +1013,8 @@ static void ui_paste(int why, int n) { (void)why; (void)n; }
 
 /* ---------- debug channel (-D PATH): a Unix socket, one command per line, answer "ok ..." / "err ..."
    (tools: srctl.py). Input goes to the session as from the window, timed like a person:
-     type TEXT          — typed (as the paste: Latin, Cyrillic via the session layout)
+     type TEXT          — typed (as the paste: Latin, Cyrillic via the session layout), in its turn:
+                          the commands after it wait until it is typed
      key SPEC...        — keys one after another; SPEC: [ctrl+][shift+][alt+][meta+]KEYSYM (Return,
                           F1, a, Delete ...), e.g. key ctrl+alt+Delete
      move X Y | click X Y [BUTTON] | dclick X Y | down BUTTON | up BUTTON   — DTU screen coordinates
@@ -1023,7 +1024,8 @@ static void ui_paste(int why, int n) { (void)why; (void)n; }
      res WxH;  full 0|1;  usb pass|release SYS;  quit */
 static int dsock = -1, dcl = -1, dn;
 static char dbuf[4096];
-struct dq { double t; int type, a, b; };    /* queued input: 0 mouse move a,b; 1 buttons a; 2 keyboard a=mods b=hid */
+struct dq { double t; int type, a, b; char *s; };   /* queued input: 0 mouse move a,b; 1 buttons a; 2 keyboard
+                                                     a=mods b=hid; 3 paste S (the rest waits until typed) */
 static struct dq dqs[512]; static int ndq;
 static double dq_tail;
 static void dq_add(double delay, int type, int a, int b)
@@ -1031,15 +1033,22 @@ static void dq_add(double delay, int type, int a, int b)
     double t = now();
     if (dq_tail < t) dq_tail = t;
     dq_tail += delay;
-    if (ndq < 512) { dqs[ndq].t = dq_tail; dqs[ndq].type = type; dqs[ndq].a = a; dqs[ndq++].b = b; }
+    if (ndq < 512) { dqs[ndq].t = dq_tail; dqs[ndq].type = type; dqs[ndq].a = a; dqs[ndq].b = b; dqs[ndq++].s = 0; }
 }
 static void dq_step(void)
 {
-    double t = now();
-    while (ndq && dqs[0].t <= t && act) {
+    static double wt; double t = now(); int i;
+    if (pqi < pqn) {                         /* a paste typing: the rest after it, keeping its delays */
+        if (wt) for (i = 0; i < ndq; i++) dqs[i].t += t - wt;
+        if (ndq && dq_tail < dqs[ndq - 1].t) dq_tail = dqs[ndq - 1].t;
+        wt = t; return;
+    }
+    wt = 0;
+    while (ndq && dqs[0].t <= t && act && pqi >= pqn) {
         struct dq q = dqs[0];
         memmove(dqs, dqs + 1, --ndq * sizeof *dqs);
-        if (q.type == 0) { mx = q.a; my = q.b; send_mouse(); }
+        if (q.type == 3) { if (q.s) paste_text((const unsigned char *)q.s, strlen(q.s)); free(q.s); wt = t; }
+        else if (q.type == 0) { mx = q.a; my = q.b; send_mouse(); }
         else if (q.type == 1) { buttons = q.a; send_mouse(); }
         else { shiftmask = q.a; nkeys = q.b != 0; keys[0] = q.b; send_kbd(); }
     }
@@ -1088,7 +1097,12 @@ static void dcmd(char *l)
     if (sscanf(l, "%15s %n", c, &n) < 1) return;
     rest = l + n;
     sscanf(rest, "%299s", a1);
-    if (!strcmp(c, "type")) { paste_text((const unsigned char *)rest, strlen(rest)); dreply("ok %d", pqn / 2); }
+    if (!strcmp(c, "type")) {                 /* in the order with key, click…: queued, typed in its turn */
+        int n0 = ndq;
+        dq_add(0, 3, 0, 0);
+        if (ndq > n0) dqs[ndq - 1].s = strdup(rest);
+        dreply("ok");
+    }
     else if (!strcmp(c, "key")) {
         char *t;
         for (t = strtok(rest, " "); t; t = strtok(0, " ")) if (dkey(t)) { dreply("err key %s", t); return; }
