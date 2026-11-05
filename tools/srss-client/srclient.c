@@ -28,21 +28,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <unistd.h>
 #include <errno.h>
-#include <sys/types.h>
-#include <sys/time.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <netdb.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <locale.h>
 #include <stdarg.h>
-#include <sys/un.h>
+#include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#ifdef _WIN32
+#include "srwin.h"                            /* Win32 (srwin.c): Winsock, GDI, waveOut/waveIn */
+#else
+#include <strings.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <sys/un.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
@@ -56,6 +59,16 @@
 #include <X11/keysym.h>
 #include <X11/XKBlib.h>
 #include <X11/Xatom.h>
+/* sockets: the same calls as Winsock's in srwin.h */
+#define sk_close close
+#define sk_read read
+#define sk_write write
+#define sk_errno errno
+#define sk_strerror strerror
+#define SK_INPROGRESS EINPROGRESS
+#define SK_REFUSED ECONNREFUSED
+static void sk_nonblock(int s, int on) { fcntl(s, F_SETFL, on ? fcntl(s, F_GETFL) | O_NONBLOCK : fcntl(s, F_GETFL) & ~O_NONBLOCK); }
+#endif
 
 #define FW "4.3_146928-03_2011.10.10.14.05,Boot:MfgPkg_5.01_4.2_2010.03.16.12.44"
 #define HW "SunRayP9"
@@ -96,17 +109,19 @@ static int emu_of(const char *type)    /* the emulation of a card type (others: 
 }
 
 static int kbdlayout = 33;           /* -k: keyboard layout, HID country code (33 US, 23 Russia) */
+#ifndef _WIN32
 static Display *dpy;
 static Window top, win;              /* top: the application window (menu, status bar); win: the DTU screen */
 static Visual *vis; static int depth;
+static GC gc;
+static XImage *img;
+#endif
 static int kiosk;                    /* -K: full screen, no menu and status bar (a terminal of its own) */
 static int mock;                     /* -M: the window with made-up things, no network (srui.c) */
 static int fullscr;                  /* the window is full screen */
 static struct sockaddr_in srv;       /* the server, TCP 7009 */
 static char srvname[128];
 static char tbuf[8192]; static int tn;
-static GC gc;
-static XImage *img;
 static unsigned char *fbuf;          /* W*H*3 — model of the DTU screen, bytes as sent: B G R */
 static int dx0, dy0, dx1, dy1;       /* dirty rectangle */
 static int sess_w, sess_h;           /* a session smaller than the screen (started with another resolution) */
@@ -166,12 +181,14 @@ static const unsigned long CAPS[][2] = { {0xa6,0x1e40d5}, {0xa2,0x1cb001}, {0xa5
     {0xa7,0x2ce069} };                /* a7: video (YUV) — mplayer -vo x11:tsrt */
 
 static void die(const char *m) { perror(m); exit(1); }
+#ifndef _WIN32
 static int xerror(Display *d, XErrorEvent *e)
 {
     char t[128]; XGetErrorText(d, e->error_code, t, sizeof t);
     fprintf(stderr, "X error: %s (request %d)\n", t, e->request_code);
     return 0;
 }
+#endif
 static unsigned int g16(const unsigned char *p) { return p[0] << 8 | p[1]; }
 static void p16(unsigned char *p, unsigned int v) { p[0] = v >> 8; p[1] = v; }
 static void p32(unsigned char *p, unsigned long v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
@@ -255,6 +272,7 @@ static void pixels(int x, int y, int w, int h, const unsigned char *d)
     }
     dirty(x, y, w, h);
 }
+static void clip_own(void);                   /* the text (clip_text) -> the local clipboard */
 static int clip_byte(unsigned long j)        /* byte j of the image, -1 outside the screen */
 {
     unsigned long p = j / 3; int x = clip_x + (int)(p % CLIP_W), y = clip_y + (int)(p / CLIP_W);
@@ -272,9 +290,14 @@ static void clip_take(void)                   /* the text of a complete image ->
     for (i = 0; i < n; i++) { if ((b = clip_byte(12 + i)) < 0) return; clip_text[i] = b; sum += b; }
     if ((sum & 0xffffff) != s2) return;       /* not all drawn yet */
     clip_text[n] = 0; clip_len = n; clip_t = 0;
+    clip_own();
+    fprintf(stderr, "copy: %lu bytes from the session to the local clipboard\n", n);
+}
+#ifndef _WIN32
+static void clip_own(void)
+{
     XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), win, CurrentTime);
     XSetSelectionOwner(dpy, XA_PRIMARY, win, CurrentTime);
-    fprintf(stderr, "copy: %lu bytes from the session to the local clipboard\n", n);
 }
 static void clip_request(XSelectionRequestEvent *r)   /* someone pastes what srcopy sent */
 {
@@ -341,14 +364,22 @@ static void flush_screen(void)
     }
     XPutImage(dpy, win, gc, img, x, y, x, y, w, h);
 }
+static void img_alloc(void)
+{
+    if (img) XDestroyImage(img);
+    img = XCreateImage(dpy, vis, depth, ZPixmap, 0, calloc(W * H, 4), W, H, 32, 0);
+    fast32 = img->bits_per_pixel == 32 && img->byte_order == LSBFirst && img->red_mask == 0xff0000 &&
+             img->green_mask == 0xff00 && img->blue_mask == 0xff;
+}
+#endif
 
 /* ---------- protocol ---------- */
 static void tsend(const char *s)
 {
     if (tsock < 0 || tconnecting) return;    /* -M; not yet connected: infoReq on connecting tells all */
-    if (write(tsock, s, strlen(s)) < 0) {   /* the server has gone (reset): connect again, as on EOF */
-        fprintf(stderr, "tcp write: %s: reconnect in 2 s\n", strerror(errno));
-        close(tsock); tsock = -1; memset(conns, 0, sizeof conns); cc = act = 0; reconnect_t = now() + 2;
+    if (sk_write(tsock, s, strlen(s)) < 0) {   /* the server has gone (reset): connect again, as on EOF */
+        fprintf(stderr, "tcp write: %s: reconnect in 2 s\n", sk_strerror(sk_errno));
+        sk_close(tsock); tsock = -1; memset(conns, 0, sizeof conns); cc = act = 0; reconnect_t = now() + 2;
     }
 }
 static void usend(const unsigned char *payload, int n, int newround)
@@ -482,7 +513,11 @@ static void audio_out(void)
     if (afd < 0 || alen <= 0) return;
     for (i = 0; i < alen; i++) if (!ahave[i])      /* hole: repeat the previous sample */
         for (j = 0; j < 2; j++) ablk[i * 2 + j] = i ? ablk[(i - 1) * 2 + j] : 0;
+#ifdef _WIN32
+    win_audio_write(ablk, alen);
+#else
     if (write(afd, (char *)ablk, alen * 4) < 0) { perror("audio write"); close(afd); afd = -1; }
+#endif
 }
 static void audio(const unsigned char *c, const unsigned char *d, int avail)
 {
@@ -510,7 +545,9 @@ static void audio(const unsigned char *c, const unsigned char *d, int avail)
    s16 native-endian mono 48 kHz to stdout; default parec), on Solaris /dev/audio; open only while the
    server asks. Off (menu) or no sound: silence, so that the recording program keeps going */
 static int mic_on = 1, mic_sk = -1, mic_fd = -1, mic_live, mic_len;
+#ifndef _WIN32
 static pid_t mic_pid;
+#endif
 static struct sockaddr_in mic_to;
 static unsigned short mic_n;
 static double mic_t, mic_t0;                  /* the last b2; the start (silence: paced by the clock) */
@@ -531,13 +568,19 @@ static void mic_send(const unsigned char *pcm)  /* 240 samples, native int16 */
 }
 static void mic_close_src(void)
 {
+#ifdef _WIN32
+    win_mic_close(); mic_fd = -1;
+#else
     if (mic_fd >= 0) { close(mic_fd); mic_fd = -1; }
     if (mic_pid > 0) { kill(mic_pid, SIGTERM); waitpid(mic_pid, 0, 0); mic_pid = 0; }
+#endif
     mic_len = 0;
 }
 static void mic_open_src(void)
 {
-#ifdef __sun
+#ifdef _WIN32
+    mic_fd = win_mic_open() ? 1 : -1;        /* waveIn: a flag here, polled (win_mic_poll) */
+#elif defined(__sun)
     audio_info_t ai;
     if ((mic_fd = open("/dev/audio", O_RDONLY | O_NONBLOCK)) < 0) { perror("microphone: /dev/audio"); return; }
     AUDIO_INITINFO(&ai);
@@ -591,6 +634,7 @@ static void mic_req(int y, const unsigned char *d)   /* b2 from the server (cc: 
     getsockname(mic_sk, (struct sockaddr *)&a, &al);
     word(b, 0xc9); memcpy(b + 4, &a.sin_port, 2); p16(b + 6, 0); usend(b, 8, 0);
 }
+#ifndef _WIN32
 static void mic_read(void)
 {
     int n = read(mic_fd, mic_buf + mic_len, sizeof mic_buf - mic_len), i;
@@ -603,6 +647,7 @@ static void mic_read(void)
     for (i = 0; mic_len - i >= 480; i += 480) mic_send(mic_buf + i);
     memmove(mic_buf, mic_buf + i, mic_len - i); mic_len -= i;
 }
+#endif
 static void mic_tick(double t)
 {
     static const unsigned char z[480];
@@ -690,6 +735,7 @@ static void packet(const unsigned char *p, int n)
     if (pad || k->npk % 8 == 0) usend(0, 0, 0);
 }
 
+#ifndef _WIN32
 /* X keysym -> USB HID usage */
 static int hidcode(KeySym k)
 {
@@ -722,9 +768,11 @@ static int modbit(KeySym k)
     }
     return 0;
 }
-#ifndef NO_UI
+#endif
+#if !defined(NO_UI) && !defined(_WIN32)
 static void ui_title(void);
 #endif
+#ifndef _WIN32
 static void title(void)
 {
     char t[300];
@@ -735,14 +783,15 @@ static void title(void)
     else sprintf(t, "Sun Ray - card %s.%s %s (Ctrl+Alt+Shift+C)", CARD, CARDID, card_in ? "IN" : "out");
     XStoreName(dpy, top, t);
 }
+#endif
 static void ui_card_changed(void);
-#ifndef NO_UI
+#if !defined(NO_UI) || defined(_WIN32)
 static void ui_layout(void);
 #endif
 static void ui_status_redraw(void);
 static void ui_fullscreen(int on);
 static void ui_menu_key(void);
-#ifndef NO_UI
+#if !defined(NO_UI) && !defined(_WIN32)
 static int hk_key(KeySym k, int down);      /* srui.c: the shortcuts (set in the window) */
 #endif
 /* token events on TCP 7009, as a DTU does (dtu-s1.pcap): remove the current token, insert the new */
@@ -797,7 +846,9 @@ static void card(int insert)
     fprintf(stderr, "card %s\n", card_in ? "inserted" : "removed");
     title(); ui_card_changed();
 }
+#ifndef _WIN32
 static void on_signal(int sig) { card_req = sig == SIGUSR1 ? 1 : 2; signal(sig, on_signal); }
+#endif
 /* another card while one is in: out now, the new one in 2 s later (as a person does; at once the
    server dropped TCP 7009 while it read the new card, 2026-10-23) */
 static double card_swap_t;
@@ -906,6 +957,7 @@ static void sync_layout(void)
     sgroup = !sgroup; lay_t = now();
     fprintf(stderr, "layout sync: session -> %s\n", sgroup ? "ru" : "us");
 }
+#ifndef _WIN32
 static void key(XKeyEvent *e, int down)
 {
     /* first (Latin) group: the key, not the local layout — layouts are switched in the session */
@@ -951,15 +1003,13 @@ static void key(XKeyEvent *e, int down)
     if (!down && i < nkeys) { memmove(keys + i, keys + i + 1, nkeys - i - 1); nkeys--; }
     send_kbd();
 }
+#endif
 
 /* the DTU screen W x H: frame buffer and image */
 static void screen_alloc(void)
 {
     free(fbuf); fbuf = calloc(W * H, 3);
-    if (img) XDestroyImage(img);
-    img = XCreateImage(dpy, vis, depth, ZPixmap, 0, calloc(W * H, 4), W, H, 32, 0);
-    fast32 = img->bits_per_pixel == 32 && img->byte_order == LSBFirst && img->red_mask == 0xff0000 &&
-             img->green_mask == 0xff00 && img->blue_mask == 0xff;
+    img_alloc();                              /* the image of the platform (XImage, DIB section) */
 }
 /* -M: the screen — SR_MOCK_SCREEN (PPM, P6) or a gradient */
 static void mock_screen(void)
@@ -984,16 +1034,16 @@ static void connect_fail(const char *why, int code)
 {
     dtu_fail = code;
     fprintf(stderr, "connect %s:7009: %s, again in 3 s\n", srvname, why);
-    if (tsock >= 0) close(tsock);
+    if (tsock >= 0) sk_close(tsock);
     tsock = -1; tconnecting = 0; reconnect_t = now() + 3;
 }
 static void connect_done(void)
 {
     char line[1024], ab[160]; const char *atr; int e = 0; socklen_t el = sizeof e;
-    if (getsockopt(tsock, SOL_SOCKET, SO_ERROR, (char *)&e, &el) < 0) e = errno;
-    if (e) { connect_fail(strerror(e), e == ECONNREFUSED ? 22 : 27); return; }
+    if (getsockopt(tsock, SOL_SOCKET, SO_ERROR, (char *)&e, &el) < 0) e = sk_errno;
+    if (e) { connect_fail(sk_strerror(e), e == SK_REFUSED ? 22 : 27); return; }
     tconnecting = 0; dtu_fail = 0;
-    fcntl(tsock, F_SETFL, fcntl(tsock, F_GETFL) & ~O_NONBLOCK);
+    sk_nonblock(tsock, 0);
     atr = card_atr(ab, sizeof ab);
     sprintf(line, "infoReq MTU=1500 _=1 %s%sbarrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
             "id=%s initState=1 pn=%d startRes=%dx%d:%dx%d state=disconnected tokenSeq=1 type=%s "
@@ -1007,6 +1057,9 @@ static void connect_done(void)
 static int sn_busy, sn_fd = -1;
 static int sn_lock(void)
 {
+#ifdef _WIN32
+    return win_sn_lock();                     /* a named mutex per SN */
+#else
     char p[256]; const char *d = getenv("XDG_RUNTIME_DIR"); int fd;
     if (sn_fd >= 0) { close(sn_fd); sn_fd = -1; }                     /* the SN before (another network) */
     if (d && *d) snprintf(p, sizeof p, "%s/srclient-%s.lock", d, SN);
@@ -1015,6 +1068,7 @@ static int sn_lock(void)
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     if (lockf(fd, F_TLOCK, 0) < 0) { close(fd); return -1; }   /* POSIX: Solaris 10 has no flock */
     sn_fd = fd; return 0;                                              /* held while running */
+#endif
 }
 /* the SN without -n: 08:00:20 (Sun) + 3 bytes of FNV-1a of "HOSTNAME" — one for this host (the
    default), or of "HOSTNAME NETWORK/PREFIX" (sn_pernet, menu Server) — the network of this host's
@@ -1025,30 +1079,34 @@ static int sn_lock(void)
 static int sn_changed;
 static void sn_pick(void)
 {
-    struct sockaddr_in l; socklen_t ll = sizeof l; struct ifconf ic; struct ifreq ifr[64];
-    char key[400], sn[16]; const char *p; unsigned long m = 0xffffffffUL, net; unsigned h = 2166136261U;
-    int s, i, pre;
+    char key[400], sn[16]; const char *p; unsigned h = 2166136261U;
     if (!sn_auto || mock) return;
     gethostname(key, 256); key[255] = 0;
-    if (!sn_pernet) goto made;
-    if ((s = socket(AF_INET, SOCK_DGRAM, 0)) < 0) return;
-    memset(&l, 0, sizeof l);
-    if (connect(s, (struct sockaddr *)&srv, sizeof srv) < 0 || getsockname(s, (struct sockaddr *)&l, &ll) < 0) {
-        close(s); return;                     /* no route yet: the next connection */
+#ifdef _WIN32
+    if (sn_pernet) win_netkey(key, sizeof key, &srv);   /* " NETWORK/PREFIX" (GetAdaptersAddresses) */
+#else
+    if (sn_pernet) {
+        struct sockaddr_in l; socklen_t ll = sizeof l; struct ifconf ic; struct ifreq ifr[64];
+        unsigned long m = 0xffffffffUL, net; int s, i, pre;
+        if ((s = socket(AF_INET, SOCK_DGRAM, 0)) < 0) return;
+        memset(&l, 0, sizeof l);
+        if (connect(s, (struct sockaddr *)&srv, sizeof srv) < 0 || getsockname(s, (struct sockaddr *)&l, &ll) < 0) {
+            close(s); return;                     /* no route yet: the next connection */
+        }
+        ic.ifc_len = sizeof ifr; ic.ifc_req = ifr;
+        if (ioctl(s, SIOCGIFCONF, &ic) == 0)
+            for (i = 0; i < ic.ifc_len / (int)sizeof ifr[0]; i++)
+                if (((struct sockaddr_in *)&ifr[i].ifr_addr)->sin_addr.s_addr == l.sin_addr.s_addr &&
+                    ioctl(s, SIOCGIFNETMASK, &ifr[i]) == 0) {
+                    m = ntohl(((struct sockaddr_in *)&ifr[i].ifr_addr)->sin_addr.s_addr); break;
+                }
+        close(s);
+        for (pre = 0; pre < 32 && m & 0x80000000UL >> pre; pre++) ;
+        net = ntohl(l.sin_addr.s_addr) & m;
+        snprintf(key + strlen(key), sizeof key - strlen(key), " %lu.%lu.%lu.%lu/%d",
+                 net >> 24 & 255, net >> 16 & 255, net >> 8 & 255, net & 255, pre);
     }
-    ic.ifc_len = sizeof ifr; ic.ifc_req = ifr;
-    if (ioctl(s, SIOCGIFCONF, &ic) == 0)
-        for (i = 0; i < ic.ifc_len / (int)sizeof ifr[0]; i++)
-            if (((struct sockaddr_in *)&ifr[i].ifr_addr)->sin_addr.s_addr == l.sin_addr.s_addr &&
-                ioctl(s, SIOCGIFNETMASK, &ifr[i]) == 0) {
-                m = ntohl(((struct sockaddr_in *)&ifr[i].ifr_addr)->sin_addr.s_addr); break;
-            }
-    close(s);
-    for (pre = 0; pre < 32 && m & 0x80000000UL >> pre; pre++) ;
-    net = ntohl(l.sin_addr.s_addr) & m;
-    snprintf(key + strlen(key), sizeof key - strlen(key), " %lu.%lu.%lu.%lu/%d",
-             net >> 24 & 255, net >> 16 & 255, net >> 8 & 255, net & 255, pre);
-made:
+#endif
     for (p = key; *p; p++) { h ^= (unsigned char)*p; h *= 16777619U; }
     snprintf(sn, sizeof sn, "080020%06x", h & 0xffffff);
     if (!strcmp(sn, SN)) return;
@@ -1058,7 +1116,7 @@ made:
 }
 static void connect_7009(void)
 {
-    if (tsock >= 0) close(tsock);
+    if (tsock >= 0) sk_close(tsock);
     tsock = -1; tn = 0; tokseq = 1; reconnect_t = 0; tconnecting = 0;
     if (srvarg[0]) {                          /* a name: the resolver may answer now */
         struct hostent *he = gethostbyname(srvarg);
@@ -1071,14 +1129,15 @@ static void connect_7009(void)
     if (sn_busy) return;
     if (!SN[0]) { connect_fail("no route", 27); return; }
     if ((tsock = socket(AF_INET, SOCK_STREAM, 0)) < 0) die("socket");
-    fcntl(tsock, F_SETFL, fcntl(tsock, F_GETFL) | O_NONBLOCK);
+    sk_nonblock(tsock, 1);
     if (connect(tsock, (struct sockaddr *)&srv, sizeof srv) < 0) {
-        if (errno != EINPROGRESS) { connect_fail(strerror(errno), errno == ECONNREFUSED ? 22 : 27); return; }
+        int e = sk_errno;
+        if (e != SK_INPROGRESS) { connect_fail(sk_strerror(e), e == SK_REFUSED ? 22 : 27); return; }
         tconnecting = 1; tconn_t = now(); return;
     }
     connect_done();
 }
-#ifndef NO_UI
+#if !defined(NO_UI) || defined(_WIN32)
 /* another screen resolution: the DTU "restarts" with a monitor of W x H */
 static void set_resolution(int w, int h)
 {
@@ -1093,7 +1152,9 @@ static void set_resolution(int w, int h)
 }
 #endif
 
-#ifndef NO_UI
+#ifdef _WIN32
+#include "srwin.c"
+#elif !defined(NO_UI)
 #include "srui.c"
 #else
 static void ui_init(int argc, char **argv)
@@ -1179,11 +1240,14 @@ static void dreply(const char *f, ...)
     va_start(ap, f); n = vsnprintf(b, sizeof b - 1, f, ap); va_end(ap);
     if (n > (int)sizeof b - 2) n = sizeof b - 2;
     b[n++] = '\n';
-    if (dcl >= 0 && write(dcl, b, n) < 0) { close(dcl); dcl = -1; }
+    if (dcl >= 0 && sk_write(dcl, b, n) < 0) { sk_close(dcl); dcl = -1; }
 }
 static int dkey(const char *spec)
 {
-    char b[64], *p, *q; int mods = 0, hid; KeySym k;
+    char b[64], *p, *q; int mods = 0, hid;
+#ifndef _WIN32
+    KeySym k;
+#endif
     snprintf(b, sizeof b, "%s", spec);
     for (p = b; (q = strchr(p, '+')) && q[1]; p = q + 1) {
         *q = 0;
@@ -1194,8 +1258,12 @@ static int dkey(const char *spec)
         else if (!strcasecmp(p, "altgr")) mods |= 0x40;
         else return -1;
     }
+#ifdef _WIN32
+    if (!(hid = win_key_name(p, &mods))) return -1;   /* the X keysym names (srwin.c) */
+#else
     if ((k = XStringToKeysym(p)) == NoSymbol || !(hid = hidcode(k))) return -1;
     if (k >= XK_A && k <= XK_Z) mods |= 0x02;
+#endif
     if (mods) dq_add(0.03, 2, mods, 0);
     dq_add(0.03, 2, mods, hid);
     dq_add(0.08, 2, mods, 0);
@@ -1268,9 +1336,11 @@ static void dcmd(char *l)
                           rds[i].type, rds[i].id[0] ? "." : "", rds[i].id, rds[i].atr);
         dreply("ok %d%s", nrd, o);
     }
-#ifndef NO_UI
+#if !defined(NO_UI) || defined(_WIN32)
     else if (!strcmp(c, "res") && sscanf(rest, "%dx%d", &x, &y) == 2) { res_choose(x, y); dreply("ok"); }
     else if (!strcmp(c, "full")) { ui_fullscreen(atoi(a1)); dreply("ok"); }
+#endif
+#if !defined(NO_UI) && !defined(_WIN32)
     else if (!strcmp(c, "usb")) {              /* usb CMD ARG: ARG to the end of the line (a path with spaces) */
         const char *arg = rest + strspn(rest, " "); arg += strcspn(arg, " "); arg += strspn(arg, " ");
         usb_cmd("%s %s", a1, arg); dreply("ok");
@@ -1281,6 +1351,20 @@ static void dcmd(char *l)
 }
 static void dbg_open(const char *path)
 {
+    if (!strncmp(path, "tcp:", 4)) {          /* tcp:PORT — on 127.0.0.1 (Windows: the only way) */
+        struct sockaddr_in t; int one = 1;
+        if ((dsock = socket(AF_INET, SOCK_STREAM, 0)) < 0) die("socket");
+        setsockopt(dsock, SOL_SOCKET, SO_REUSEADDR, (char *)&one, sizeof one);
+        memset(&t, 0, sizeof t); t.sin_family = AF_INET; t.sin_port = htons(atoi(path + 4));
+        t.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(dsock, (struct sockaddr *)&t, sizeof t) < 0 || listen(dsock, 2) < 0) die(path);
+        fprintf(stderr, "debug channel: %s\n", path);
+        return;
+    }
+#ifdef _WIN32
+    die("debug channel: tcp:PORT only");
+#else
+    {
     struct sockaddr_un a;
     if ((dsock = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) die("socket");
     memset(&a, 0, sizeof a); a.sun_family = AF_UNIX; snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
@@ -1288,16 +1372,18 @@ static void dbg_open(const char *path)
     if (bind(dsock, (struct sockaddr *)&a, sizeof a) < 0 || listen(dsock, 2) < 0) die(path);
     chmod(path, 0600);
     fprintf(stderr, "debug channel: %s\n", path);
+    }
+#endif
 }
 static void dbg_io(fd_set *rf)
 {
     if (dsock >= 0 && FD_ISSET(dsock, rf)) {
         int fd = accept(dsock, 0, 0);
-        if (fd >= 0) { if (dcl >= 0) close(dcl); dcl = fd; dn = 0; }
+        if (fd >= 0) { if (dcl >= 0) sk_close(dcl); dcl = fd; dn = 0; }
     }
     if (dcl >= 0 && FD_ISSET(dcl, rf)) {
-        int n = read(dcl, dbuf + dn, sizeof dbuf - 1 - dn); char *nl;
-        if (n <= 0) { close(dcl); dcl = -1; return; }
+        int n = sk_read(dcl, dbuf + dn, sizeof dbuf - 1 - dn); char *nl;
+        if (n <= 0) { sk_close(dcl); dcl = -1; return; }
         dn += n;
         while (dcl >= 0 && (nl = memchr(dbuf, '\n', dn))) {
             *nl = 0; if (nl > dbuf && nl[-1] == '\r') nl[-1] = 0;
@@ -1309,11 +1395,198 @@ static void dbg_io(fd_set *rf)
     }
 }
 
+/* ---------- the main loop's parts common to the X window and Win32 (srwin.c) ---------- */
+/* TCP 7009: the server's lines (session, smart card) */
+static void tcp_io(void)
+{
+    char line[1024];
+    int n = sk_read(tsock, tbuf + tn, sizeof tbuf - 1 - tn); char *nl;
+    if (n <= 0) {                          /* as a DTU: connect again */
+        fprintf(stderr, "server closed the connection: reconnect in 2 s\n");
+        paste_cancel(PC_CONN); dtu_fail = 24;
+        sk_close(tsock); tsock = -1; memset(conns, 0, sizeof conns); cc = act = 0;
+        reconnect_t = now() + 2;
+        return;
+    }
+    tn += n; tbuf[tn] = 0;
+    while ((nl = memchr(tbuf, '\n', tn))) {
+        char *s = tbuf; int l = nl - tbuf;
+        *nl = 0; while (l > 0 && !*s) { s++; l--; }
+        if (*s) fprintf(stderr, "S> %s\n", s);
+        if (!strncmp(s, "connInf", 7)) {
+            char *q = strstr(s, " tokenSeq="), *tq = strstr(s, " token=");
+            paste_cancel(PC_SESSION); dtu_denied = strstr(s, "access=denied") != 0;
+            if (card_in && card_rdr >= 0 && tq && strncmp(tq + 7, "pseudo.", 7)) {
+                char tk[200], *dot;                /* the card of a reader: its token, as the server read it */
+                sscanf(tq + 7, "%199s", tk);
+                if ((dot = strchr(tk, '.'))) {
+                    *dot = 0; snprintf(CARD, sizeof CARD, "%s", tk); snprintf(CARDID, sizeof CARDID, "%s", dot + 1);
+                    title(); ui_card_changed();
+                }
+            }
+            /* another session: clear the screen (a session started with a smaller resolution
+               repaints only its part), measure it by the repaint */
+            memset(fbuf, 0, (size_t)W * H * 3); dirty(0, 0, W, H); flush_screen();
+            sess_w = sess_h = 0; sess_t = now() + 2.5;
+            sprintf(line, "connRsp _=1 access=allowed pn=%d state=connected tokenSeq=%d "
+                    "fw=%s hw=%s namespace=IEEE802 sn=%s\n", pn, q ? atoi(q + 10) : tokseq,
+                    FW, HW, SN);
+            tsend(line);
+        } else if (!strncmp(s, "discInf", 7)) {
+            if (strstr(s, "access=denied")) dtu_denied = 1;
+            sprintf(line, "discRsp _=1 fw=%s hw=%s namespace=IEEE802 pn=%d sn=%s "
+                    "state=disconnected\n", FW, HW, pn, SN);
+            tsend(line);
+        } else if (!strncmp(s, "controlSmartCard", 16)) {
+            /* the server reads the card with APDUs (head = CLA INS P1 P2, tdata, rlen) */
+            char tag[64] = "0", head[16] = "", td[600] = "", *q;
+            const char *st = "6a82", *rec = "";
+            if ((q = strstr(s, " tag="))) sscanf(q + 5, "%63s", tag);
+            if ((q = strstr(s, " head="))) sscanf(q + 6, "%15s", head);
+            if ((q = strstr(s, " tdata="))) sscanf(q + 7, "%599s", td);
+            if (card_in && rdr_pass()) {          /* the card of a reader: it answers */
+                char r[700];
+                if (!sc_control(s, r, sizeof r)) snprintf(r, sizeof r, "apdu_result=0 proc_byte=00 rec_len=0000 status=6f00");
+                snprintf(line, sizeof line, "infoSmartCard _=1 %s fw=%s hw=%s namespace=IEEE802 pn=%d sn=%s tag=%s\n",
+                         r, FW, HW, pn, SN, tag);
+                tsend(line);
+                tn -= nl + 1 - tbuf; memmove(tbuf, nl + 1, tn);
+                continue;
+            }
+            if (card_in && (card_emul || card_rdr >= 0)) {
+                int k = emu_of(CARD);
+                if (!strcasecmp(head, EMU[k].sel))           /* SELECT FILE */
+                    st = (card_sel = !strcasecmp(td, EMU[k].fid)) ? "9000" : "6a82";
+                else if (!strcasecmp(head, EMU[k].rd) && card_sel) { st = "9000"; rec = CARDID; }
+                else if (strncasecmp(head, EMU[k].sel, 2)) st = "6e00";   /* CLA not supported */
+                else if (strncasecmp(head + 2, "a4", 2)) st = "6d00";     /* INS not supported */
+            }
+            if (*rec)
+                sprintf(line, "infoSmartCard _=1 apdu_result=1 fw=%s hw=%s namespace=IEEE802 pn=%d "
+                        "proc_byte=00 rec_data=%s rec_len=%04x sn=%s status=%s tag=%s\n", FW, HW,
+                        pn, rec, (unsigned)strlen(rec) / 2, SN, st, tag);
+            else
+                sprintf(line, "infoSmartCard _=1 apdu_result=1 fw=%s hw=%s namespace=IEEE802 pn=%d "
+                        "proc_byte=00 rec_len=0000 sn=%s status=%s tag=%s\n", FW, HW, pn, SN, st,
+                        tag);
+            tsend(line);
+            fprintf(stderr, "APDU %s %s -> %s\n", head, td, st);
+        }
+        tn -= nl + 1 - tbuf; memmove(tbuf, nl + 1, tn);
+    }
+}
+/* UDP: the drawing, sound and the rest of the server's streams */
+static void udp_io(void)
+{
+    struct sockaddr_in a; socklen_t al;
+    unsigned char b[65536]; int n;
+    al = sizeof a;
+    while ((n = recvfrom(usock, (char *)b, sizeof b, 0, (struct sockaddr *)&a, &al)) > 0) {
+        struct conn *k, *old = conns;
+        for (k = conns; k < conns + NCONN; k++) {
+            if (k->last > 0 && k->a.sin_addr.s_addr == a.sin_addr.s_addr &&
+                k->a.sin_port == a.sin_port) break;
+            if (k->last < old->last) old = k;
+        }
+        if (k == conns + NCONN) {          /* new server connection (or reuse the oldest) */
+            k = old; if (act == k) act = 0;
+            memset(k, 0, sizeof *k); k->a = a; k->rnd = 2;
+            fprintf(stderr, "connection from port %d\n", ntohs(a.sin_port));
+            cc = k; if (!act) act = k;
+            startup();
+        }
+        k->last = now(); cc = k;
+        packet(b, n);
+        {   fd_set f2; struct timeval z = {0, 0}; FD_ZERO(&f2); FD_SET(usock, &f2);
+            if (select(usock + 1, &f2, 0, 0, &z) <= 0) break; }
+        al = sizeof a;
+    }
+    flush_screen();
+}
+#ifndef _WIN32
+static void paste_begin(void)                 /* the keys released: ask for the local CLIPBOARD */
+{
+    XConvertSelection(dpy, XInternAtom(dpy, "CLIPBOARD", False), XInternAtom(dpy, "UTF8_STRING", False),
+                      XInternAtom(dpy, "SRCLIENT_PASTE", False), win, CurrentTime);
+    paste_req = 2;
+}
+#endif
+/* the UDP socket (its port: pn), TCP 7009 to SERVER */
+static void net_start(const char *server)
+{
+    struct sockaddr_in a; socklen_t al; struct hostent *he; int c;
+    if ((usock = socket(AF_INET, SOCK_DGRAM, 0)) < 0) die("socket");
+    memset(&a, 0, sizeof a); a.sin_family = AF_INET;
+    if (bind(usock, (struct sockaddr *)&a, sizeof a) < 0) die("bind");
+    /* big receive buffer (Solaris: up to udp_max_buf, 2 MB by default) */
+    for (c = 8 << 20; c >= 256 << 10; c /= 2)
+        if (setsockopt(usock, SOL_SOCKET, SO_RCVBUF, (char *)&c, sizeof c) == 0) break;
+    al = sizeof a; getsockname(usock, (struct sockaddr *)&a, &al); pn = ntohs(a.sin_port);
+    if (!mock && !sn_auto && sn_lock() < 0) {
+        fprintf(stderr, "terminal %s: another srclient on this host has it: not connecting\n", SN);
+#ifdef NO_UI
+        exit(1);
+#endif
+        sn_busy = 1;
+    }
+    if (mock) snprintf(srvname, sizeof srvname, "%s", server);
+    else {
+        memset(&srv, 0, sizeof srv); srv.sin_family = AF_INET; srv.sin_port = htons(7009);
+        if ((he = gethostbyname(server))) {
+            memcpy(&srv.sin_addr, he->h_addr, 4);
+            snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
+        } else {                              /* no network yet, the resolver away: tried again every 3 s */
+            snprintf(srvarg, sizeof srvarg, "%s", server); snprintf(srvname, sizeof srvname, "%s", server);
+        }
+        connect_7009();
+    }
+}
+/* the periodic part: cards, reconnection, the paste, the microphone, keep-alives */
+static void tick(double t)
+{
+    static double last_cb, last_ka; char line[1024];
+    if (card_req) { card(card_req == 1); card_req = 0; }
+    if (card_swap_t > 0 && now() >= card_swap_t) {
+        char *dot = strchr(card_swap_tok, '.');
+        card_swap_t = 0;
+        if (dot && !card_in) {
+            *dot = 0; snprintf(CARD, sizeof CARD, "%s", card_swap_tok); snprintf(CARDID, sizeof CARDID, "%s", dot + 1);
+            card(1);
+        }
+    }
+    if (reconnect_t > 0 && now() >= reconnect_t && !mock) connect_7009();
+    if (sess_t > 0 && now() >= sess_t) {
+        sess_t = 0;
+        if (sess_w >= W && sess_h >= H) sess_w = sess_h = 0;
+        if (sess_w) fprintf(stderr, "the session is %dx%d (started with another resolution)\n", sess_w, sess_h);
+        ui_session_size();
+    }
+    /* a held key: repeat the keyboard state every 0.5 s, as a DTU does (dtu-s6.pcap) — without
+       it Xsun does not autorepeat */
+    if (nkeys && act && t - last_kbd > 0.5 && pqi >= pqn) send_kbd();
+    if (paste_req == 1 && !shiftmask && !nkeys) paste_begin();
+    pq_step(); dq_step();
+    ui_tick(t);
+    sc_poll(t);
+    if (clip_t > 0) { if (t - clip_t > 4) clip_t = 0; else clip_take(); }
+    if (sync_pend && !shiftmask && !nkeys) sync_layout();
+    if (alen && t - alast > 0.1) { audio_out(); alen = 0; aseqn = 0xffffffff; }   /* end of sound */
+    mic_tick(t);
+    if (act && t - last_cb > 0.5) {
+        unsigned char b[32]; int n = word(b, 0xcb); memcpy(b + n, CB, sizeof CB);
+        cc = act; usend(b, n + sizeof CB, 1); last_cb = t;
+    }
+    if (t - last_ka > 20) {
+        sprintf(line, "keepAliveReq _=1 state=connected pn=%d fw=%s hw=%s namespace=IEEE802 sn=%s\n",
+                pn, FW, HW, SN);
+        if (last_ka > 0) tsend(line);
+        last_ka = t;
+    }
+}
+#ifndef _WIN32
 int main(int argc, char **argv)
 {
-    struct sockaddr_in a; socklen_t al; struct hostent *he; int c, xfd;
-    char line[1024];
-    double last_cb = 0, last_ka = 0;
+    int c, xfd;
 
     int gset = 0;
     const char *dpath = 0;
@@ -1374,39 +1647,14 @@ int main(int argc, char **argv)
     }
     xfd = ConnectionNumber(dpy);
 
-    /* UDP socket, TCP auth */
-    if ((usock = socket(AF_INET, SOCK_DGRAM, 0)) < 0) die("socket");
-    memset(&a, 0, sizeof a); a.sin_family = AF_INET;
-    if (bind(usock, (struct sockaddr *)&a, sizeof a) < 0) die("bind");
-    /* big receive buffer (Solaris: up to udp_max_buf, 2 MB by default) */
-    for (c = 8 << 20; c >= 256 << 10; c /= 2)
-        if (setsockopt(usock, SOL_SOCKET, SO_RCVBUF, (char *)&c, sizeof c) == 0) break;
-    al = sizeof a; getsockname(usock, (struct sockaddr *)&a, &al); pn = ntohs(a.sin_port);
-    if (!mock && !sn_auto && sn_lock() < 0) {
-        fprintf(stderr, "terminal %s: another srclient on this host has it: not connecting\n", SN);
-#ifdef NO_UI
-        return 1;
-#endif
-        sn_busy = 1;
-    }
-    if (mock) snprintf(srvname, sizeof srvname, "%s", argv[optind]);
-    else {
-        memset(&srv, 0, sizeof srv); srv.sin_family = AF_INET; srv.sin_port = htons(7009);
-        if ((he = gethostbyname(argv[optind]))) {
-            memcpy(&srv.sin_addr, he->h_addr, 4);
-            snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
-        } else {                              /* no network yet, the resolver away: tried again every 3 s */
-            snprintf(srvarg, sizeof srvarg, "%s", argv[optind]); snprintf(srvname, sizeof srvname, "%s", argv[optind]);
-        }
-        connect_7009();
-    }
+    net_start(argv[optind]);
     title();                                  /* with the server */
     if (mock) mock_screen();
     ui_status_redraw();
     if (dpath) dbg_open(dpath);
 
     for (;;) {
-        fd_set rf, wf; struct timeval tv; int r, mfd; double t;
+        fd_set rf, wf; struct timeval tv; int r, mfd;
         FD_ZERO(&rf); FD_ZERO(&wf); FD_SET(usock, &rf); FD_SET(xfd, &rf);
         if (tsock >= 0) FD_SET(tsock, tconnecting ? &wf : &rf);
         mfd = tsock > usock ? tsock : usock; if (xfd > mfd) mfd = xfd;
@@ -1422,108 +1670,8 @@ int main(int argc, char **argv)
         if (r > 0) ui_io(&rf);
         if (r > 0) dbg_io(&rf);
         if (r > 0 && mic_fd >= 0 && FD_ISSET(mic_fd, &rf)) mic_read();
-        mic_tick(now());
-        if (r > 0 && tsock >= 0 && FD_ISSET(tsock, &rf)) {
-            int n = read(tsock, tbuf + tn, sizeof tbuf - 1 - tn); char *nl;
-            if (n <= 0) {                          /* as a DTU: connect again */
-                fprintf(stderr, "server closed the connection: reconnect in 2 s\n");
-                paste_cancel(PC_CONN); dtu_fail = 24;
-                close(tsock); tsock = -1; memset(conns, 0, sizeof conns); cc = act = 0;
-                reconnect_t = now() + 2;
-                continue;
-            }
-            tn += n; tbuf[tn] = 0;
-            while ((nl = memchr(tbuf, '\n', tn))) {
-                char *s = tbuf; int l = nl - tbuf;
-                *nl = 0; while (l > 0 && !*s) { s++; l--; }
-                if (*s) fprintf(stderr, "S> %s\n", s);
-                if (!strncmp(s, "connInf", 7)) {
-                    char *q = strstr(s, " tokenSeq="), *tq = strstr(s, " token=");
-                    paste_cancel(PC_SESSION); dtu_denied = strstr(s, "access=denied") != 0;
-                    if (card_in && card_rdr >= 0 && tq && strncmp(tq + 7, "pseudo.", 7)) {
-                        char tk[200], *dot;                /* the card of a reader: its token, as the server read it */
-                        sscanf(tq + 7, "%199s", tk);
-                        if ((dot = strchr(tk, '.'))) {
-                            *dot = 0; snprintf(CARD, sizeof CARD, "%s", tk); snprintf(CARDID, sizeof CARDID, "%s", dot + 1);
-                            title(); ui_card_changed();
-                        }
-                    }
-                    /* another session: clear the screen (a session started with a smaller resolution
-                       repaints only its part), measure it by the repaint */
-                    memset(fbuf, 0, (size_t)W * H * 3); dirty(0, 0, W, H); flush_screen();
-                    sess_w = sess_h = 0; sess_t = now() + 2.5;
-                    sprintf(line, "connRsp _=1 access=allowed pn=%d state=connected tokenSeq=%d "
-                            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", pn, q ? atoi(q + 10) : tokseq,
-                            FW, HW, SN);
-                    tsend(line);
-                } else if (!strncmp(s, "discInf", 7)) {
-                    if (strstr(s, "access=denied")) dtu_denied = 1;
-                    sprintf(line, "discRsp _=1 fw=%s hw=%s namespace=IEEE802 pn=%d sn=%s "
-                            "state=disconnected\n", FW, HW, pn, SN);
-                    tsend(line);
-                } else if (!strncmp(s, "controlSmartCard", 16)) {
-                    /* the server reads the card with APDUs (head = CLA INS P1 P2, tdata, rlen) */
-                    char tag[64] = "0", head[16] = "", td[600] = "", *q;
-                    const char *st = "6a82", *rec = "";
-                    if ((q = strstr(s, " tag="))) sscanf(q + 5, "%63s", tag);
-                    if ((q = strstr(s, " head="))) sscanf(q + 6, "%15s", head);
-                    if ((q = strstr(s, " tdata="))) sscanf(q + 7, "%599s", td);
-                    if (card_in && rdr_pass()) {          /* the card of a reader: it answers */
-                        char r[700];
-                        if (!sc_control(s, r, sizeof r)) snprintf(r, sizeof r, "apdu_result=0 proc_byte=00 rec_len=0000 status=6f00");
-                        snprintf(line, sizeof line, "infoSmartCard _=1 %s fw=%s hw=%s namespace=IEEE802 pn=%d sn=%s tag=%s\n",
-                                 r, FW, HW, pn, SN, tag);
-                        tsend(line);
-                        tn -= nl + 1 - tbuf; memmove(tbuf, nl + 1, tn);
-                        continue;
-                    }
-                    if (card_in && (card_emul || card_rdr >= 0)) {
-                        int k = emu_of(CARD);
-                        if (!strcasecmp(head, EMU[k].sel))           /* SELECT FILE */
-                            st = (card_sel = !strcasecmp(td, EMU[k].fid)) ? "9000" : "6a82";
-                        else if (!strcasecmp(head, EMU[k].rd) && card_sel) { st = "9000"; rec = CARDID; }
-                        else if (strncasecmp(head, EMU[k].sel, 2)) st = "6e00";   /* CLA not supported */
-                        else if (strncasecmp(head + 2, "a4", 2)) st = "6d00";     /* INS not supported */
-                    }
-                    if (*rec)
-                        sprintf(line, "infoSmartCard _=1 apdu_result=1 fw=%s hw=%s namespace=IEEE802 pn=%d "
-                                "proc_byte=00 rec_data=%s rec_len=%04x sn=%s status=%s tag=%s\n", FW, HW,
-                                pn, rec, (unsigned)strlen(rec) / 2, SN, st, tag);
-                    else
-                        sprintf(line, "infoSmartCard _=1 apdu_result=1 fw=%s hw=%s namespace=IEEE802 pn=%d "
-                                "proc_byte=00 rec_len=0000 sn=%s status=%s tag=%s\n", FW, HW, pn, SN, st,
-                                tag);
-                    tsend(line);
-                    fprintf(stderr, "APDU %s %s -> %s\n", head, td, st);
-                }
-                tn -= nl + 1 - tbuf; memmove(tbuf, nl + 1, tn);
-            }
-        }
-        if (r > 0 && FD_ISSET(usock, &rf)) {
-            unsigned char b[65536]; int n;
-            al = sizeof a;
-            while ((n = recvfrom(usock, (char *)b, sizeof b, 0, (struct sockaddr *)&a, &al)) > 0) {
-                struct conn *k, *old = conns;
-                for (k = conns; k < conns + NCONN; k++) {
-                    if (k->last > 0 && k->a.sin_addr.s_addr == a.sin_addr.s_addr &&
-                        k->a.sin_port == a.sin_port) break;
-                    if (k->last < old->last) old = k;
-                }
-                if (k == conns + NCONN) {          /* new server connection (or reuse the oldest) */
-                    k = old; if (act == k) act = 0;
-                    memset(k, 0, sizeof *k); k->a = a; k->rnd = 2;
-                    fprintf(stderr, "connection from port %d\n", ntohs(a.sin_port));
-                    cc = k; if (!act) act = k;
-                    startup();
-                }
-                k->last = now(); cc = k;
-                packet(b, n);
-                {   fd_set f2; struct timeval z = {0, 0}; FD_ZERO(&f2); FD_SET(usock, &f2);
-                    if (select(usock + 1, &f2, 0, 0, &z) <= 0) break; }
-                al = sizeof a;
-            }
-            flush_screen();
-        }
+        if (r > 0 && tsock >= 0 && FD_ISSET(tsock, &rf)) tcp_io();
+        if (r > 0 && FD_ISSET(usock, &rf)) udp_io();
         while (XPending(dpy)) {
             XEvent e; XNextEvent(dpy, &e);
             if (xkb_ev >= 0 && e.type == xkb_ev && ((XkbEvent *)&e)->any.xkb_type == XkbStateNotify) {
@@ -1576,47 +1724,8 @@ int main(int argc, char **argv)
                 break;
             }
         }
-        if (card_req) { card(card_req == 1); card_req = 0; }
-        if (card_swap_t > 0 && now() >= card_swap_t) {
-            char *dot = strchr(card_swap_tok, '.');
-            card_swap_t = 0;
-            if (dot && !card_in) {
-                *dot = 0; snprintf(CARD, sizeof CARD, "%s", card_swap_tok); snprintf(CARDID, sizeof CARDID, "%s", dot + 1);
-                card(1);
-            }
-        }
-        if (reconnect_t > 0 && now() >= reconnect_t && !mock) connect_7009();
-        if (sess_t > 0 && now() >= sess_t) {
-            sess_t = 0;
-            if (sess_w >= W && sess_h >= H) sess_w = sess_h = 0;
-            if (sess_w) fprintf(stderr, "the session is %dx%d (started with another resolution)\n", sess_w, sess_h);
-            ui_session_size();
-        }
-        t = now();
-        /* a held key: repeat the keyboard state every 0.5 s, as a DTU does (dtu-s6.pcap) — without
-           it Xsun does not autorepeat */
-        if (nkeys && act && t - last_kbd > 0.5 && pqi >= pqn) send_kbd();
-        if (paste_req == 1 && !shiftmask && !nkeys) {
-            XConvertSelection(dpy, XInternAtom(dpy, "CLIPBOARD", False), XInternAtom(dpy, "UTF8_STRING", False),
-                              XInternAtom(dpy, "SRCLIENT_PASTE", False), win, CurrentTime);
-            paste_req = 2;
-        }
-        pq_step(); dq_step();
-        ui_tick(t);
-        sc_poll(t);
-        if (clip_t > 0) { if (t - clip_t > 4) clip_t = 0; else clip_take(); }
-        if (sync_pend && !shiftmask && !nkeys) sync_layout();
-        if (alen && t - alast > 0.1) { audio_out(); alen = 0; aseqn = 0xffffffff; }   /* end of sound */
-        if (act && t - last_cb > 0.5) {
-            unsigned char b[32]; int n = word(b, 0xcb); memcpy(b + n, CB, sizeof CB);
-            cc = act; usend(b, n + sizeof CB, 1); last_cb = t;
-        }
-        if (t - last_ka > 20) {
-            sprintf(line, "keepAliveReq _=1 state=connected pn=%d fw=%s hw=%s namespace=IEEE802 sn=%s\n",
-                    pn, FW, HW, SN);
-            if (last_ka > 0) tsend(line);
-            last_ka = t;
-        }
+        tick(now());
         XFlush(dpy);
     }
 }
+#endif
