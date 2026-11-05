@@ -190,7 +190,7 @@ static void usb_stop(void)
 static void usb_start(const char *a0)
 {
     WCHAR exe[MAX_PATH], *s, args[1200], *buf; char lg[MAX_PATH + 40]; const char *e = getenv("SR_USB"), *pp = getenv("SR_USB_PORT");
-    struct sockaddr_in a; int al = sizeof a; u_long nb = 1;
+    struct sockaddr_in a; int al = sizeof a, verb; u_long nb = 1;
     (void)a0;
     if (e && !strcmp(e, "0")) return;
     GetModuleFileNameW(0, exe, MAX_PATH);
@@ -205,7 +205,8 @@ static void usb_start(const char *a0)
     }
     ioctlsocket(usb_lsn, FIONBIO, &nb);
     conf_file(lg, sizeof lg, "srusb.log");
-    swprintf(args, 1200, L"-c -C %d -L \"%hs\" -n %hs%ls%hs %hs", ntohs(a.sin_port), lg, SN, pp ? L" -p " : L"", pp ? pp : "", srvname);
+    {   char vb[8]; verb = conf_get("usb_verbose", vb, sizeof vb) && !strcmp(vb, "1"); }   /* srusb -v: its log in detail */
+    swprintf(args, 1200, L"%ls-c -C %d -L \"%hs\" -n %hs%ls%hs %hs", verb ? L"-v " : L"", ntohs(a.sin_port), lg, SN, pp ? L" -p " : L"", pp ? pp : "", srvname);
     usb_qn = 0;
     if (usb_admin) {
         int n = wcslen(exe) + 1;

@@ -359,8 +359,9 @@ static void wd_exec(struct wd *w)
     if (x.s.ScsiStatus == 2) {                           /* CHECK CONDITION: the sense, for REQUEST SENSE */
         memset(w->sense, 0, 18); memcpy(w->sense, x.sense, x.s.SenseInfoLength < 18 ? x.s.SenseInfoLength : 18);
         w->sense_ok = 1; w->status = 1;
-        if (verbose) logm("SCSI %02x: CHECK CONDITION %x/%02x/%02x", w->cdb[0], w->sense[2] & 15, w->sense[12], w->sense[13]);
-    } else if (x.s.ScsiStatus) w->status = 1;
+        logm("SCSI %02x: CHECK CONDITION %x/%02x/%02x", w->cdb[0], w->sense[2] & 15, w->sense[12], w->sense[13]);
+    } else if (x.s.ScsiStatus) { w->status = 1; logm("SCSI %02x: status %02x", w->cdb[0], x.s.ScsiStatus); }
+    if (verbose) logm("SCSI %02x %s %u -> %u, status %u", w->cdb[0], w->in ? "in" : "out", w->dlen, n, w->status);
 }
 static void wd_cbw(struct wd *w, const unsigned char *c)
 {
