@@ -21,3 +21,8 @@ for s in (16, 22, 24, 32):
     out[-1] = out[-1].rstrip(",")
     out.append("};")
     open("icons/srclient-%d.xpm" % s, "w").write("\n".join(out) + "\n")
+# Windows: icons/srclient.ico (16, 24, 32, 48, with alpha) — the resource of srclient.exe (srclient-win.sh)
+import os
+big = Image.open(D % (48, 48)).convert("RGBA") if os.path.exists(D % (48, 48)) else Image.open(D % (32, 32)).convert("RGBA")
+big.save(os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", "srclient.ico"),
+         sizes=[(16, 16), (24, 24), (32, 32), (48, 48)])

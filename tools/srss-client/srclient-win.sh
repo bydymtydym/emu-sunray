@@ -12,9 +12,12 @@ OUT=${1:-$SRC_DIR/../../build/srss-client-win}
 CC=${CC:-x86_64-w64-mingw32-gcc}
 command -v "$CC" >/dev/null || { echo "$CC not found (apt install gcc-mingw-w64-x86-64)" >&2; exit 1; }
 mkdir -p "$OUT/doc"
-$CC -O2 -Wall -Wno-format-truncation -static -mwindows -o "$OUT/srclient.exe" "$SRC_DIR/srclient.c" \
-    -lws2_32 -liphlpapi -lwinmm -lcomctl32 -lgdi32 -luser32 -lshell32 -lole32
+RES=$(mktemp --suffix=.o)                  # the icon (srclient.rc: icons/srclient.ico, mkicon.py)
+(cd "$SRC_DIR" && ${CC%gcc}windres srclient.rc -O coff -o "$RES")
+$CC -O2 -Wall -Wno-format-truncation -static -mwindows -o "$OUT/srclient.exe" "$SRC_DIR/srclient.c" "$RES" \
+    -lws2_32 -liphlpapi -lwinmm -lcomctl32 -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32
 $CC -O2 -Wall -Wno-format-truncation -static -o "$OUT/srusb.exe" "$SRC_DIR/srusb.c" -lws2_32 -lsetupapi -lcfgmgr32
+rm -f "$RES"
 for po in "$SRC_DIR"/po/*.po; do
     [ -f "$po" ] || continue
     mo=$OUT/locale/$(basename "$po" .po)/LC_MESSAGES/srclient.mo

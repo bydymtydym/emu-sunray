@@ -1244,7 +1244,7 @@ static void dq_step(void)
 }
 static void dreply(const char *f, ...)
 {
-    char b[600]; va_list ap; int n;
+    char b[4000]; va_list ap; int n;
     va_start(ap, f); n = vsnprintf(b, sizeof b - 1, f, ap); va_end(ap);
     if (n > (int)sizeof b - 2) n = sizeof b - 2;
     b[n++] = '\n';
@@ -1353,6 +1353,9 @@ static void dcmd(char *l)
         const char *arg = rest + strspn(rest, " "); arg += strcspn(arg, " "); arg += strspn(arg, " ");
         usb_cmd("%s %s", a1, arg); dreply("ok");
     }
+#endif
+#ifdef _WIN32
+    else if (!strcmp(c, "menu")) { char b[3800]; win_menu_dump(atoi(a1), strchr(a1, '.') ? atoi(strchr(a1, '.') + 1) : -1, b, sizeof b); dreply("ok %s", b); }   /* menu N[.K] */
 #endif
     else if (!strcmp(c, "quit")) { dreply("ok"); exit(0); }
     else dreply("err unknown: %s", l);

@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: srclient\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-05 14:00+0300\n"
+"POT-Creation-Date: 2026-11-05 17:13+0300\n"
 "PO-Revision-Date: 2026-11-05 08:00+0300\n"
 "Last-Translator: emu-sunray\n"
 "Language-Team: Russian\n"
@@ -886,7 +886,9 @@ msgstr ""
 msgid ""
 "%s: passing a drive needs the rights of an administrator — menu Storage, "
 "“Drives: with the rights of an administrator”"
-msgstr "%s: для передачи накопителя нужны права администратора — меню «Накопители», «Накопители: с правами администратора»"
+msgstr ""
+"%s: для передачи накопителя нужны права администратора — меню «Накопители», "
+"«Накопители: с правами администратора»"
 
 #, c-format
 msgid "%s: %s new, %s changed, %s moved, %s deleted%s%s"
@@ -987,15 +989,6 @@ msgstr ""
 msgid "Drives: with the rights of an administrator (Windows asks)"
 msgstr "Накопители: с правами администратора (Windows спросит)"
 
-msgid "No virtual cards (cards.tsv)"
-msgstr "Нет виртуальных карт (cards.tsv)"
-
-msgid "No card readers"
-msgstr "Нет ридеров карт"
-
-msgid "A card put into a reader goes to the session"
-msgstr "Карту, вставленную в ридер, — сразу в сеанс"
-
 msgid "Windows did not give srusb the rights of an administrator: folders only"
 msgstr "Windows не дала srusb права администратора: только каталоги"
 
@@ -1026,3 +1019,12 @@ msgstr ""
 
 msgid "Sun Ray server"
 msgstr "Сервер Sun Ray"
+
+#~ msgid "No virtual cards (cards.tsv)"
+#~ msgstr "Нет виртуальных карт (cards.tsv)"
+
+#~ msgid "No card readers"
+#~ msgstr "Нет ридеров карт"
+
+#~ msgid "A card put into a reader goes to the session"
+#~ msgstr "Карту, вставленную в ридер, — сразу в сеанс"

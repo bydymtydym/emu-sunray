@@ -13,6 +13,7 @@
 #include <mmsystem.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <wincrypt.h>
 #include <commctrl.h>
 #include <strings.h>
 #include <unistd.h>                           /* getopt */
@@ -40,6 +41,7 @@ static void win_mic_close(void);
 static int win_sn_lock(void);
 static void win_netkey(char *key, int sz, const struct sockaddr_in *srv);
 static int win_key_name(const char *name, int *mods);
+static void win_menu_dump(int n, int sub, char *o, int sz);
 /* srclient.c, after srwin.c: the main loop's parts */
 static void net_start(const char *server);
 static void tcp_io(void);

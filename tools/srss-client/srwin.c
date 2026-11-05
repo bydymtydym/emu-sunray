@@ -20,16 +20,20 @@ static HWND hw, hin;                          /* the window; the input box (anot
 static HMENU hmenu;
 static HDC mdc; static HBITMAP dib, dib_old; static unsigned char *dbits;   /* the DTU screen, 32 bpp */
 static HCURSOR scur; static int scur_hide;
-static HFONT ufont; static HWND htip;
+static HFONT ufont, sfont; static HWND htip;     /* sfont: the section titles of the menus (smaller) */
 static int SH = 26, ox, oy;                   /* the status bar height; the screen in the client area */
 static char msg[400]; static int msg_warn; static double msg_t;
 static char conf_dir[MAX_PATH];
 static int dtu_shown, quit;
 static char server_in[256]; static int server_set;
+static int in_card = -1;                      /* the input box asks the name of a new card of type CTYPES[in_card] */
+static int in_copy = -1;                      /* ... of a virtual copy of the card in reader in_copy */
+static const char *CTYPES[] = { "MicroPayflex", "acos3_16k" };   /* as srui.c */
+#define NCTYPES (int)(sizeof CTYPES / sizeof CTYPES[0])
 enum { H_SRV, H_RES, H_USB, H_CARD, H_MIC, H_CODE, NH };
 static RECT hr[NH];                           /* the status bar items (empty: not shown) */
 enum { IDM_RECONNECT = 100, IDM_SERVER, IDM_MACNET, IDM_MACTYPE, IDM_MACCLIP, IDM_MIC, IDM_EXIT,
-       IDM_PASTE = 200, IDM_LSYNC, IDM_LFLIP, IDM_CARD = 300, IDM_CARDS = 310, IDM_RDRS = 380, IDM_RDRAUTO = 390,
+       IDM_PASTE = 200, IDM_LSYNC, IDM_LFLIP, IDM_CARDS = 310, IDM_RDRS = 380, IDM_RDRAUTO = 390, IDM_CNEW = 392, IDM_CDEL = 900, IDM_RCOPY = 760, IDM_RMODE = 770, IDM_CARDOUT = 775,
        IDM_FULL = 400, IDM_RES = 410, IDM_LANG_ENV = 500, IDM_LANG_EN, IDM_LANGS = 510, IDM_ABOUT = 530, IDM_CODES,
        IDM_USB = 600, IDM_FOLDER = 640, IDM_FDEL = 680, IDM_DIR = 720, IDM_USB_AUTO, IDM_USB_SINK, IDM_USB_ADMIN };
 enum { MN_SRV, MN_KBD, MN_USB, MN_CARDS, MN_VIEW, MN_HELP, NMN };   /* the menu bar */
@@ -86,6 +90,15 @@ static void conf_set(const char *k, const char *v)   /* v 0: the key removed */
     if (v) fprintf(o, "%s=%s\n", k, v);
     fclose(o);
     MoveFileExA(t, p, MOVEFILE_REPLACE_EXISTING);
+}
+static void cards_save(void)
+{
+    char p[MAX_PATH + 40]; FILE *f; int i;
+    conf_file(p, sizeof p, "cards.tsv");
+    if (!(f = fopen(p, "w"))) { ui_warn("%s: %s", p, strerror(errno)); return; }
+    fprintf(f, "# srclient cards: TYPE.ID <tab> NAME (TYPE.ID: the token to register on the server)\n");
+    for (i = 0; i < ncd; i++) fprintf(f, "%s\t%s\n", cds[i].tok, cds[i].name);
+    fclose(f);
 }
 static void cards_load(void)                  /* cards.tsv: TYPE.ID<Tab>NAME, as on Linux */
 {
@@ -639,10 +652,12 @@ static void status_layout(void)
     SetRect(&hr[H_CARD], x, y, x + 32, c.bottom); x += 34;
     if (mic_live) { SetRect(&hr[H_MIC], x, y, x + 22, c.bottom); x += 24; }
     if (dtu_shown) SetRect(&hr[H_CODE], x + 8, y, x + 8 + 110, c.bottom);
-    if (htip) {
-        TOOLINFOW ti;
+    if (htip) {                               /* only the rects that changed: TTM_NEWTOOLRECT hides a shown tip */
+        static RECT old[NH]; TOOLINFOW ti;
         for (i = 0; i < NH; i++) {
-            memset(&ti, 0, sizeof ti); ti.cbSize = sizeof ti; ti.hwnd = hw; ti.uId = i + 1; ti.rect = hr[i];
+            if (EqualRect(&old[i], &hr[i])) continue;
+            old[i] = hr[i];
+            memset(&ti, 0, sizeof ti); ti.cbSize = TTTOOLINFOW_V2_SIZE;   /* comctl32 v5 (no manifest) refuses the larger one */ ti.hwnd = hw; ti.uId = i + 1; ti.rect = hr[i];
             SendMessageW(htip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
         }
     }
@@ -711,6 +726,7 @@ static void ui_warn(const char *f, ...)
     ui_status_redraw();
 }
 static int card_is(int i);
+static int card_cur(void);
 static WCHAR *tip_text(int kind)              /* the tooltip of a status bar item */
 {
     char t[1200]; int n = 0;
@@ -785,6 +801,35 @@ static void mitem(HMENU m, UINT id, UINT fl, const char *text, const char *key)
     snprintf(t, sizeof t, key && *key ? "%s\t%s" : "%s", text, key ? key : "");
     AppendMenuW(m, MF_STRING | fl, id, wz(t));
 }
+/* a section title, as srui.c F_HDR: smaller and grey, not chosen — drawn by the window (WM_DRAWITEM) */
+static WCHAR mhs[64][160]; static int nmh;
+static void mhead(HMENU m, const char *text)
+{
+    WCHAR *w = mhs[nmh++ & 63];
+    MultiByteToWideChar(CP_UTF8, 0, text, -1, w, 160);
+    AppendMenuW(m, MF_OWNERDRAW | MF_DISABLED, 0, (LPCWSTR)w);
+}
+static int mhead_measure(MEASUREITEMSTRUCT *mi)
+{
+    HDC dc; HFONT of; SIZE z; TEXTMETRICW tm;
+    if (mi->CtlType != ODT_MENU || !mi->itemData) return 0;
+    dc = GetDC(hw); of = SelectObject(dc, sfont);
+    GetTextExtentPoint32W(dc, (WCHAR *)mi->itemData, wcslen((WCHAR *)mi->itemData), &z); GetTextMetricsW(dc, &tm);
+    SelectObject(dc, of); ReleaseDC(hw, dc);
+    mi->itemWidth = z.cx + MulDiv(10, SH, 26); mi->itemHeight = tm.tmHeight + MulDiv(8, SH, 26);
+    return 1;
+}
+static int mhead_draw(DRAWITEMSTRUCT *di)
+{
+    HFONT of; RECT r = di->rcItem;
+    if (di->CtlType != ODT_MENU || !di->itemData) return 0;
+    FillRect(di->hDC, &r, GetSysColorBrush(COLOR_MENU));
+    of = SelectObject(di->hDC, sfont); SetBkMode(di->hDC, TRANSPARENT); SetTextColor(di->hDC, GetSysColor(COLOR_GRAYTEXT));
+    r.left += MulDiv(10, SH, 26); r.top += MulDiv(5, SH, 26);
+    DrawTextW(di->hDC, (WCHAR *)di->itemData, -1, &r, DT_SINGLELINE | DT_NOPREFIX | DT_TOP);
+    SelectObject(di->hDC, of);
+    return 1;
+}
 static const char *card_label(int i)
 {
     static char b[300];
@@ -820,7 +865,7 @@ static void menu_fill(HMENU m, int which)
         break;
     case MN_USB: {
         int g, k = 0; char sz[40];
-        mitem(m, 0, MF_GRAYED, _("USB drives of this computer"), 0);
+        mhead(m, _("USB drives of this computer"));
         for (i = 0; i < nud; i++) k += strcmp(uds[i].kind, "dir") != 0;
         if (!usb_running()) mitem(m, 0, MF_GRAYED, _("USB passthrough is off (srusb)"), 0);
         else if (!k) mitem(m, 0, MF_GRAYED, _("No USB drives on this computer"), 0);
@@ -828,13 +873,13 @@ static void menu_fill(HMENU m, int which)
             int any = 0;
             for (i = 0; i < nud && i < 32; i++) {
                 if (!strcmp(uds[i].kind, "dir") || (g == 1) != !strcmp(uds[i].kind, "cd")) continue;
-                if (!any++ && g) { AppendMenuW(m, MF_SEPARATOR, 0, 0); mitem(m, 0, MF_GRAYED, _("USB CD/DVD drives"), 0); }
+                if (!any++ && g) { AppendMenuW(m, MF_SEPARATOR, 0, 0); mhead(m, _("USB CD/DVD drives")); }
                 fmt_size(uds[i].size, sz, sizeof sz);
                 snprintf(t, sizeof t, "%s%s", uds[i].name, uds[i].passed && uds[i].drain ? _(" — waiting until the session has written") : "");
                 mitem(m, IDM_USB + i, uds[i].passed && !uds[i].drain ? MF_CHECKED : 0, t, sz);
             }
         }
-        if (nfo) { AppendMenuW(m, MF_SEPARATOR, 0, 0); mitem(m, 0, MF_GRAYED, _("Folders of this computer"), 0); }
+        if (nfo) { AppendMenuW(m, MF_SEPARATOR, 0, 0); mhead(m, _("Folders of this computer")); }
         for (i = 0; i < nfo && i < 32; i++) {
             struct ud *u = folder_ud(i); int ok = folder_ok(i), on = u && u->passed, dr = on && u->drain;
             snprintf(t, sizeof t, "%s%s%s", folder_show(i), ok ? "" : _(" (no folder)"), dr ? _(" — waiting until the session has written") : "");
@@ -851,20 +896,38 @@ static void menu_fill(HMENU m, int which)
         mitem(m, IDM_USB_SINK, (usb_sink ? MF_CHECKED : 0) | (usb_running() ? 0 : MF_GRAYED), _("Prevent a server failure on a sudden drive removal (by faking the drive)"), 0);
         mitem(m, IDM_USB_ADMIN, usb_admin ? MF_CHECKED : 0, _("Drives: with the rights of an administrator (Windows asks)"), 0);
         break; }
-    case MN_CARDS:
-        mitem(m, IDM_CARD, CARD[0] || ncd ? 0 : MF_GRAYED, _("Insert / remove the card"), "Ctrl+Alt+Shift+C");
-        AppendMenuW(m, MF_SEPARATOR, 0, 0);
-        for (i = 0; i < ncd; i++) mitem(m, IDM_CARDS + i, card_is(i) && card_in ? MF_CHECKED : 0, card_label(i), 0);
-        if (!ncd) mitem(m, 0, MF_GRAYED, _("No virtual cards (cards.tsv)"), 0);
-        AppendMenuW(m, MF_SEPARATOR, 0, 0);
-        for (i = 0; i < nrd && i < 8; i++) {
-            snprintf(t, sizeof t, "%s%s%s%s", rds[i].name, rds[i].present ? " — " : "", rds[i].present ? rds[i].type : "",
-                     rds[i].present && rds[i].id[0] ? "" : "");
-            mitem(m, IDM_RDRS + i, (rds[i].present ? 0 : MF_GRAYED) | (card_in && card_rdr == i ? MF_CHECKED : 0), t, 0);
+    case MN_CARDS: {                         /* as in srui.c: virtual cards, readers, out, create / destroy */
+        int cc = card_cur();
+        mhead(m, _("Virtual cards"));
+        if (!ncd) mitem(m, 0, MF_GRAYED, _("none (create one)"), 0);
+        for (i = 0; i < ncd; i++) mitem(m, IDM_CARDS + i, MFT_RADIOCHECK | (i == cc ? MF_CHECKED : 0), card_label(i), 0);
+        mhead(m, _("Card readers of this computer"));
+        if (!nrd) mitem(m, 0, MF_GRAYED, _("none (PC/SC)"), 0);
+        for (i = 0; i < nrd && i < 8; i++)
+            mitem(m, IDM_RDRS + i, MFT_RADIOCHECK | (card_in && card_rdr == i ? MF_CHECKED : 0) | (rds[i].present ? 0 : MF_GRAYED),
+                  rds[i].name, rds[i].present ? rds[i].type : _("no card"));
+        for (i = 0; i < nrd && i < 8; i++) if (rds[i].present && rds[i].id[0]) {
+            snprintf(t, sizeof t, _("Copy the card of %s…"), rds[i].name); mitem(m, IDM_RCOPY + i, 0, t, 0);
         }
-        if (!nrd) mitem(m, 0, MF_GRAYED, _("No card readers"), 0);
-        mitem(m, IDM_RDRAUTO, rdr_auto ? MF_CHECKED : 0, _("A card put into a reader goes to the session"), 0);
-        break;
+        if (nrd) {
+            mitem(m, IDM_RDRAUTO, rdr_auto ? MF_CHECKED : 0, _("A card put into a reader: into the session"), 0);
+            mitem(m, IDM_RMODE, MFT_RADIOCHECK | (!rdr_asis ? MF_CHECKED : 0), _("Pass an adapted card (by its number)"), 0);
+            mitem(m, IDM_RMODE + 1, MFT_RADIOCHECK | (rdr_asis ? MF_CHECKED : 0), _("Pass the card as is"), 0);
+        }
+        AppendMenuW(m, MF_SEPARATOR, 0, 0);
+        if (cc >= 0) snprintf(t, sizeof t, _("Remove the inserted card (%s)"), cds[cc].name[0] ? cds[cc].name : cds[cc].tok);
+        else if (card_in && card_rdr >= 0 && card_rdr < nrd) snprintf(t, sizeof t, _("Remove the inserted card (reader %s)"), rds[card_rdr].name);
+        else if (card_in) snprintf(t, sizeof t, _("Remove the inserted card (%s.%s)"), CARD, CARDID);
+        else snprintf(t, sizeof t, "%s", _("No card inserted"));
+        mitem(m, IDM_CARDOUT, card_in ? 0 : MF_GRAYED, t, "Ctrl+Alt+Shift+C");
+        AppendMenuW(m, MF_SEPARATOR, 0, 0);
+        {   HMENU a = CreatePopupMenu(), d = CreatePopupMenu();
+            for (i = 0; i < NCTYPES; i++) { snprintf(t, sizeof t, "%s…", CTYPES[i]); mitem(a, IDM_CNEW + i, 0, t, 0); }
+            for (i = 0; i < ncd; i++) { snprintf(t, sizeof t, "%s…", card_label(i)); mitem(d, IDM_CDEL + i, 0, t, 0); }
+            AppendMenuW(m, MF_POPUP | MF_STRING, (UINT_PTR)a, wz(_("Create a virtual card")));
+            AppendMenuW(m, MF_POPUP | MF_STRING | (ncd ? 0 : MF_GRAYED), (UINT_PTR)d, wz(_("Destroy a virtual card")));
+        }
+        break; }
     case MN_VIEW:
         mitem(m, IDM_FULL, fullscr ? MF_CHECKED : 0, _("Full screen"), "Ctrl+Alt+Shift+F");
         AppendMenuW(m, MF_SEPARATOR, 0, 0);
@@ -902,6 +965,29 @@ static void menus_build(void)
     if (!fullscr && !kiosk) SetMenu(hw, hmenu);
     if (old) DestroyMenu(old);
 }
+/* the debug channel: "menu N[.K]" — the items of menu N (its submenu K) as when it opens: TEXT [*: checked, -: grey, >: a submenu] | ... */
+static void win_menu_dump(int n, int sub, char *o, int sz)
+{
+    HMENU m = GetSubMenu(hmenu, n); int i, k = 0, c;
+    o[0] = 0;
+    if (!m) { snprintf(o, sz, "no menu %d", n); return; }
+    SendMessageW(hw, WM_INITMENUPOPUP, (WPARAM)m, n);   /* as Windows does when it opens */
+    if (sub >= 0) {                            /* N.K: its submenu K, opened the same way */
+        if (!(m = GetSubMenu(m, sub))) { snprintf(o, sz, "no submenu %d.%d", n, sub); return; }
+        SendMessageW(hw, WM_INITMENUPOPUP, (WPARAM)m, sub);
+    }
+    c = GetMenuItemCount(m);
+    for (i = 0; i < c && k < sz - 200; i++) {
+        MENUITEMINFOW mi; WCHAR t[300]; char u[600];
+        memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi; mi.fMask = MIIM_STRING | MIIM_STATE | MIIM_FTYPE | MIIM_SUBMENU | MIIM_DATA;
+        mi.dwTypeData = t; mi.cch = 300; t[0] = 0;
+        GetMenuItemInfoW(m, i, TRUE, &mi);
+        if (mi.fType & MFT_OWNERDRAW && mi.dwItemData) swprintf(t, 300, L"# %ls", (WCHAR *)mi.dwItemData);   /* a section title */
+        WideCharToMultiByte(CP_UTF8, 0, t, -1, u, sizeof u, 0, 0);
+        k += snprintf(o + k, sz - k, "%s%s%s%s%s", i ? " | " : "", mi.fType & MFT_SEPARATOR ? "---" : u,
+                      mi.fState & MFS_CHECKED ? " [*]" : "", mi.fState & MFS_GRAYED ? " [-]" : "", mi.hSubMenu ? " [>]" : "");
+    }
+}
 static void ui_menu_key(void)                 /* the whole menu at the pointer (also in full screen) */
 {
     POINT p; HMENU m = CreatePopupMenu(); int i;
@@ -914,31 +1000,55 @@ static void ui_menu_key(void)                 /* the whole menu at the pointer (
 }
 
 /* ---------- cards ---------- */
-static void card_use(const char *tok)         /* the virtual card TYPE.ID in (another one: out, in 2 s later) */
+static int card_cur(void)                     /* the inserted virtual card in the list, -1 */
+{
+    int i;
+    if (!card_in || card_rdr >= 0) return -1;
+    for (i = 0; i < ncd; i++) if (card_is(i)) return i;
+    return -1;
+}
+static void card_put(const char *tok)         /* at once, or (another card in) after the current one is out */
 {
     const char *dot = strchr(tok, '.');
     if (!dot) return;
-    card_rdr = -1;
     if (card_in) { card(0); snprintf(card_swap_tok, sizeof card_swap_tok, "%s", tok); card_swap_t = now() + 2; return; }
     snprintf(CARD, sizeof CARD, "%.*s", (int)(dot - tok), tok); snprintf(CARDID, sizeof CARDID, "%s", dot + 1);
     card(1);
 }
-static void card_toggle(void)
+static void card_out(void)
 {
-    if (!card_in && !CARD[0] && ncd) { card_use(cds[0].tok); return; }
-    card(!card_in);
+    if (!card_in) return;
+    card(0); card_rdr = -1; ui_msg("%s", _("Card removed"));
 }
-static void rdr_use(int r)
+static void card_insert(int i)                /* the inserted one chosen again: removed */
 {
+    if (i < 0 || i >= ncd) return;
+    if (i == card_cur()) { card_out(); return; }
+    card_rdr = -1; card_put(cds[i].tok);
+    ui_msg(_("Card inserted: %s"), card_label(i));
+}
+static void card_toggle(void) { card(!card_in); }   /* Ctrl+Alt+Shift+C, as srui.c A_CARD_TGL */
+static void card_from_reader(int r)
+{
+    char tok[200];
     if (r < 0 || r >= nrd || !rds[r].present) return;
-    if (card_in) card(0);
     card_rdr = r;
-    snprintf(CARD, sizeof CARD, "%s", rds[r].type[0] ? rds[r].type : "Asyncunknown");
-    snprintf(CARDID, sizeof CARDID, "%s", rds[r].id[0] ? rds[r].id : "0");
-    card(1);
+    snprintf(tok, sizeof tok, "%s.%s", rds[r].type[0] ? rds[r].type : "Asyncunknown", rds[r].id[0] ? rds[r].id : "0");
+    card_put(tok);
+    if (card_in || card_swap_t > 0) ui_msg(_("The card of %s: in the session"), rds[r].name);
+    else ui_warn(_("The card of %s: no connection to it (another program has it?)"), rds[r].name);
 }
-static void rdr_inserted(int r) { if (rdr_auto) rdr_use(r); }
-static void rdr_removed(int r) { if (card_in && card_rdr == r) card(0); }
+static void rdr_inserted(int r)
+{
+    if (rdr_auto) card_from_reader(r);
+    else ui_msg(_("A card in %s: Cards — to put it into the session"), rds[r].name);
+}
+static void rdr_removed(int r)
+{
+    if (card_rdr != r) return;
+    if (card_swap_t > 0) { card_swap_t = 0; card_rdr = -1; }
+    if (card_in) { card(0); ui_msg(_("The card is out of %s: out of the session too"), rds[r].name); }
+}
 static void ui_card_changed(void) { ui_status_redraw(); }
 
 /* ---------- the window ---------- */
@@ -1069,19 +1179,67 @@ static void doc_open(int code)                /* doc\dtu-codes.LANG.html next to
     } else ShellExecuteA(0, "open", f, 0, 0, SW_SHOWNORMAL);
 }
 
-/* the input box: the server's address */
+static void net_once(long us);
+static int modal;                             /* in a loop of Windows: the network from WM_TIMER */
+static void modal_enter(void) { if (!modal++) SetTimer(hw, 1, 4, 0); }
+static void modal_exit(void) { if (modal && !--modal) KillTimer(hw, 1); }
+/* virtual cards: TYPE.<16 random hex>, the token to the clipboard (to register it on the server) */
+static void card_add(const char *tok, const char *name)
+{
+    char l[600];
+    if (ncd >= 64) return;
+    snprintf(cds[ncd].tok, sizeof cds[ncd].tok, "%s", tok); snprintf(cds[ncd].name, sizeof cds[ncd].name, "%s", name);
+    ncd++; cards_save();
+    clip_set(tok, strlen(tok));
+    fprintf(stderr, "card created: %s %s\n", tok, name);
+    ui_msg(_("Card created: %s (the token is in the clipboard)"), tok);
+    snprintf(l, sizeof l, _("Card %s created: %s"), name[0] ? name : "", tok);
+    snprintf(l + strlen(l), sizeof l - strlen(l), "\n\n%s\n", _("The token is in the clipboard. Register it for a user:"));
+    snprintf(l + strlen(l), sizeof l - strlen(l), _("Register on the server: token %s"), tok);
+    modal_enter(); MessageBoxW(hw, wz(l), wz(_("Create a virtual card")), MB_OK | MB_ICONINFORMATION); modal_exit();
+}
+static void card_new(int type, const char *name)
+{
+    unsigned char r[8]; char tok[100], *p; int i; HCRYPTPROV cp;
+    if (!CryptAcquireContextW(&cp, 0, 0, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT)) return;
+    CryptGenRandom(cp, 8, r); CryptReleaseContext(cp, 0);
+    p = tok + sprintf(tok, "%s.", CTYPES[type < NCTYPES ? type : 0]);
+    for (i = 0; i < 8; i++) p += sprintf(p, "%02x", r[i]);
+    card_add(tok, name);
+}
+static void card_delete(int i)
+{
+    char l[600];
+    if (i < 0 || i >= ncd) return;
+    snprintf(l, sizeof l, _("Destroy the virtual card %s?"), card_label(i));
+    snprintf(l + strlen(l), sizeof l - strlen(l), "\n%s", _("Its registration on the server stays."));
+    modal_enter(); i = MessageBoxW(hw, wz(l), wz(_("Destroy a virtual card")), MB_YESNO | MB_ICONQUESTION) == IDYES ? i : -1; modal_exit();
+    if (i < 0) return;
+    if (i == card_cur()) card(0);
+    ui_msg(_("Virtual card destroyed: %s"), card_label(i));
+    memmove(cds + i, cds + i + 1, (ncd - i - 1) * sizeof *cds); ncd--;
+    cards_save();
+}
+/* the input box: the server's address, a new card's name */
 static LRESULT CALLBACK in_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_COMMAND && (LOWORD(w) == IDOK || LOWORD(w) == IDCANCEL)) {
         if (LOWORD(w) == IDOK) {
             WCHAR b[256]; GetDlgItemTextW(h, 100, b, 256);
-            WideCharToMultiByte(CP_UTF8, 0, b, -1, server_in, sizeof server_in, 0, 0);
-            if (server_in[0]) server_set = 1;
+            if (in_card >= 0 || in_copy >= 0) {
+                char nm[256]; WideCharToMultiByte(CP_UTF8, 0, b, -1, nm, sizeof nm, 0, 0);
+                if (in_card >= 0) card_new(in_card, nm);
+                else if (in_copy < nrd) { char tok[200]; snprintf(tok, sizeof tok, "%s.%s", rds[in_copy].type, rds[in_copy].id); card_add(tok, nm); }
+            }
+            else {
+                WideCharToMultiByte(CP_UTF8, 0, b, -1, server_in, sizeof server_in, 0, 0);
+                if (server_in[0]) server_set = 1;
+            }
         }
         DestroyWindow(h); return 0;
     }
     if (m == WM_CLOSE) { DestroyWindow(h); return 0; }
-    if (m == WM_DESTROY) { hin = 0; if (!server_set && !hw) quit = 1; return 0; }
+    if (m == WM_DESTROY) { hin = 0; if (in_card < 0 && in_copy < 0 && !server_set && !hw) quit = 1; in_card = in_copy = -1; return 0; }
     return DefWindowProcW(h, m, w, l);
 }
 static void input_box(const char *head, const char *prompt, const char *init)
@@ -1099,7 +1257,7 @@ static void input_box(const char *head, const char *prompt, const char *init)
     s = CreateWindowW(L"STATIC", wz(prompt), WS_CHILD | WS_VISIBLE, 12, 12, dw - 36, 20, hin, 0, 0, 0);
     e = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wz(init ? init : ""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
                         12, 36, dw - 36, 24, hin, (HMENU)100, 0, 0);
-    ok = CreateWindowW(L"BUTTON", wz(_("Connect")), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, dw - 220, 72, 96, 28, hin, (HMENU)IDOK, 0, 0);
+    ok = CreateWindowW(L"BUTTON", wz(in_card >= 0 || in_copy >= 0 ? _("Create") : _("Connect")), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, dw - 220, 72, 96, 28, hin, (HMENU)IDOK, 0, 0);
     cn = CreateWindowW(L"BUTTON", wz(_("Cancel")), WS_CHILD | WS_VISIBLE | WS_TABSTOP, dw - 116, 72, 92, 28, hin, (HMENU)IDCANCEL, 0, 0);
     SendMessageW(s, WM_SETFONT, (WPARAM)ufont, 0); SendMessageW(e, WM_SETFONT, (WPARAM)ufont, 0);
     SendMessageW(ok, WM_SETFONT, (WPARAM)ufont, 0); SendMessageW(cn, WM_SETFONT, (WPARAM)ufont, 0);
@@ -1118,15 +1276,32 @@ static void server_switch(const char *name)
     if (usb_tried) { usb_stop(); usb_start(0); folders_repass(); }   /* USB to the new server */
     ui_msg(_("Server: %s"), srvname);
 }
-static void net_once(long us);
-static int modal;                             /* in a loop of Windows: the network from WM_TIMER */
-static void modal_enter(void) { if (!modal++) SetTimer(hw, 1, 4, 0); }
-static void modal_exit(void) { if (modal && !--modal) KillTimer(hw, 1); }
 static void command(int id)
 {
     char t[600];
-    if (id >= IDM_CARDS && id < IDM_CARDS + ncd) { card_use(cds[id - IDM_CARDS].tok); return; }
-    if (id >= IDM_RDRS && id < IDM_RDRS + 8) { rdr_use(id - IDM_RDRS); return; }
+    if (id >= IDM_CARDS && id < IDM_CARDS + ncd) { card_insert(id - IDM_CARDS); return; }
+    if (id >= IDM_RCOPY && id < IDM_RCOPY + 8 && id - IDM_RCOPY < nrd) {
+        char l[300], l2[300]; int r = id - IDM_RCOPY;
+        snprintf(l, sizeof l, _("A virtual copy of the card in %s:"), rds[r].name);
+        snprintf(l2, sizeof l2, _("%s.%s — name (for this list):"), rds[r].type, rds[r].id);
+        in_copy = r; input_box(l, l2, "");
+        return;
+    }
+    if (id == IDM_RMODE || id == IDM_RMODE + 1) {
+        int a = id - IDM_RMODE;
+        if (rdr_asis == a) return;
+        rdr_asis = a; conf_set("reader_mode", a ? "asis" : 0);
+        if (card_in && card_rdr >= 0) card_from_reader(card_rdr);   /* again, the other way */
+        return;
+    }
+    if (id >= IDM_CNEW && id < IDM_CNEW + NCTYPES) {
+        char l[300]; in_card = id - IDM_CNEW;
+        snprintf(l, sizeof l, _("New smart card %s (a random number)."), CTYPES[in_card]);
+        input_box(l, _("Name (for this list, e.g. the user):"), "");
+        return;
+    }
+    if (id >= IDM_CDEL && id < IDM_CDEL + 64) { card_delete(id - IDM_CDEL); return; }
+    if (id >= IDM_RDRS && id < IDM_RDRS + 8) { card_from_reader(id - IDM_RDRS); return; }
     if (id >= IDM_USB && id < IDM_USB + 32) {     /* waiting for the session's quiet: a click keeps it there */
         int i = id - IDM_USB;
         if (i < nud) usb_cmd("%s %s", uds[i].passed && !uds[i].drain ? "release" : "pass", uds[i].sys);
@@ -1184,8 +1359,8 @@ static void command(int id)
     case IDM_PASTE: paste_req = 1; break;
     case IDM_LSYNC: lsync = !lsync; conf_set("layout_sync", lsync ? 0 : "off"); if (lsync) sync_layout(); break;
     case IDM_LFLIP: sgroup = !sgroup; sync_layout(); break;
-    case IDM_CARD: card_toggle(); break;
-    case IDM_RDRAUTO: rdr_auto = !rdr_auto; conf_set("reader_auto", rdr_auto ? 0 : "off"); break;
+    case IDM_CARDOUT: card_out(); break;
+    case IDM_RDRAUTO: rdr_auto = !rdr_auto; conf_set("reader", rdr_auto ? 0 : "manual"); break;
     case IDM_FULL: ui_fullscreen(!fullscr); break;
     case IDM_CODES: doc_open(dtu_shown); break;
     case IDM_ABOUT:
@@ -1264,9 +1439,13 @@ static LRESULT CALLBACK wproc(HWND h, UINT m, WPARAM w, LPARAM l)
         buttons |= bit; send_mouse(); buttons &= ~bit; send_mouse(); return 0; }
     case WM_INITMENUPOPUP: {
         MENUINFO mi; memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi; mi.fMask = MIM_MENUDATA;
-        if (GetMenuInfo((HMENU)w, &mi) && mi.dwMenuData < NMN) menu_fill((HMENU)w, (int)mi.dwMenuData);
+        /* only the menus of the bar: the submenus made in menu_fill (Create a virtual card…) have 0 there too */
+        if (GetMenuInfo((HMENU)w, &mi) && mi.dwMenuData < NMN && GetSubMenu(hmenu, (int)mi.dwMenuData) == (HMENU)w)
+            menu_fill((HMENU)w, (int)mi.dwMenuData);
         break; }
     case WM_COMMAND: if (!l) command(LOWORD(w)); return 0;
+    case WM_MEASUREITEM: if (mhead_measure((MEASUREITEMSTRUCT *)l)) return TRUE; break;
+    case WM_DRAWITEM: if (mhead_draw((DRAWITEMSTRUCT *)l)) return TRUE; break;
     case WM_NOTIFY: {
         NMHDR *n = (NMHDR *)l;
         if (n->hwndFrom == htip && n->code == TTN_GETDISPINFOW) {
@@ -1293,6 +1472,7 @@ static void ui_init(int argc, char **argv)
     RegisterClassW(&wc);
     nm.cbSize = sizeof nm; SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof nm, &nm, 0);
     ufont = CreateFontIndirectW(&nm.lfMessageFont);
+    nm.lfMenuFont.lfHeight = nm.lfMenuFont.lfHeight * 85 / 100; sfont = CreateFontIndirectW(&nm.lfMenuFont);
     {   HDC dc = GetDC(0); SH = MulDiv(26, GetDeviceCaps(dc, LOGPIXELSY), 96); ReleaseDC(0, dc); }
     hw = CreateWindowExW(0, L"SrClient", L"Sun Ray", WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX & ~WS_THICKFRAME,
                          CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, 0, 0, GetModuleHandleW(0), 0);
@@ -1303,11 +1483,12 @@ static void ui_init(int argc, char **argv)
     SendMessageW(htip, TTM_SETMAXTIPWIDTH, 0, 600);
     for (i = 0; i < NH; i++) {
         TOOLINFOW ti; memset(&ti, 0, sizeof ti);
-        ti.cbSize = sizeof ti; ti.uFlags = TTF_SUBCLASS; ti.hwnd = hw; ti.uId = i + 1; ti.lpszText = LPSTR_TEXTCALLBACKW;
+        ti.cbSize = TTTOOLINFOW_V2_SIZE;   /* comctl32 v5 (no manifest) refuses the larger one */ ti.uFlags = TTF_SUBCLASS; ti.hwnd = hw; ti.uId = i + 1; ti.lpszText = LPSTR_TEXTCALLBACKW;
         SendMessageW(htip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
     }
     cards_load();
-    if (conf_get("reader_auto", v, sizeof v) && !strcmp(v, "off")) rdr_auto = 0;
+    rdr_auto = !(conf_get("reader", v, sizeof v) && !strcmp(v, "manual"));      /* the keys of srui.c */
+    rdr_asis = conf_get("reader_mode", v, sizeof v) && !strcmp(v, "asis");
     ui_layout();
     title();
     ShowWindow(hw, SW_SHOW);

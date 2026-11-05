@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: srclient\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-05 14:00+0300\n"
+"POT-Creation-Date: 2026-11-05 17:13+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -955,15 +955,6 @@ msgid ""
 msgstr ""
 
 msgid "Drives: with the rights of an administrator (Windows asks)"
-msgstr ""
-
-msgid "No virtual cards (cards.tsv)"
-msgstr ""
-
-msgid "No card readers"
-msgstr ""
-
-msgid "A card put into a reader goes to the session"
 msgstr ""
 
 msgid "Windows did not give srusb the rights of an administrator: folders only"
