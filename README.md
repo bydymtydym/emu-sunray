@@ -19,6 +19,9 @@
   (команды SCSI до 56 КБ вместо 2 КБ; правка utstoraged).
 - `tools/pmatch.sh` — процессы хоста по командной строке; `tools/telnet.exp` — команды на сервере
   по telnet (для тестов).
+- `docs/PROTOCOL.md` — протокол Sun Ray (SRSS 4.0) со стороны терминала; `docs/CLIPBOARD.md` — буфер
+  обмена хост ⇄ сеанс (набор, srcopy); `docs/STORAGE.md` — накопители и каталоги, разрешения на
+  сервере, скорость и правка utstoraged.
 - `docs/srss-client/` — `notes.md` (протокол и ход работы), `ui.md` (окно), `test-plan.md`
   (план тестирования).
 
