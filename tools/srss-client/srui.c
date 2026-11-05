@@ -91,7 +91,7 @@ enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_HELP, M_RES, M_DEL, M_SRV
 enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_USB_SINK, A_DIR, A_FOLDER, A_FDEL, A_CARD, A_CARD_OUT,
        A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_RES_SESS, A_FS_RES, A_SRV, A_SRV_OTHER,
        A_RDR, A_RDR_COPY, A_RDR_AUTO, A_RDR_MODE, A_GET, A_ABOUT, A_CODES, A_LANG,
-       A_SER_OFF, A_SER, A_SER_HAND, A_SER_ADD, A_SER_DEL, A_CARD_TGL, A_MENU, A_KEYS };
+       A_SER_OFF, A_SER, A_SER_HAND, A_SER_ADD, A_SER_DEL, A_CARD_TGL, A_MENU, A_KEYS, A_MAC_NET, A_MAC_TYPE, A_MAC_CLIP };
 #define F_SEP 1
 #define F_DIS 2
 #define F_CHK 4                             /* check box */
@@ -115,7 +115,7 @@ static const int RES[][2] = { {800, 600}, {1024, 768}, {1280, 720}, {1280, 800},
 #define NRES (int)(sizeof RES / sizeof RES[0])
 
 /* status bar hit areas (click: menu, hover: tooltip) */
-enum { H_SRV, H_RES, H_USB, H_CARD, H_CODE };
+enum { H_SRV, H_RES, H_USB, H_CARD, H_CODE, H_SER };
 struct hit { int x0, x1, kind; };
 static struct hit hits[8]; static int nhit, hover = -1;
 static double hover_t;
@@ -1115,6 +1115,13 @@ static int menu_build(int m, int arg, struct mi *it)
         n = SEP(n);
         n = add(it, n, A_RECONNECT, 0, 0, hk_of(A_RECONNECT), "%s", TR("Reconnect", "Переподключиться"));
         n = SEP(n);
+        /* the terminal's name for the server: one for this host, or one per terminal network */
+        n = add(it, n, A_MAC_NET, 0, F_CHK | (sn_pernet ? F_ON : 0) | (sn_auto && !mock ? 0 : F_DIS),
+                sn_auto ? hk_of(A_MAC_NET) : TR("set by -n", "задан -n"), "%s",
+                TR("A pseudo-MAC of its own for each network", "Свой псевдо-MAC для каждой сети"));
+        n = add(it, n, A_MAC_TYPE, 0, SN[0] ? 0 : F_DIS, hk_of(A_MAC_TYPE), TR("Pass the pseudo-MAC to the session (%s)", "Передать псевдо-MAC в сеанс (%s)"), SN);
+        n = add(it, n, A_MAC_CLIP, 0, SN[0] ? 0 : F_DIS, hk_of(A_MAC_CLIP), TR("Pass the pseudo-MAC to the clipboard (%s)", "Передать псевдо-MAC в буфер обмена (%s)"), SN);
+        n = SEP(n);
         n = add(it, n, A_EXIT, 0, 0, hk_of(A_EXIT), "%s", TR("Exit", "Выход"));
         break;
     case M_SRV:
@@ -1216,43 +1223,77 @@ static int menu_build(int m, int arg, struct mi *it)
     return n;
 }
 
-/* ---------- icons ---------- */
-static void icon_flash(Drawable d, int x, int y, unsigned long c)    /* 22 x 12 */
+/* ---------- icons: icons/NAME.xpm — XPM is C, included; parsed here (no libXpm). A colour "s NAME"
+   (symbolic) is the one given when drawn: the state of the thing (the server's LED, the port's shell,
+   the drives' body, the card's border) ---------- */
+#include "icons/server.xpm"
+#include "icons/rs232.xpm"
+#include "icons/flash.xpm"
+#include "icons/card-in.xpm"
+#include "icons/card-out.xpm"
+#include "icons/srclient-16.xpm"
+#include "icons/srclient-22.xpm"
+#include "icons/srclient-24.xpm"
+#include "icons/srclient-32.xpm"
+#define ICO_NC 192
+struct ico { char **x; int w, h, nc, ok; unsigned rgb[ICO_NC]; unsigned long px[ICO_NC]; char none[ICO_NC], sym[ICO_NC];
+             unsigned char *ix; };
+static struct ico ico_server = { xpm_server }, ico_rs232 = { xpm_rs232 }, ico_flash = { xpm_flash },
+                  ico_cardin = { xpm_card_in }, ico_cardout = { xpm_card_out };
+static int ico_parse(struct ico *c, int alloc)   /* 0: not an XPM this reads (1 or 2 characters a pixel) */
 {
-    XSetForeground(dpy, ugc, c); XFillRectangle(dpy, d, ugc, x, y + 2, 15, 9);
-    XSetForeground(dpy, ugc, px_grey); XFillRectangle(dpy, d, ugc, x + 15, y + 3, 6, 7);
-    XSetForeground(dpy, ugc, px_white); XFillRectangle(dpy, d, ugc, x + 17, y + 5, 2, 1);
-    XFillRectangle(dpy, d, ugc, x + 17, y + 7, 2, 1);
+    int cpp, i, x, y, k;
+    if (c->ok) return c->ok > 0;
+    c->ok = -1;
+    if (sscanf(c->x[0], "%d %d %d %d", &c->w, &c->h, &c->nc, &cpp) != 4 || c->nc > ICO_NC || cpp < 1 || cpp > 2) return 0;
+    for (i = 0; i < c->nc; i++) {           /* "KEY c #RRGGBB | c None [s NAME]" */
+        char *l = c->x[1 + i] + cpp, t[16], v[32]; int n;
+        c->rgb[i] = 0; c->none[i] = 0; c->sym[i] = 0;
+        while (sscanf(l, " %15s %31s%n", t, v, &n) == 2) {
+            if (!strcmp(t, "c")) { if (!strcasecmp(v, "None")) c->none[i] = 1; else if (v[0] == '#') c->rgb[i] = strtoul(v + 1, 0, 16); }
+            else if (!strcmp(t, "s")) c->sym[i] = 1;
+            l += n;
+        }
+        if (alloc && !c->none[i] && !c->sym[i]) c->px[i] = pix(c->rgb[i]);     /* once: a round trip each */
+    }
+    c->ix = malloc(c->w * c->h);
+    for (y = 0; y < c->h; y++) for (x = 0; x < c->w; x++) {
+        const char *q = c->x[1 + c->nc + y] + x * cpp;
+        for (k = 0; k < c->nc && strncmp(c->x[1 + k], q, cpp); k++) ;
+        c->ix[y * c->w + x] = k < c->nc ? k : 0;
+    }
+    c->ok = 1;
+    return 1;
 }
-/* a card: white with gold contacts, the border grey (no card: dashed, light) or c (blue: physical) */
-static void icon_card(Drawable d, int x, int y, unsigned long c, int in)   /* 20 x 13 */
+/* at X, Y; symbolic colours — SYM; a colour is drawn as its points (icons are small) */
+static void icon(Drawable d, struct ico *c, int x, int y, unsigned long sym)
 {
-    XSetForeground(dpy, ugc, in ? px_white : px_bar); XFillRectangle(dpy, d, ugc, x, y, 20, 13);
-    XSetForeground(dpy, ugc, c);
-    if (!in) XSetLineAttributes(dpy, ugc, 1, LineOnOffDash, CapButt, JoinMiter);
-    XDrawRectangle(dpy, d, ugc, x, y, 19, 12);
-    XSetLineAttributes(dpy, ugc, 0, LineSolid, CapButt, JoinMiter);
-    XSetForeground(dpy, ugc, in ? px_gold : px_line); XFillRectangle(dpy, d, ugc, x + 3, y + 4, 6, 5);
-    XSetForeground(dpy, ugc, in ? px_goldd : px_bar);                     /* contact lines */
-    XDrawLine(dpy, d, ugc, x + 3, y + 6, x + 8, y + 6); XDrawLine(dpy, d, ugc, x + 6, y + 4, x + 6, y + 8);
+    XPoint pt[1024]; int i, n, k;
+    if (!ico_parse(c, 1)) return;
+    for (k = 0; k < c->nc; k++) {
+        if (c->none[k]) continue;
+        for (i = n = 0; i < c->w * c->h && n < 1024; i++)
+            if (c->ix[i] == k) { pt[n].x = x + i % c->w; pt[n].y = y + i / c->w; n++; }
+        if (!n) continue;
+        XSetForeground(dpy, ugc, c->sym[k] ? sym : c->px[k]);
+        XDrawPoints(dpy, d, ugc, pt, n, CoordModeOrigin);
+    }
 }
-static void icon_server(Drawable d, int x, int y, unsigned long led) /* 12 x 15 */
-{
-    int i;
-    XSetForeground(dpy, ugc, px_dark); XFillRectangle(dpy, d, ugc, x, y, 12, 15);
-    XSetForeground(dpy, ugc, px_grey);
-    for (i = 0; i < 3; i++) XFillRectangle(dpy, d, ugc, x + 2, y + 2 + i * 4, 8, 2);
-    XSetForeground(dpy, ugc, led); XFillRectangle(dpy, d, ugc, x + 8, y + 12, 2, 2);
-}
-/* the window icon (_NET_WM_ICON): the one of the desktop launcher (sricon.h, mkicon.py) */
-#include "sricon.h"
+/* the window icon (_NET_WM_ICON: W, H, ARGB… for each size): icons/srclient-N.xpm (mkicon.py) */
 static void wm_icon(void)
 {
-    int i, n = sizeof sricon / sizeof sricon[0];
-    unsigned long *d = malloc(n * sizeof *d);   /* format 32: longs */
-    for (i = 0; i < n; i++) d[i] = sricon[i];
-    XChangeProperty(dpy, top, XInternAtom(dpy, "_NET_WM_ICON", False), XA_CARDINAL, 32, PropModeReplace,
-                    (unsigned char *)d, n);
+    static char **xs[] = { srclient_16, srclient_22, srclient_24, srclient_32 };
+    unsigned long *d = 0; int n = 0, i, j;
+    for (i = 0; i < 4; i++) {
+        struct ico c; memset(&c, 0, sizeof c); c.x = xs[i];
+        if (!ico_parse(&c, 0)) continue;
+        d = realloc(d, (n + 2 + c.w * c.h) * sizeof *d);   /* format 32: longs */
+        d[n++] = c.w; d[n++] = c.h;
+        for (j = 0; j < c.w * c.h; j++) d[n++] = c.none[c.ix[j]] ? 0 : 0xff000000UL | c.rgb[c.ix[j]];
+        free(c.ix);
+    }
+    if (n) XChangeProperty(dpy, top, XInternAtom(dpy, "_NET_WM_ICON", False), XA_CARDINAL, 32, PropModeReplace,
+                           (unsigned char *)d, n);
     free(d);
 }
 static void ui_title(void)
@@ -1329,12 +1370,12 @@ static void ui_status_redraw(void)
     y = th - SH; ty = y + (SH - fh) / 2; nhit = 0;
     XSetForeground(dpy, ugc, px_bar); XFillRectangle(dpy, top, ugc, 0, y, tw, SH);
     XSetForeground(dpy, ugc, px_line); XDrawLine(dpy, top, ugc, 0, y, tw, y);
-    /* left: the server and the terminal's MAC towards it (sn_pick: one per network), the resolution */
+    /* left: the server and the terminal's MAC (sn_pick: one for this host, or per network), the resolution */
     snprintf(l, sizeof l, "%s%s%s%s%s%s", s ? s->host : "", s ? " (" : "", srvname, s ? ")" : "",
              SN[0] ? TR(" · pseudo-MAC ", " · псевдо-MAC ") : "", SN[0] ? mac() : "");
     w = 6 + 12 + 6 + textw(l) + 6;
     sb_item_bg(2, 2 + w, H_SRV);
-    icon_server(top, 8, y + (SH - 15) / 2, act ? px_green : mock ? px_green : px_red);
+    icon(top, &ico_server, 8, y + (SH - 16) / 2, act || mock ? px_green : tconnecting ? px_orange : px_red);
     text(tdraw, &c_text, 8 + 12 + 6, ty, l);
     sb_hit(2, 2 + w, H_SRV);
     x = 2 + w + 6;
@@ -1359,7 +1400,7 @@ static void ui_status_redraw(void)
              c >= 0 && cds[c].name[0] ? cds[c].name : CARDID;
         w = 6 + 20 + 6 + textw(cs) + 6;
         sb_item_bg(r - w, r, H_CARD);
-        icon_card(top, r - w + 6, y + (SH - 13) / 2, !card_in ? px_grey : card_rdr >= 0 ? px_blue : px_grey, card_in);
+        icon(top, card_in ? &ico_cardin : &ico_cardout, r - w + 6, y + (SH - 13) / 2, card_rdr >= 0 ? px_blue : px_grey);
         text(tdraw, card_in ? &c_text : &c_dim, r - w + 6 + 26, ty, cs);
         sb_hit(r - w, r, H_CARD);
         r -= w + 6;
@@ -1369,11 +1410,18 @@ static void ui_status_redraw(void)
         sb_item_bg(r - w, r, H_USB);
         {   int a = ACT_IDLE;                /* blinking: green — transfers, orange — a folder syncing */
             for (i = 0; i < nud; i++) if (uds[i].passed && uds[i].act > a) a = uds[i].act;
-            icon_flash(top, r - w + 6, y + (SH - 12) / 2, usb_in < 0 && !mock ? px_line :
+            icon(top, &ico_flash, r - w + 6, y + (SH - 12) / 2, usb_in < 0 && !mock ? px_line :
                        a && blink ? (a == ACT_IO ? px_green : px_orange) : any ? px_blue : px_grey);
         }
         if (any) text_s(tdraw, &c_text, r - w + 6 + 26, y + (SH - fsh) / 2, l);
         sb_hit(r - w, r, H_USB);
+        r -= w + 6;
+        /* RS-232: the DE-9 of the terminal — light: off, blue: a port chosen, orange: TCP not connected */
+        w = 6 + 28 + 6;
+        sb_item_bg(r - w, r, H_SER);
+        icon(top, &ico_rs232, r - w + 6, y + (SH - 12) / 2, usb_in < 0 && !mock ? px_line : !ser_cur[0] ? px_line :
+             !strncmp(ser_cur, "tcp:", 4) && !ser_tcp_up ? px_orange : px_blue);
+        sb_hit(r - w, r, H_SER);
         r -= w + 10;
         if (msg[0]) {
             XRectangle rc; rc.x = x; rc.y = y; rc.width = r > x ? r - x : 0; rc.height = SH;
@@ -1420,6 +1468,17 @@ static int tip_lines(int kind, char l[][200], int *bold)
             snprintf(l[n++], 200, TR("Announced %.0f s ago", "Анонс %.0f с назад"), now() - s->seen);
         }
         snprintf(l[n++], 200, TR("Terminal (pseudo-MAC %s): %s", "Терминал (псевдо-MAC %s): %s"), mac(), act || mock ? TR("connected", "подключён") : TR("connecting…", "подключение…"));
+    } else if (kind == H_SER) {
+        snprintf(l[n++], 200, "%s", TR("RS-232 of the terminal (its port on the server: $UTDEVROOT/dev/term/a)",
+                                       "RS-232 терминала (на сервере — $UTDEVROOT/dev/term/a)"));
+        if (usb_in < 0 && !mock) snprintf(l[n++], 200, "%s", TR("The port needs srusb (it is off)", "Порту нужен srusb (он выключен)"));
+        else if (!ser_cur[0]) snprintf(l[n++], 200, "%s", TR("Off", "Выключен"));
+        else if (ser_ptyp[0]) snprintf(l[n++], 200, TR("Pseudo-terminal %s (link %s)", "Псевдотерминал %s (ссылка %s)"), ser_ptyp, folder_short(ser_ptyl));
+        else if (!strncmp(ser_cur, "tcp:", 4))
+            snprintf(l[n++], 200, ser_tcp_up ? TR("TCP %s: connected", "TCP %s — подключено") : TR("TCP %s: not connected (again every 3 s)", "TCP %s — не подключено (снова каждые 3 с)"), ser_cur + 4);
+        else snprintf(l[n++], 200, "%s", ser_label(ser_cur));
+        snprintf(l[n++], 200, "%s", TR("Click: choose the port", "Щелчок — выбрать порт"));
+        *bold = 0;
     } else if (kind == H_RES) {
         snprintf(l[n++], 200, TR("Resolution %dx%d", "Разрешение %dx%d"), W, H);
         if (sess_w) {
@@ -1905,6 +1964,9 @@ static struct hk hks[] = {               /* id 0: a section title */
     { 0, "Server", "Сервер", 0, 0, 0, 0, 0 },
     { "reconnect", "Reconnect", "Переподключиться", A_RECONNECT, 0, 0, 0, 0 },
     { "server", "Another server…", "Другой сервер…", A_SRV_OTHER, 0, 0, 0, 0 },
+    { "macnet", "A pseudo-MAC of its own for each network (on/off)", "Свой псевдо-MAC для каждой сети (вкл./выкл.)", A_MAC_NET, 0, 0, 0, 0 },
+    { "mactype", "Pass the pseudo-MAC to the session", "Передать псевдо-MAC в сеанс", A_MAC_TYPE, 0, 0, 0, 0 },
+    { "macclip", "Pass the pseudo-MAC to the clipboard", "Передать псевдо-MAC в буфер обмена", A_MAC_CLIP, 0, 0, 0, 0 },
     { "exit", "Exit", "Выход", A_EXIT, 0, 0, 0, 0 },
     { 0, "Keyboard", "Клавиатура", 0, 0, 0, 0, 0 },
     { "paste", "Pass the clipboard to the session", "Передать содержимое буфера в сеанс", A_PASTE, KM_CAS, XK_v, 0, 0 },
@@ -2158,8 +2220,8 @@ static void do_action(int a, int arg)
                                "Эмулятор Sun Ray DTU (srclient, srusb)"),
                  TR("A software terminal for Sun Ray Server Software 4.0: screen, keyboard, sound, cards, USB drives, folders",
                     "Программный терминал для Sun Ray Server Software 4.0: экран, клавиатура, звук, карты, накопители, каталоги"),
-                 TR("Built " __DATE__ " " __TIME__ "; the terminal's pseudo-MAC (one per network) is in the status bar",
-                    "Собран " __DATE__ " " __TIME__ "; псевдо-MAC терминала (свой для каждой сети) — в строке состояния"));
+                 TR("Built " __DATE__ " " __TIME__ "; the terminal's pseudo-MAC is in the status bar (menu Server: one per network)",
+                    "Собран " __DATE__ " " __TIME__ "; псевдо-MAC терминала — в строке состояния (меню «Сервер»: свой для каждой сети)"));
         break;
     case A_RECONNECT:
         if (!mock) { memset(conns, 0, sizeof conns); cc = act = 0; connect_7009(); }
@@ -2252,6 +2314,24 @@ static void do_action(int a, int arg)
         ser_hand_save(); menus_refresh();
         break;
     case A_FULL: ui_fullscreen(!fullscr); break;
+    case A_MAC_NET:                          /* the SN made anew: the server and srusb get the new one */
+        if (!sn_auto || mock) break;
+        sn_pernet = !sn_pernet; conf_set("pseudo_mac", sn_pernet ? "network" : 0);
+        memset(conns, 0, sizeof conns); cc = act = 0; connect_7009();
+        ui_msg(sn_pernet ? TR("Pseudo-MAC: one per terminal network — %s", "Псевдо-MAC — свой для каждой сети: %s")
+                         : TR("Pseudo-MAC: one for this computer — %s", "Псевдо-MAC — один для этого компьютера: %s"), mac());
+        ui_title(); menus_refresh();
+        break;
+    case A_MAC_TYPE:                         /* typed as the paste: into the focused field of the session */
+        if (SN[0]) paste_text((const unsigned char *)SN, strlen(SN));
+        break;
+    case A_MAC_CLIP:
+        if (!SN[0]) break;
+        free(clip_text); clip_text = (unsigned char *)strdup(SN); clip_len = strlen(SN);
+        XSetSelectionOwner(dpy, XInternAtom(dpy, "CLIPBOARD", False), win, CurrentTime);
+        XSetSelectionOwner(dpy, XA_PRIMARY, win, CurrentTime);
+        ui_msg(TR("Pseudo-MAC %s: in the clipboard", "Псевдо-MAC %s — в буфере обмена"), SN);
+        break;
     case A_CARD_TGL: card(!card_in); break;
     case A_MENU: if (!kiosk) ui_menu_key(); break;
     case A_KEYS: keys_open(); break;
@@ -2380,6 +2460,9 @@ static void ui_init(int argc, char **argv)
     if (!(xim = XOpenIM(dpy, 0, 0, 0))) { XSetLocaleModifiers("@im=none"); xim = XOpenIM(dpy, 0, 0, 0); }
     argv0 = argv[0];                         /* srusb: once the server address is known */
     hk_load();                               /* also kiosk: its shortcuts are the window's */
+    {   char v[16];                          /* before the first connection: the SN is made by it */
+        sn_pernet = conf_get("pseudo_mac", v, sizeof v) && !strcmp(v, "network");
+    }
     if (mock) ui_mock();
     else if (!kiosk) {
         char v[16];
@@ -2410,7 +2493,7 @@ static void bar_click(XButtonEvent *b)
     }
     if (b->y >= th - SH)                     /* the status bar items */
         for (i = 0; i < nhit; i++) if (b->x >= hits[i].x0 && b->x < hits[i].x1) {
-            int k = hits[i].kind, m = k == H_SRV ? M_SRV : k == H_RES ? M_RES : k == H_USB ? M_DRIVES : M_CARDS;
+            int k = hits[i].kind, m = k == H_SRV ? M_SRV : k == H_RES ? M_RES : k == H_USB ? M_DRIVES : k == H_SER ? M_RS232 : M_CARDS;
             int rx, ry; Window ch;
             if (k == H_CODE) { doc_open(dtu_shown); return; }
             XTranslateCoordinates(dpy, top, DefaultRootWindow(dpy), hits[i].x0, th - SH, &rx, &ry, &ch);

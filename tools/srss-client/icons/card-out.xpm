@@ -1,0 +1,20 @@
+/* XPM */
+/* srclient status bar: no card (an empty slot) */
+static char *xpm_card_out[] = {
+"20 13 2 1",
+"l c #B8B8B4",
+"e c #EEEEEC",
+"lleelleelleelleellee",
+"leeeeeeeeeeeeeeeeeel",
+"eeeeeeeeeeeeeeeeeeee",
+"eeeeeeeeeeeeeeeeeeee",
+"leelllllleeeeeeeeeel",
+"leelllllleeeeeeeeeel",
+"eeelllllleeeeeeeeeee",
+"eeelllllleeeeeeeeeee",
+"leelllllleeeeeeeeeel",
+"leeeeeeeeeeeeeeeeeel",
+"eeeeeeeeeeeeeeeeeeee",
+"eeeeeeeeeeeeeeeeeeee",
+"lleelleelleelleellee"
+};

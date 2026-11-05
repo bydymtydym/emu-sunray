@@ -1,0 +1,27 @@
+/* XPM */
+/* srclient status bar: the server (tower), the LED - symbolic "led": connected / not */
+static char *xpm_server[] = {
+"12 16 6 1",
+"o c #2E3238",
+"d c #4A4F58",
+"h c #C8CCD0",
+"g c #8C9098",
+"k c #2E3238",
+"L s led c #3A9A40",
+"oooooooooooo",
+"oddddddddddo",
+"odhhhhhhhhdo",
+"odggggggggdo",
+"oddddddddddo",
+"odhhhhhhhhdo",
+"odggggggggdo",
+"oddddddddddo",
+"oddddddddddo",
+"odkdkdkdkddo",
+"oddddddddddo",
+"odkdkdkdkddo",
+"oddddddddddo",
+"oddddddLLddo",
+"oddddddLLddo",
+"oooooooooooo"
+};

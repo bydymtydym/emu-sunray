@@ -5,8 +5,8 @@
  *   Solaris 10: cc -O -DNO_UI -o srclient srclient.c -I/usr/openwin/include -L/usr/openwin/lib \
  *               -R/usr/openwin/lib -lX11 -lsocket -lnsl   (no window of srui.c: Linux only)
  * Usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] [-L] SERVER
- *   -n: the terminal's SN ("MAC", 12 hex); by default it is made from this host and the terminal
- *   network the server is reached by (sn_pick), shown in the status bar.
+ *   -n: the terminal's SN ("MAC", 12 hex); by default it is made from this host (or this host and
+ *   the terminal network the server is reached by — menu Server; sn_pick), shown in the status bar.
  *   -c: emulated smart card, inserted at start; -C: the same card, not inserted. Insert/remove while
  *   running: Ctrl+Alt+Shift+C (toggle), SIGUSR1 (insert), SIGUSR2 (remove). -e: emulate the card
  *   itself (ATR + APDU, the server reads the ID as from a real card; MicroPayflex only), else the
@@ -60,6 +60,7 @@
 static int W = 1024, H = 768;
 static char SN[32];                   /* the terminal's "MAC": -n, else sn_pick */
 static int sn_auto = 1;               /* no -n */
+static int sn_pernet;                 /* one SN per terminal network (else one for this host) */
 static char CARD[128];                /* emulated smart card (-c/-C TYPE.ID): type, id */
 static char CARDID[128];
 static int card_in;                   /* card inserted (token CARD.CARDID, else pseudo.SN) */
@@ -894,18 +895,22 @@ static int sn_lock(void)
     if (lockf(fd, F_TLOCK, 0) < 0) { close(fd); return -1; }   /* POSIX: Solaris 10 has no flock */
     sn_fd = fd; return 0;                                              /* held while running */
 }
-/* the SN without -n: 08:00:20 (Sun) + 3 bytes of FNV-1a of "HOSTNAME NETWORK/PREFIX" — the network
-   of this host's address towards the server (the mask of its interface). A terminal network sees
-   one SN of this host (all its servers), another network — another one; the same after a restart.
-   Made at each connection to the server; another one (the server elsewhere): sn_changed — srusb
-   starts again with it (srui.c) */
+/* the SN without -n: 08:00:20 (Sun) + 3 bytes of FNV-1a of "HOSTNAME" — one for this host (the
+   default), or of "HOSTNAME NETWORK/PREFIX" (sn_pernet, menu Server) — the network of this host's
+   address towards the server (the mask of its interface): a terminal network sees one SN of this
+   host (all its servers), another network — another one. The same after a restart. Made at each
+   connection to the server; another one (the server elsewhere, the mode changed): sn_changed —
+   srusb starts again with it (srui.c) */
 static int sn_changed;
 static void sn_pick(void)
 {
     struct sockaddr_in l; socklen_t ll = sizeof l; struct ifconf ic; struct ifreq ifr[64];
     char key[400], sn[16]; const char *p; unsigned long m = 0xffffffffUL, net; unsigned h = 2166136261U;
     int s, i, pre;
-    if (!sn_auto || mock || (s = socket(AF_INET, SOCK_DGRAM, 0)) < 0) return;
+    if (!sn_auto || mock) return;
+    gethostname(key, 256); key[255] = 0;
+    if (!sn_pernet) goto made;
+    if ((s = socket(AF_INET, SOCK_DGRAM, 0)) < 0) return;
     memset(&l, 0, sizeof l);
     if (connect(s, (struct sockaddr *)&srv, sizeof srv) < 0 || getsockname(s, (struct sockaddr *)&l, &ll) < 0) {
         close(s); return;                     /* no route yet: the next connection */
@@ -920,9 +925,9 @@ static void sn_pick(void)
     close(s);
     for (pre = 0; pre < 32 && m & 0x80000000UL >> pre; pre++) ;
     net = ntohl(l.sin_addr.s_addr) & m;
-    gethostname(key, 256); key[255] = 0;
     snprintf(key + strlen(key), sizeof key - strlen(key), " %lu.%lu.%lu.%lu/%d",
              net >> 24 & 255, net >> 16 & 255, net >> 8 & 255, net & 255, pre);
+made:
     for (p = key; *p; p++) { h ^= (unsigned char)*p; h *= 16777619U; }
     snprintf(sn, sizeof sn, "080020%06x", h & 0xffffff);
     if (!strcmp(sn, SN)) return;

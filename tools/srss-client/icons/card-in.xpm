@@ -1,0 +1,22 @@
+/* XPM */
+/* srclient status bar: a card inserted, the border - symbolic "body" */
+static char *xpm_card_in[] = {
+"20 13 4 1",
+"b s body c #8C8C88",
+"w c #FFFFFF",
+"G c #D8B040",
+"D c #A88420",
+"bbbbbbbbbbbbbbbbbbbb",
+"bwwwwwwwwwwwwwwwwwwb",
+"bwwwwwwwwwwwwwwwwwwb",
+"bwwwwwwwwwwwwwwwwwwb",
+"bwwGGGGGGwwwwwwwwwwb",
+"bwwGGGDGGwwwwwwwwwwb",
+"bwwDDDDDDwwwwwwwwwwb",
+"bwwGGGDGGwwwwwwwwwwb",
+"bwwGGGDGGwwwwwwwwwwb",
+"bwwwwwwwwwwwwwwwwwwb",
+"bwwwwwwwwwwwwwwwwwwb",
+"bwwwwwwwwwwwwwwwwwwb",
+"bbbbbbbbbbbbbbbbbbbb"
+};

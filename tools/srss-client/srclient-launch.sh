@@ -27,7 +27,7 @@ msg() {
 }
 
 if [ ! -x "$BIN" ] || [ "$SRC_DIR/srclient.c" -nt "$BIN" ] || [ "$SRC_DIR/srui.c" -nt "$BIN" ] || [ "$SRC_DIR/srpcsc.c" -nt "$BIN" ] ||
-   [ "$SRC_DIR/sricon.h" -nt "$BIN" ]; then
+   [ -n "$(find "$SRC_DIR/icons" -newer "$BIN" -name '*.xpm' 2>/dev/null)" ]; then
     mkdir -p "$BIN_DIR"
     if ! cc -O2 -o "$BIN" "$SRC_DIR/srclient.c" $(pkg-config --cflags --libs xft) -lX11 2>"$LOG"; then
         msg "srclient build failed, see $LOG"; exit 1

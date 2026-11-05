@@ -1,0 +1,21 @@
+/* XPM */
+/* srclient status bar: the RS-232 port (DE-9: 4 pins at the top, 5 at the bottom), the shell - symbolic "body" */
+static char *xpm_rs232[] = {
+"28 12 4 1",
+"  c None",
+"m s body c #8C8C88",
+"i c #3C4048",
+"p c #D8B040",
+"     mmmmmmmmmmmmmmmmmm     ",
+"    mmmmmmmmmmmmmmmmmmmm    ",
+"    mmiiiiiiiiiiiiiiiimm    ",
+"    mmippiippiippiippimm    ",
+"   mmiippiippiippiippiimm   ",
+"   mmiiiiiiiiiiiiiiiiiimm   ",
+"  mmiiiiiiiiiiiiiiiiiiiimm  ",
+"  mmippiippiippiippiippimm  ",
+" mmiippiippiippiippiippiimm ",
+" mmiiiiiiiiiiiiiiiiiiiiiimm ",
+" mmmmmmmmmmmmmmmmmmmmmmmmmm ",
+"  mmmmmmmmmmmmmmmmmmmmmmmm  "
+};

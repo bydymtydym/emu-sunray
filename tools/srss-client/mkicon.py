@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-# mkicon.py > sricon.h — the window icon of srclient (_NET_WM_ICON): "computer" of the Tango icon
-# theme (CC0-1.0; the icon of the desktop launcher), sizes 16, 22, 24, 32, ARGB.
+# mkicon.py — the window icon of srclient (_NET_WM_ICON) -> icons/srclient-N.xpm: "computer" of the
+# Tango icon theme (CC0-1.0; the icon of the desktop launcher), sizes 16, 22, 24, 32. XPM: 2
+# characters per pixel, transparent below alpha 128 (XPM has no partial alpha). srui.c includes them.
 from PIL import Image
+import string
 D = "/usr/share/icons/Tango/%dx%d/devices/computer.png"
-out = ["/* sricon.h — made by mkicon.py: Tango \"computer\" (CC0-1.0), _NET_WM_ICON data: w, h, ARGB... */",
-       "static const unsigned int sricon[] = {"]
+CH = string.ascii_letters + string.digits + "+-*/=@#$%&!?.,:;<>()[]{}^~_|"
 for s in (16, 22, 24, 32):
     im = Image.open(D % (s, s)).convert("RGBA")
-    px = ["0x%02x%02x%02x%02x" % (a, r, g, b) for r, g, b, a in im.getdata()]
-    out.append("    %d, %d," % im.size)
-    for i in range(0, len(px), 8):
-        out.append("    " + ", ".join(px[i:i + 8]) + ",")
-out.append("};")
-print("\n".join(out))
+    px = list(im.getdata())
+    cols = sorted({(r, g, b) for r, g, b, a in px if a >= 128})
+    code = {c: CH[i // len(CH)] + CH[i % len(CH)] for i, c in enumerate(cols)}
+    rows = []
+    for y in range(s):
+        rows.append("".join(code[px[y * s + x][:3]] if px[y * s + x][3] >= 128 else "  " for x in range(s)))
+    out = ["/* XPM */", "/* srclient window icon %dx%d: Tango \"computer\" (CC0-1.0), mkicon.py */" % (s, s),
+           "static char *srclient_%d[] = {" % s, '"%d %d %d 2",' % (s, s, len(cols) + 1), '"   c None",']
+    out += ['"%s c #%02X%02X%02X",' % (code[c], *c) for c in cols]
+    out += ['"%s",' % r for r in rows]
+    out[-1] = out[-1].rstrip(",")
+    out.append("};")
+    open("icons/srclient-%d.xpm" % s, "w").write("\n".join(out) + "\n")

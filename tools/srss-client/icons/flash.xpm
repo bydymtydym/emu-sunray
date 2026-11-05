@@ -1,0 +1,21 @@
+/* XPM */
+/* srclient status bar: the drives, the body - symbolic "body" (the state) */
+static char *xpm_flash[] = {
+"22 12 4 1",
+"  c None",
+"b s body c #2F6FD0",
+"g c #8C8C88",
+"w c #FFFFFF",
+"                      ",
+"                      ",
+"bbbbbbbbbbbbbbb       ",
+"bbbbbbbbbbbbbbbgggggg ",
+"bbbbbbbbbbbbbbbgggggg ",
+"bbbbbbbbbbbbbbbggwwgg ",
+"bbbbbbbbbbbbbbbgggggg ",
+"bbbbbbbbbbbbbbbggwwgg ",
+"bbbbbbbbbbbbbbbgggggg ",
+"bbbbbbbbbbbbbbbgggggg ",
+"bbbbbbbbbbbbbbb       ",
+"                      "
+};
