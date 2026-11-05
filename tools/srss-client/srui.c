@@ -1310,6 +1310,7 @@ static int menu_build(int m, int arg, struct mi *it)
    (symbolic) is the one given when drawn: the state of the thing (the server's LED, the port's shell,
    the drives' body, the card's border) ---------- */
 #include "icons/server.xpm"
+#include "icons/display.xpm"
 #include "icons/rs232.xpm"
 #include "icons/flash.xpm"
 #include "icons/card-in.xpm"
@@ -1321,7 +1322,7 @@ static int menu_build(int m, int arg, struct mi *it)
 #define ICO_NC 192
 struct ico { char **x; int w, h, nc, ok; unsigned rgb[ICO_NC]; unsigned long px[ICO_NC]; char none[ICO_NC], sym[ICO_NC];
              unsigned char *ix; };
-static struct ico ico_server = { xpm_server }, ico_rs232 = { xpm_rs232 }, ico_flash = { xpm_flash },
+static struct ico ico_server = { xpm_server }, ico_display = { xpm_display }, ico_rs232 = { xpm_rs232 }, ico_flash = { xpm_flash },
                   ico_cardin = { xpm_card_in }, ico_cardout = { xpm_card_out };
 static int ico_parse(struct ico *c, int alloc)   /* 0: not an XPM this reads (1 or 2 characters a pixel) */
 {
@@ -1446,72 +1447,70 @@ static void sb_item_bg(int x0, int x1, int kind)  /* hover: a light frame */
     XSetForeground(dpy, ugc, px_menu); XFillRectangle(dpy, top, ugc, x0, th - SH + 2, x1 - x0, SH - 4);
     XSetForeground(dpy, ugc, px_line); XDrawRectangle(dpy, top, ugc, x0, th - SH + 2, x1 - x0 - 1, SH - 5);
 }
+/* the status bar: icons at the left (the server, the display, the drives, RS-232, the card; the
+   names and numbers — in their tooltips), then a separator and the text: the DTU code, the messages */
 static void ui_status_redraw(void)
 {
-    int y, x, i, w, any = 0, ty; char l[300]; struct sv *s = sv_cur(); const char *cs;
+    int y, x, i, w, any = 0, ty; char l[40];
     if (!ui) return;
     y = th - SH; ty = y + (SH - fh) / 2; nhit = 0;
     XSetForeground(dpy, ugc, px_bar); XFillRectangle(dpy, top, ugc, 0, y, tw, SH);
     XSetForeground(dpy, ugc, px_line); XDrawLine(dpy, top, ugc, 0, y, tw, y);
-    /* left: the server and the terminal's MAC (sn_pick: one for this host, or per network), the resolution */
-    snprintf(l, sizeof l, "%s%s%s%s%s%s", s ? s->host : "", s ? " (" : "", srvname, s ? ")" : "",
-             SN[0] ? _(" · pseudo-MAC ") : "", SN[0] ? mac() : "");
-    w = 6 + 12 + 6 + textw(l) + 6;
-    sb_item_bg(2, 2 + w, H_SRV);
-    icon(top, &ico_server, 8, y + (SH - 16) / 2, act || mock ? px_green : tconnecting ? px_orange : px_red);
-    text(tdraw, &c_text, 8 + 12 + 6, ty, l);
-    sb_hit(2, 2 + w, H_SRV);
-    x = 2 + w + 6;
-    if (sess_w) snprintf(l, sizeof l, _("%d×%d · session %d×%d"), W, H, sess_w, sess_h);
-    else snprintf(l, sizeof l, "%d×%d", W, H);
-    w = textw(l) + 12;
+    x = 2;
+    /* the server: green — connected, orange — connecting, red — not */
+    w = 6 + 12 + 6;
+    sb_item_bg(x, x + w, H_SRV);
+    icon(top, &ico_server, x + 6, y + (SH - 16) / 2, act || mock ? px_green : tconnecting ? px_orange : px_red);
+    sb_hit(x, x + w, H_SRV);
+    x += w + 2;
+    /* the display: orange — the session has another resolution than the window */
+    w = 6 + 18 + 6;
     sb_item_bg(x, x + w, H_RES);
-    text(tdraw, &c_text, x + 6, ty, l);
+    icon(top, &ico_display, x + 6, y + (SH - 14) / 2, sess_w ? px_orange : px_blue);
     sb_hit(x, x + w, H_RES);
-    x += w + 10;
-    if (dtu_shown) {                         /* the DTU's OSD code: hover — what, click — the page */
-        snprintf(l, sizeof l, _("Error %d D"), dtu_shown);
-        w = textw(l) + 12;
-        sb_item_bg(x, x + w, H_CODE);
-        text(tdraw, &c_err, x + 6, ty, l);
-        sb_hit(x, x + w, H_CODE);
-        x += w + 10;
+    x += w + 2;
+    /* the drives and folders: blinking green — transfers, orange — a folder syncing; the number passed */
+    for (i = 0; i < nud; i++) any += uds[i].passed;
+    snprintf(l, sizeof l, "%d", any);
+    w = 6 + 22 + (any ? 4 + textw_f(ufs, l) : 0) + 6;
+    sb_item_bg(x, x + w, H_USB);
+    {   int a = ACT_IDLE;
+        for (i = 0; i < nud; i++) if (uds[i].passed && uds[i].act > a) a = uds[i].act;
+        icon(top, &ico_flash, x + 6, y + (SH - 12) / 2, usb_in < 0 && !mock ? px_line :
+             a && blink ? (a == ACT_IO ? px_green : px_orange) : any ? px_blue : px_grey);
     }
-    /* right: the card, the drives */
-    {   int r = tw - 4, c = card_cur();
-        cs = !card_in ? _("no card") : card_rdr >= 0 ? rds[card_rdr].name :
-             c >= 0 && cds[c].name[0] ? cds[c].name : CARDID;
-        w = 6 + 20 + 6 + textw(cs) + 6;
-        sb_item_bg(r - w, r, H_CARD);
-        icon(top, card_in ? &ico_cardin : &ico_cardout, r - w + 6, y + (SH - 13) / 2, card_rdr >= 0 ? px_blue : px_grey);
-        text(tdraw, card_in ? &c_text : &c_dim, r - w + 6 + 26, ty, cs);
-        sb_hit(r - w, r, H_CARD);
-        r -= w + 6;
-        for (i = 0; i < nud; i++) any += uds[i].passed;
-        snprintf(l, sizeof l, "%d", any);
-        w = 6 + 22 + (any ? 4 + textw_f(ufs, l) : 0) + 6;
-        sb_item_bg(r - w, r, H_USB);
-        {   int a = ACT_IDLE;                /* blinking: green — transfers, orange — a folder syncing */
-            for (i = 0; i < nud; i++) if (uds[i].passed && uds[i].act > a) a = uds[i].act;
-            icon(top, &ico_flash, r - w + 6, y + (SH - 12) / 2, usb_in < 0 && !mock ? px_line :
-                       a && blink ? (a == ACT_IO ? px_green : px_orange) : any ? px_blue : px_grey);
-        }
-        if (any) text_s(tdraw, &c_text, r - w + 6 + 26, y + (SH - fsh) / 2, l);
-        sb_hit(r - w, r, H_USB);
-        r -= w + 6;
-        /* RS-232: the DE-9 of the terminal — light: off, blue: a port chosen, orange: TCP not connected */
-        w = 6 + 28 + 6;
-        sb_item_bg(r - w, r, H_SER);
-        icon(top, &ico_rs232, r - w + 6, y + (SH - 12) / 2, usb_in < 0 && !mock ? px_line : !ser_cur[0] ? px_line :
-             !strncmp(ser_cur, "tcp:", 4) && !ser_tcp_up ? px_orange : px_blue);
-        sb_hit(r - w, r, H_SER);
-        r -= w + 10;
-        if (msg[0]) {
-            XRectangle rc; rc.x = x; rc.y = y; rc.width = r > x ? r - x : 0; rc.height = SH;
-            XftDrawSetClipRectangles(tdraw, 0, 0, &rc, 1);
-            text(tdraw, msg_warn ? &c_err : &c_msg, x, ty, msg);
-            XftDrawSetClip(tdraw, 0);
-        }
+    if (any) text_s(tdraw, &c_text, x + 6 + 26, y + (SH - fsh) / 2, l);
+    sb_hit(x, x + w, H_USB);
+    x += w + 2;
+    /* RS-232: the DE-9 of the terminal — light: off, blue: a port chosen, orange: TCP not connected */
+    w = 6 + 28 + 6;
+    sb_item_bg(x, x + w, H_SER);
+    icon(top, &ico_rs232, x + 6, y + (SH - 12) / 2, usb_in < 0 && !mock ? px_line : !ser_cur[0] ? px_line :
+         !strncmp(ser_cur, "tcp:", 4) && !ser_tcp_up ? px_orange : px_blue);
+    sb_hit(x, x + w, H_SER);
+    x += w + 2;
+    /* the card: blue — a physical one in a reader */
+    w = 6 + 20 + 6;
+    sb_item_bg(x, x + w, H_CARD);
+    icon(top, card_in ? &ico_cardin : &ico_cardout, x + 6, y + (SH - 13) / 2, card_rdr >= 0 ? px_blue : px_grey);
+    sb_hit(x, x + w, H_CARD);
+    x += w + 6;
+    XSetForeground(dpy, ugc, px_line); XDrawLine(dpy, top, ugc, x, y + 5, x, y + SH - 5);
+    x += 8;
+    if (dtu_shown) {                         /* the DTU's OSD code: hover — what, click — the page */
+        char e[40];
+        snprintf(e, sizeof e, _("Error %d D"), dtu_shown);
+        w = textw(e) + 12;
+        sb_item_bg(x - 6, x - 6 + w, H_CODE);
+        text(tdraw, &c_err, x, ty, e);
+        sb_hit(x - 6, x - 6 + w, H_CODE);
+        x += w + 4;
+    }
+    if (msg[0]) {
+        XRectangle rc; rc.x = x; rc.y = y; rc.width = tw - 4 > x ? tw - 4 - x : 0; rc.height = SH;
+        XftDrawSetClipRectangles(tdraw, 0, 0, &rc, 1);
+        text(tdraw, msg_warn ? &c_err : &c_msg, x, ty, msg);
+        XftDrawSetClip(tdraw, 0);
     }
 }
 static void ui_msg(const char *f, ...)

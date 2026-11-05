@@ -1,0 +1,26 @@
+/* XPM */
+/* srclient status bar: the display (a monitor with a window on it), the screen - symbolic "scr":
+   blue - the session has the resolution of the window, orange - another one */
+static char *xpm_display[] = {
+"18 14 6 1",
+"  c None",
+"o c #2E3238",
+"s s scr c #3C78C8",
+"w c #F0F2F4",
+"t c #5A606A",
+"g c #8C9098",
+"oooooooooooooooooo",
+"osssssssssssssssso",
+"osssssssssssssssso",
+"ossstttttttttsssso",
+"ossstwwwwwwwtsssso",
+"ossstwwwwwwwtsssso",
+"ossstwwwwwwwtsssso",
+"ossstttttttttsssso",
+"osssssssssssssssso",
+"osssssssssssssssso",
+"oooooooooooooooooo",
+"       gggg       ",
+"       gggg       ",
+"    gggggggggg    "
+};
