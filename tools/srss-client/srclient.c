@@ -2,11 +2,13 @@
  * srclient.c — software Sun Ray DTU for SRSS 4.0 (X11 window, keyboard, mouse).
  * Protocol: docs/srss-client/notes.md (reverse engineered). Builds on Linux and Solaris 10:
  *   Linux:      cc -O2 -o srclient srclient.c $(pkg-config --cflags --libs xft) -lX11
- *   Solaris 10: cc -O -DNO_UI -o srclient srclient.c -I/usr/openwin/include -L/usr/openwin/lib \
- *               -R/usr/openwin/lib -lX11 -lsocket -lnsl   (no window of srui.c: Linux only)
+ *   Solaris 10: /usr/sfw/bin/gcc -O2 -o srclient srclient.c -I/usr/openwin/include \
+ *               -I/usr/sfw/include/freetype2 -L/usr/openwin/lib -R/usr/openwin/lib -lXft -lX11 -lsocket -lnsl
+ *               (the window, without srusb: drives and RS-232 — Linux only); without the window
+ *               (fixed shortcuts, no menu): cc -O -DNO_UI … -lX11 -lsocket -lnsl
  * Usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] [-L] SERVER
  *   -n: the terminal's SN ("MAC", 12 hex); by default it is made from this host (or this host and
- *   the terminal network the server is reached by — menu Server; sn_pick), shown in the status bar.
+ *   the terminal network the server is reached by — menu Server; sn_pick), shown in the server's tooltip.
  *   -c: emulated smart card, inserted at start; -C: the same card, not inserted. Insert/remove while
  *   running: Ctrl+Alt+Shift+C (toggle), SIGUSR1 (insert), SIGUSR2 (remove). -e: emulate the card
  *   itself (ATR + APDU, the server reads the ID as from a real card; MicroPayflex only), else the

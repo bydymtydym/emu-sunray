@@ -17,11 +17,16 @@
  *   msgfmt) and read here; the language — of the locale or chosen in the ? menu (srclient.conf lang=).
  */
 #include <X11/Xft/Xft.h>
+#ifndef X_HAVE_UTF8_STRING               /* X11R6.4 (Solaris 10 /usr/openwin): no Xutf8*; Xmb* — in the
+                                            codeset of the locale, the same in a UTF-8 one */
+#define Xutf8TextListToTextProperty XmbTextListToTextProperty
+#define Xutf8SetWMProperties XmbSetWMProperties
+#define Xutf8LookupString XmbLookupString
+#endif
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <stdarg.h>
 #include <time.h>
-#include <ifaddrs.h>
 #include <net/if.h>
 #include <glob.h>
 #include <dirent.h>
@@ -827,16 +832,16 @@ static void sv_open(void)
     /* the group on every IPv4 interface: with INADDR_ANY only the one of the default route (the
        terminal network is another one) */
     m.imr_multiaddr.s_addr = inet_addr("224.101.101.101");
-    {   struct ifaddrs *ifs, *i;
-        if (getifaddrs(&ifs) == 0) {
-            for (i = ifs; i; i = i->ifa_next)
-                if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && !(i->ifa_flags & IFF_LOOPBACK) &&
-                    (i->ifa_flags & IFF_MULTICAST)) {
-                    m.imr_interface = ((struct sockaddr_in *)i->ifa_addr)->sin_addr;
-                    setsockopt(msock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m);
-                }
-            freeifaddrs(ifs);
-        }
+    {   struct ifconf ic; struct ifreq ifr[64]; int i;   /* SIOCGIFCONF: Solaris 10 has no getifaddrs */
+        ic.ifc_len = sizeof ifr; ic.ifc_req = ifr;
+        if (ioctl(msock, SIOCGIFCONF, &ic) == 0)
+            for (i = 0; i < ic.ifc_len / (int)sizeof ifr[0]; i++) {
+                struct ifreq f = ifr[i];
+                if (ifr[i].ifr_addr.sa_family != AF_INET || ioctl(msock, SIOCGIFFLAGS, &f) < 0 ||
+                    (f.ifr_flags & IFF_LOOPBACK) || !(f.ifr_flags & IFF_MULTICAST)) continue;
+                m.imr_interface = ((struct sockaddr_in *)&ifr[i].ifr_addr)->sin_addr;
+                setsockopt(msock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m);
+            }
     }
 }
 static const char *hexip(const char *h)
