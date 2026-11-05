@@ -193,7 +193,7 @@ enum { M_MAIN, M_DTU, M_KBD, M_USB, M_CARDS, M_VIEW, M_HELP, M_RES, M_DEL, M_SRV
 enum { A_NONE, A_EXIT, A_RECONNECT, A_PASTE, A_LSYNC, A_LFLIP, A_USB, A_USB_AUTO, A_USB_SINK, A_DIR, A_FOLDER, A_FDEL, A_CARD, A_CARD_OUT,
        A_CARD_NEW, A_CARD_DEL, A_FULL, A_RES, A_RES_SCREEN, A_RES_WIN, A_RES_SESS, A_FS_RES, A_SRV, A_SRV_OTHER,
        A_RDR, A_RDR_COPY, A_RDR_AUTO, A_RDR_MODE, A_GET, A_ABOUT, A_CODES, A_LANG,
-       A_SER_OFF, A_SER, A_SER_HAND, A_SER_ADD, A_SER_DEL, A_CARD_TGL, A_MENU, A_KEYS, A_MAC_NET, A_MAC_TYPE, A_MAC_CLIP };
+       A_SER_OFF, A_SER, A_SER_HAND, A_SER_ADD, A_SER_DEL, A_CARD_TGL, A_MENU, A_KEYS, A_MAC_NET, A_MAC_TYPE, A_MAC_CLIP, A_MIC };
 #define F_SEP 1
 #define F_DIS 2
 #define F_CHK 4                             /* check box */
@@ -217,7 +217,7 @@ static const int RES[][2] = { {800, 600}, {1024, 768}, {1280, 720}, {1280, 800},
 #define NRES (int)(sizeof RES / sizeof RES[0])
 
 /* status bar hit areas (click: menu, hover: tooltip) */
-enum { H_SRV, H_RES, H_USB, H_CARD, H_CODE, H_SER };
+enum { H_SRV, H_RES, H_USB, H_CARD, H_CODE, H_SER, H_MIC };
 struct hit { int x0, x1, kind; };
 static struct hit hits[8]; static int nhit, hover = -1;
 static double hover_t;
@@ -1211,6 +1211,9 @@ static int menu_build(int m, int arg, struct mi *it)
         n = add(it, n, A_MAC_TYPE, 0, SN[0] ? 0 : F_DIS, hk_of(A_MAC_TYPE), _("Pass the pseudo-MAC to the session (%s)"), SN);
         n = add(it, n, A_MAC_CLIP, 0, SN[0] ? 0 : F_DIS, hk_of(A_MAC_CLIP), _("Pass the pseudo-MAC to the clipboard (%s)"), SN);
         n = SEP(n);
+        n = add(it, n, A_MIC, 0, F_CHK | (mic_on ? F_ON : 0), hk_of(A_MIC), "%s",
+                _("The microphone of this computer to the session"));
+        n = SEP(n);
         n = add(it, n, A_EXIT, 0, 0, hk_of(A_EXIT), "%s", _("Exit"));
         break;
     case M_SRV:
@@ -1316,6 +1319,7 @@ static int menu_build(int m, int arg, struct mi *it)
    the drives' body, the card's border) ---------- */
 #include "icons/server.xpm"
 #include "icons/display.xpm"
+#include "icons/mic.xpm"
 #include "icons/rs232.xpm"
 #include "icons/flash.xpm"
 #include "icons/card-in.xpm"
@@ -1327,7 +1331,7 @@ static int menu_build(int m, int arg, struct mi *it)
 #define ICO_NC 192
 struct ico { char **x; int w, h, nc, ok; unsigned rgb[ICO_NC]; unsigned long px[ICO_NC]; char none[ICO_NC], sym[ICO_NC];
              unsigned char *ix; };
-static struct ico ico_server = { xpm_server }, ico_display = { xpm_display }, ico_rs232 = { xpm_rs232 }, ico_flash = { xpm_flash },
+static struct ico ico_server = { xpm_server }, ico_display = { xpm_display }, ico_mic = { xpm_mic }, ico_rs232 = { xpm_rs232 }, ico_flash = { xpm_flash },
                   ico_cardin = { xpm_card_in }, ico_cardout = { xpm_card_out };
 static int ico_parse(struct ico *c, int alloc)   /* 0: not an XPM this reads (1 or 2 characters a pixel) */
 {
@@ -1499,7 +1503,15 @@ static void ui_status_redraw(void)
     sb_item_bg(x, x + w, H_CARD);
     icon(top, card_in ? &ico_cardin : &ico_cardout, x + 6, y + (SH - 13) / 2, card_rdr >= 0 ? px_blue : px_grey);
     sb_hit(x, x + w, H_CARD);
-    x += w + 6;
+    x += w + 2;
+    if (mic_live) {                          /* the session records: red — this computer's sound, grey — silence */
+        w = 6 + 10 + 6;
+        sb_item_bg(x, x + w, H_MIC);
+        icon(top, &ico_mic, x + 6, y + (SH - 16) / 2, mic_on && mic_fd >= 0 ? px_red : px_grey);
+        sb_hit(x, x + w, H_MIC);
+        x += w + 2;
+    }
+    x += 4;
     XSetForeground(dpy, ugc, px_line); XDrawLine(dpy, top, ugc, x, y + 5, x, y + SH - 5);
     x += 8;
     if (dtu_shown) {                         /* the DTU's OSD code: hover — what, click — the page */
@@ -1609,6 +1621,12 @@ static int tip_lines(int kind, char l[][200], int *bold)
                  dtu_shown == 26 ? _("Connected, the session draws nothing (no X server for it?)") :
                  dtu_shown == 6 ? _("The server denies this terminal or card access") : "");
         snprintf(l[n++], 200, "%s", _("Click: what to check on the server and here"));
+    } else if (kind == H_MIC) {
+        snprintf(l[n++], 200, "%s", _("The session records sound"));
+        snprintf(l[n++], 200, "%s", !mic_on ? _("Silence: the microphone of this computer is off (menu Server)") :
+                 mic_fd < 0 ? _("Silence: no sound from this computer (parec, SR_MIC)") :
+                 _("From the microphone of this computer"));
+        snprintf(l[n++], 200, _("To %s:%u"), inet_ntoa(mic_to.sin_addr), ntohs(mic_to.sin_port));
     } else if (kind == H_CARD) {
         int c = card_cur();
         if (!card_in) { snprintf(l[n++], 200, "%s", _("No card in the terminal")); *bold = 0; }
@@ -2079,6 +2097,7 @@ static struct hk hks[] = {               /* id 0: a section title */
     { "macnet", N_("A pseudo-MAC of its own for each network (on/off)"), A_MAC_NET, 0, 0, 0, 0 },
     { "mactype", N_("Pass the pseudo-MAC to the session"), A_MAC_TYPE, 0, 0, 0, 0 },
     { "macclip", N_("Pass the pseudo-MAC to the clipboard"), A_MAC_CLIP, 0, 0, 0, 0 },
+    { "mic", N_("The microphone of this computer to the session (on/off)"), A_MIC, 0, 0, 0, 0 },
     { "exit", N_("Exit"), A_EXIT, 0, 0, 0, 0 },
     { 0, N_("Keyboard"), 0, 0, 0, 0, 0 },
     { "paste", N_("Pass the clipboard to the session"), A_PASTE, KM_CAS, XK_v, 0, 0 },
@@ -2423,6 +2442,12 @@ static void do_action(int a, int arg)
                          : _("Pseudo-MAC: one for this computer — %s"), mac());
         ui_title(); menus_refresh();
         break;
+    case A_MIC:                              /* off: the session gets silence (the recording keeps going) */
+        mic_set(!mic_on); conf_set("mic", mic_on ? 0 : "off");
+        ui_msg(mic_on ? _("Microphone: the sound of this computer goes to the session when it records")
+                      : _("Microphone: off — the session gets silence"));
+        menus_refresh(); ui_status_redraw();
+        break;
     case A_MAC_TYPE:                         /* typed as the paste: into the focused field of the session */
         if (SN[0]) paste_text((const unsigned char *)SN, strlen(SN));
         break;
@@ -2564,6 +2589,7 @@ static void ui_init(int argc, char **argv)
     hk_load();                               /* also kiosk: its shortcuts are the window's */
     {   char v[16];                          /* before the first connection: the SN is made by it */
         sn_pernet = conf_get("pseudo_mac", v, sizeof v) && !strcmp(v, "network");
+        mic_on = !(conf_get("mic", v, sizeof v) && !strcmp(v, "off"));
     }
     if (mock) ui_mock();
     else if (!kiosk) {
@@ -2595,7 +2621,7 @@ static void bar_click(XButtonEvent *b)
     }
     if (b->y >= th - SH)                     /* the status bar items */
         for (i = 0; i < nhit; i++) if (b->x >= hits[i].x0 && b->x < hits[i].x1) {
-            int k = hits[i].kind, m = k == H_SRV ? M_SRV : k == H_RES ? M_RES : k == H_USB ? M_DRIVES : k == H_SER ? M_RS232 : M_CARDS;
+            int k = hits[i].kind, m = k == H_SRV ? M_SRV : k == H_RES ? M_RES : k == H_USB ? M_DRIVES : k == H_SER ? M_RS232 : k == H_MIC ? M_DTU : M_CARDS;
             int rx, ry; Window ch;
             if (k == H_CODE) { doc_open(dtu_shown); return; }
             XTranslateCoordinates(dpy, top, DefaultRootWindow(dpy), hits[i].x0, th - SH, &rx, &ry, &ch);
@@ -2749,6 +2775,16 @@ static void ui_io(fd_set *rf)
     if (usb_in >= 0 && FD_ISSET(usb_in, rf)) usb_read();
     if (msock >= 0 && FD_ISSET(msock, rf)) sv_read();
     if (pick_fd >= 0 && FD_ISSET(pick_fd, rf)) dir_pick_read();
+}
+/* the session has started / stopped recording (srclient.c mic_req) */
+static void ui_mic(int on)
+{
+    if (on) ui_msg(mic_on ? (mic_fd >= 0 ? _("The session records: the microphone of this computer is on")
+                                         : _("The session records: no sound from this computer, silence"))
+                          : _("The session records: the microphone is off, silence"));
+    else ui_msg("%s", _("The session has stopped recording"));
+    if (tip_kind == H_MIC) tip_hide();
+    ui_status_redraw();
 }
 /* the session repainted less than the screen: it started with another resolution (srclient.c) */
 static void ui_session_size(void)

@@ -4,151 +4,16 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: srclient\n"
-"Language: ru\n"
-"Language-Team: Russian\n"
-"Last-Translator: emu-sunray\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-11-05 12:45+0300\n"
 "PO-Revision-Date: 2026-11-05 08:00+0300\n"
-"X-Native-Language: Русский\n"
+"Last-Translator: emu-sunray\n"
+"Language-Team: Russian\n"
+"Language: ru\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-
-#, c-format
-msgid "%s: %s (udev rule 70-srusb.rules?)"
-msgstr "%s: %s (правило udev 70-srusb.rules?)"
-
-#, c-format
-msgid "%s: interface %s is not taken: %s"
-msgstr "%s: интерфейс %s не занят: %s"
-
-#, c-format
-msgid "%s: mounted on this computer (%s) — not passed"
-msgstr "%s: смонтирован на этом компьютере (%s) — не передан"
-
-#, c-format
-msgid "%s: not in the session any more (logout?) — given back, pass it again"
-msgstr "%s: больше не в сеансе (выход?) — возвращён, передайте снова"
-
-#, c-format
-msgid "%s: mounted on this computer (%s) and in use: %s — close them, then pass it"
-msgstr "%s: смонтирован на этом компьютере (%s) и занят: %s — закройте их и передайте снова"
-
-#, c-format
-msgid "%s: no such device"
-msgstr "%s: нет такого устройства"
-
-#, c-format
-msgid "%s: not a folder"
-msgstr "%s: не каталог"
-
-#, c-format
-msgid "%s: passed already — this folder, one inside it or the one it is inside of (maybe by another emulator)"
-msgstr "%s: уже передан — этот каталог, вложенный в него или внешний (возможно, другим эмулятором)"
-
-#, c-format
-msgid "%s: passed already"
-msgstr "%s: уже передан"
-
-#, c-format
-msgid "%s: plugged in again"
-msgstr "%s: подключён заново"
-
-#, c-format
-msgid "%s: the folder is gone — given back"
-msgstr "%s: каталога больше нет — возвращён"
-
-#, c-format
-msgid "%s: the folder is gone — the session's changes are NOT saved"
-msgstr "%s: каталога нет — изменения сеанса НЕ сохранены"
-
-#, c-format
-msgid "RS-232: %s: %s"
-msgstr "RS-232: %s: %s"
-
-#, c-format
-msgid "%s: the session's writes are refused — no room for them on this computer (%s)"
-msgstr "%s: запись сеанса отклонена — на этом компьютере нет для неё места (%s)"
-
-msgid "Server"
-msgstr "Сервер"
-
-msgid "Reconnect"
-msgstr "Переподключиться"
-
-msgid "Another server…"
-msgstr "Другой сервер…"
-
-msgid "A pseudo-MAC of its own for each network (on/off)"
-msgstr "Свой псевдо-MAC для каждой сети (вкл./выкл.)"
-
-msgid "Pass the pseudo-MAC to the session"
-msgstr "Передать псевдо-MAC в сеанс"
-
-msgid "Pass the pseudo-MAC to the clipboard"
-msgstr "Передать псевдо-MAC в буфер обмена"
-
-msgid "Exit"
-msgstr "Выход"
-
-msgid "Keyboard"
-msgstr "Клавиатура"
-
-msgid "Pass the clipboard to the session"
-msgstr "Передать содержимое буфера в сеанс"
-
-msgid "Get the clipboard of the session…"
-msgstr "Получить содержимое буфера из сеанса…"
-
-msgid "Synchronize the keyboard layout (on/off)"
-msgstr "Синхронизировать раскладку (вкл./выкл.)"
-
-msgid "Fix a layout synchronization failure"
-msgstr "Исправить сбой синхронизации раскладок"
-
-msgid "Shortcuts…"
-msgstr "Горячие клавиши…"
-
-msgid "Storage"
-msgstr "Накопители"
-
-msgid "Pass a folder…"
-msgstr "Передать каталог…"
-
-msgid "Pass newly plugged drives to the session (on/off)"
-msgstr "Передавать в сеанс вновь вставленные накопители (вкл./выкл.)"
-
-msgid "Prevent a server failure on a sudden drive removal (on/off)"
-msgstr "Предотвращать сбой сервера при внезапном отключении накопителя (вкл./выкл.)"
-
-msgid "Cards"
-msgstr "Карты"
-
-msgid "Insert / remove the card"
-msgstr "Вставить / извлечь карту"
-
-msgid "Display"
-msgstr "Экран"
-
-msgid "Full screen (on/off)"
-msgstr "Полный экран (вкл./выкл.)"
-
-msgid "Full screen: the resolution of the current monitor (on/off)"
-msgstr "В полном экране — разрешение текущего монитора (вкл./выкл.)"
-
-msgid "Window size: as the session"
-msgstr "Размер окна: как у сеанса"
-
-msgid "Window size: fit the current window"
-msgstr "Размер окна: по текущему размеру окна"
-
-msgid "The whole menu at the pointer (also in full screen)"
-msgstr "Всё меню у указателя (и в полном экране)"
-
-msgid "?"
-msgstr "?"
-
-msgid "DTU error codes"
-msgstr "Коды ошибок DTU"
+"X-Native-Language: Русский\n"
 
 #, c-format
 msgid "Pasting %d characters (Esc: stop)"
@@ -215,11 +80,80 @@ msgid "%s: given back to this computer"
 msgstr "%s: возвращён этому компьютеру"
 
 #, c-format
+msgid "%s: %s (udev rule 70-srusb.rules?)"
+msgstr "%s: %s (правило udev 70-srusb.rules?)"
+
+#, c-format
+msgid "%s: interface %s is not taken: %s"
+msgstr "%s: интерфейс %s не занят: %s"
+
+#, c-format
+msgid "%s: mounted on this computer (%s) — not passed"
+msgstr "%s: смонтирован на этом компьютере (%s) — не передан"
+
+#, c-format
+msgid "%s: not in the session any more (logout?) — given back, pass it again"
+msgstr "%s: больше не в сеансе (выход?) — возвращён, передайте снова"
+
+#, c-format
+msgid ""
+"%s: mounted on this computer (%s) and in use: %s — close them, then pass it"
+msgstr ""
+"%s: смонтирован на этом компьютере (%s) и занят: %s — закройте их и "
+"передайте снова"
+
+#, c-format
+msgid "%s: no such device"
+msgstr "%s: нет такого устройства"
+
+#, c-format
+msgid "%s: not a folder"
+msgstr "%s: не каталог"
+
+#, c-format
+msgid ""
+"%s: passed already — this folder, one inside it or the one it is inside of "
+"(maybe by another emulator)"
+msgstr ""
+"%s: уже передан — этот каталог, вложенный в него или внешний (возможно, "
+"другим эмулятором)"
+
+#, c-format
+msgid "%s: passed already"
+msgstr "%s: уже передан"
+
+#, c-format
+msgid "%s: plugged in again"
+msgstr "%s: подключён заново"
+
+#, c-format
+msgid "%s: the folder is gone — given back"
+msgstr "%s: каталога больше нет — возвращён"
+
+#, c-format
+msgid "%s: the folder is gone — the session's changes are NOT saved"
+msgstr "%s: каталога нет — изменения сеанса НЕ сохранены"
+
+#, c-format
+msgid "RS-232: %s: %s"
+msgstr "RS-232: %s: %s"
+
+#, c-format
+msgid ""
+"%s: the session's writes are refused — no room for them on this computer (%s)"
+msgstr ""
+"%s: запись сеанса отклонена — на этом компьютере нет для неё места (%s)"
+
+#, c-format
 msgid "%s: %s new, %s changed, %s moved, %s deleted%s%s"
 msgstr "%s: новых %s, изменено %s, перенесено %s, удалено %s%s%s"
 
-msgid " (changed on both sides: this computer's kept, the session's — *.from-session)"
-msgstr " (изменён с обеих сторон: файл компьютера сохранён, из сеанса — *.from-session)"
+msgid ""
+" (changed on both sides: this computer's kept, the session's — *.from-"
+"session)"
+msgstr ""
+" (изменён с обеих сторон: файл компьютера сохранён, из сеанса — *.from-"
+"session)"
 
 msgid " (errors: see the log)"
 msgstr " (ошибки — в журнале)"
@@ -241,7 +175,8 @@ msgid "%s: stays in the session"
 msgstr "%s: остаётся в сеансе"
 
 #, c-format
-msgid "The drive was pulled out while the session was writing: %s not written to it"
+msgid ""
+"The drive was pulled out while the session was writing: %s not written to it"
 msgstr "Накопитель вынут, пока сеанс писал: на него не записано %s"
 
 #, c-format
@@ -275,7 +210,8 @@ msgid "srusb stopped: restarting"
 msgstr "srusb остановлен — перезапуск"
 
 msgid "srusb exited: restarting (folders' changes not yet applied are lost)"
-msgstr "srusb завершился — перезапуск (неперенесённые изменения каталогов потеряны)"
+msgstr ""
+"srusb завершился — перезапуск (неперенесённые изменения каталогов потеряны)"
 
 msgid "USB passthrough stopped (srusb exits again and again, see the log)"
 msgstr "Проброс USB остановлен (srusb завершается снова и снова, см. журнал)"
@@ -289,12 +225,19 @@ msgid "Connected to %s"
 msgstr "Подключение к %s"
 
 #, c-format
-msgid "Exit: waiting until the session has written to the drives (%d) — Exit again: at once"
-msgstr "Выход: ждём, пока сеанс допишет на накопители (%d), — «Выход» ещё раз: сразу"
+msgid ""
+"Exit: waiting until the session has written to the drives (%d) — Exit again: "
+"at once"
+msgstr ""
+"Выход: ждём, пока сеанс допишет на накопители (%d), — «Выход» ещё раз: сразу"
 
 #, c-format
-msgid "To %s: waiting until the session has written to the drives (%d) — choose it again: at once"
-msgstr "Переход на %s: ждём, пока сеанс допишет на накопители (%d), — выбрать ещё раз: сразу"
+msgid ""
+"To %s: waiting until the session has written to the drives (%d) — choose it "
+"again: at once"
+msgstr ""
+"Переход на %s: ждём, пока сеанс допишет на накопители (%d), — выбрать ещё "
+"раз: сразу"
 
 #, c-format
 msgid "RS-232: %s — a path (/dev/pts/3), pty or tcp:HOST:PORT is needed"
@@ -349,6 +292,9 @@ msgstr "сеансов: %d"
 msgid "no announcements"
 msgstr "без анонса"
 
+msgid "Another server…"
+msgstr "Другой сервер…"
+
 msgid "USB drives of this computer"
 msgstr "USB-накопители этого компьютера"
 
@@ -370,6 +316,9 @@ msgstr "Каталоги этого компьютера"
 msgid " (no folder)"
 msgstr " (нет каталога)"
 
+msgid "DTU error codes"
+msgstr "Коды ошибок DTU"
+
 msgid "About…"
 msgstr "О проекте…"
 
@@ -381,6 +330,9 @@ msgstr "Как в настройках текущего окружения"
 
 msgid "Servers"
 msgstr "Серверы"
+
+msgid "Reconnect"
+msgstr "Переподключиться"
 
 msgid "set by -n"
 msgstr "задан -n"
@@ -396,11 +348,32 @@ msgstr "Передать псевдо-MAC в сеанс (%s)"
 msgid "Pass the pseudo-MAC to the clipboard (%s)"
 msgstr "Передать псевдо-MAC в буфер обмена (%s)"
 
+msgid "The microphone of this computer to the session"
+msgstr "Микрофон этого компьютера — в сеанс"
+
+msgid "Exit"
+msgstr "Выход"
+
+msgid "Pass the clipboard to the session"
+msgstr "Передать содержимое буфера в сеанс"
+
 msgid "srcopy in the session"
 msgstr "srcopy в сеансе"
 
+msgid "Get the clipboard of the session…"
+msgstr "Получить содержимое буфера из сеанса…"
+
 msgid "Synchronize the keyboard layout"
 msgstr "Синхронизировать раскладку"
+
+msgid "Fix a layout synchronization failure"
+msgstr "Исправить сбой синхронизации раскладок"
+
+msgid "Shortcuts…"
+msgstr "Горячие клавиши…"
+
+msgid "Pass a folder…"
+msgstr "Передать каталог…"
 
 msgid "Remove a folder from the list"
 msgstr "Убрать каталог из списка"
@@ -408,7 +381,8 @@ msgstr "Убрать каталог из списка"
 msgid "Pass newly plugged drives to the session"
 msgstr "Передавать в сеанс вновь вставленные накопители"
 
-msgid "Prevent a server failure on a sudden drive removal (by faking the drive)"
+msgid ""
+"Prevent a server failure on a sudden drive removal (by faking the drive)"
 msgstr "Предотвращать сбой сервера обманом при внезапном отключении накопителя"
 
 msgid "Virtual cards"
@@ -496,12 +470,20 @@ msgstr "Нет страницы %s"
 msgid "Opening %s"
 msgstr "Открывается %s"
 
-msgid " · pseudo-MAC "
-msgstr " · псевдо-MAC "
+msgid "Server"
+msgstr "Сервер"
 
-#, c-format
-msgid "%d×%d · session %d×%d"
-msgstr "%d×%d · сеанс %d×%d"
+msgid "Keyboard"
+msgstr "Клавиатура"
+
+msgid "Storage"
+msgstr "Накопители"
+
+msgid "Cards"
+msgstr "Карты"
+
+msgid "Display"
+msgstr "Экран"
 
 #, c-format
 msgid "Error %d D"
@@ -626,7 +608,8 @@ msgstr "    серийный %s"
 msgid "DTU code %d D"
 msgstr "Код DTU %d D"
 
-msgid "The server refuses the connection: Sun Ray services do not listen on 7009"
+msgid ""
+"The server refuses the connection: Sun Ray services do not listen on 7009"
 msgstr "Сервер отклоняет подключение: службы Sun Ray не слушают порт 7009"
 
 msgid "No server answers: no route, a timeout or an unknown name"
@@ -643,6 +626,22 @@ msgstr "Сервер отказал терминалу или карте в до
 
 msgid "Click: what to check on the server and here"
 msgstr "Щелчок — что проверить на сервере и здесь"
+
+msgid "The session records sound"
+msgstr "Сеанс записывает звук"
+
+msgid "Silence: the microphone of this computer is off (menu Server)"
+msgstr "Тишина: микрофон этого компьютера выключен (меню «Сервер»)"
+
+msgid "Silence: no sound from this computer (parec, SR_MIC)"
+msgstr "Тишина: нет звука с этого компьютера (parec, SR_MIC)"
+
+msgid "From the microphone of this computer"
+msgstr "С микрофона этого компьютера"
+
+#, c-format
+msgid "To %s:%u"
+msgstr "На %s:%u"
 
 msgid "No card in the terminal"
 msgstr "Карты в терминале нет"
@@ -731,11 +730,58 @@ msgstr "Карта создана: %s (токен — в буфере обмен
 msgid "The token is in the clipboard. Register it for a user:"
 msgstr "Токен — в буфере обмена. Зарегистрируйте карту за пользователем:"
 
-msgid "Shortcuts: click one (or Enter) and press the new keys; Backspace — none."
-msgstr "Горячие клавиши: щёлкните строку (или Enter) и нажмите новое сочетание; Backspace — без него."
+msgid "A pseudo-MAC of its own for each network (on/off)"
+msgstr "Свой псевдо-MAC для каждой сети (вкл./выкл.)"
+
+msgid "Pass the pseudo-MAC to the session"
+msgstr "Передать псевдо-MAC в сеанс"
+
+msgid "Pass the pseudo-MAC to the clipboard"
+msgstr "Передать псевдо-MAC в буфер обмена"
+
+msgid "The microphone of this computer to the session (on/off)"
+msgstr "Микрофон этого компьютера — в сеанс (вкл./выкл.)"
+
+msgid "Synchronize the keyboard layout (on/off)"
+msgstr "Синхронизировать раскладку (вкл./выкл.)"
+
+msgid "Pass newly plugged drives to the session (on/off)"
+msgstr "Передавать в сеанс вновь вставленные накопители (вкл./выкл.)"
+
+msgid "Prevent a server failure on a sudden drive removal (on/off)"
+msgstr ""
+"Предотвращать сбой сервера при внезапном отключении накопителя (вкл./выкл.)"
+
+msgid "Insert / remove the card"
+msgstr "Вставить / извлечь карту"
+
+msgid "Full screen (on/off)"
+msgstr "Полный экран (вкл./выкл.)"
+
+msgid "Full screen: the resolution of the current monitor (on/off)"
+msgstr "В полном экране — разрешение текущего монитора (вкл./выкл.)"
+
+msgid "Window size: as the session"
+msgstr "Размер окна: как у сеанса"
+
+msgid "Window size: fit the current window"
+msgstr "Размер окна: по текущему размеру окна"
+
+msgid "The whole menu at the pointer (also in full screen)"
+msgstr "Всё меню у указателя (и в полном экране)"
+
+msgid "?"
+msgstr "?"
+
+msgid ""
+"Shortcuts: click one (or Enter) and press the new keys; Backspace — none."
+msgstr ""
+"Горячие клавиши: щёлкните строку (или Enter) и нажмите новое сочетание; "
+"Backspace — без него."
 
 msgid "A shortcut needs Ctrl, Alt or Super; its keys do not reach the session."
-msgstr "В сочетании нужен Ctrl, Alt или Super; эти клавиши в сеанс не передаются."
+msgstr ""
+"В сочетании нужен Ctrl, Alt или Super; эти клавиши в сеанс не передаются."
 
 msgid "press the keys…"
 msgstr "нажмите сочетание…"
@@ -757,21 +803,30 @@ msgid "Press the new shortcut; Esc — cancel, Backspace — none"
 msgstr "Нажмите новое сочетание; Esc — отмена, Backspace — без сочетания"
 
 #, c-format
-msgid "%s: a shortcut needs Ctrl, Alt or Super (the key itself is for the session)"
+msgid ""
+"%s: a shortcut needs Ctrl, Alt or Super (the key itself is for the session)"
 msgstr "%s: в сочетании нужен Ctrl, Alt или Super (сама клавиша — для сеанса)"
 
 msgid "All shortcuts are the defaults"
 msgstr "Все сочетания — по умолчанию"
 
 #, c-format
-msgid "Built %s %s; the terminal's pseudo-MAC is in the status bar (menu Server: one per network)"
-msgstr "Собран %s %s; псевдо-MAC терминала — в строке состояния (меню «Сервер»: свой для каждой сети)"
+msgid ""
+"Built %s %s; the terminal's pseudo-MAC is in the status bar (menu Server: "
+"one per network)"
+msgstr ""
+"Собран %s %s; псевдо-MAC терминала — в строке состояния (меню «Сервер»: свой "
+"для каждой сети)"
 
 msgid "Sun Ray DTU emulator (srclient, srusb)"
 msgstr "Эмулятор Sun Ray DTU (srclient, srusb)"
 
-msgid "A software terminal for Sun Ray Server Software 4.0: screen, keyboard, sound, cards, USB drives, folders"
-msgstr "Программный терминал для Sun Ray Server Software 4.0: экран, клавиатура, звук, карты, накопители, каталоги"
+msgid ""
+"A software terminal for Sun Ray Server Software 4.0: screen, keyboard, "
+"sound, cards, USB drives, folders"
+msgstr ""
+"Программный терминал для Sun Ray Server Software 4.0: экран, клавиатура, "
+"звук, карты, накопители, каталоги"
 
 msgid "Reconnected"
 msgstr "Переподключение"
@@ -799,11 +854,19 @@ msgstr "%s: каталога нет"
 msgid "%s: removed from the list"
 msgstr "%s: убран из списка"
 
-msgid "A drive pulled out while the session writes: srusb answers for it until the server is quiet"
-msgstr "Накопитель вынут во время записи: эмулятор отвечает за него, пока сервер не замолчит"
+msgid ""
+"A drive pulled out while the session writes: srusb answers for it until the "
+"server is quiet"
+msgstr ""
+"Накопитель вынут во время записи: эмулятор отвечает за него, пока сервер не "
+"замолчит"
 
-msgid "A drive pulled out: gone at once, as from a DTU (the server may hang if it was writing)"
-msgstr "Вынутый накопитель пропадает сразу, как у DTU (сервер может зависнуть, если писал)"
+msgid ""
+"A drive pulled out: gone at once, as from a DTU (the server may hang if it "
+"was writing)"
+msgstr ""
+"Вынутый накопитель пропадает сразу, как у DTU (сервер может зависнуть, если "
+"писал)"
 
 #, c-format
 msgid "A virtual copy of the card in %s:"
@@ -827,14 +890,23 @@ msgstr "Уничтожить виртуальную карту %s?"
 msgid "Its registration on the server stays."
 msgstr "Регистрация на сервере останется."
 
-msgid "A port for the terminal's RS-232 (its port on the server: $UTDEVROOT/dev/term/a)."
+msgid ""
+"A port for the terminal's RS-232 (its port on the server: $UTDEVROOT/dev/"
+"term/a)."
 msgstr "Порт для RS-232 терминала (на сервере — $UTDEVROOT/dev/term/a)."
 
-msgid "A path (/dev/pts/3 — e.g. the serial port of a virtual machine), or pty —"
-msgstr "Путь (/dev/pts/3 — например, последовательный порт виртуальной машины) или pty —"
+msgid ""
+"A path (/dev/pts/3 — e.g. the serial port of a virtual machine), or pty —"
+msgstr ""
+"Путь (/dev/pts/3 — например, последовательный порт виртуальной машины) или "
+"pty —"
 
-msgid "a new pseudo-terminal for programs of this computer (pty:LINK — with a link), or tcp:HOST:PORT"
-msgstr "новый псевдотерминал для программ этого компьютера (pty:ССЫЛКА — со ссылкой), или tcp:ХОСТ:ПОРТ"
+msgid ""
+"a new pseudo-terminal for programs of this computer (pty:LINK — with a "
+"link), or tcp:HOST:PORT"
+msgstr ""
+"новый псевдотерминал для программ этого компьютера (pty:ССЫЛКА — со "
+"ссылкой), или tcp:ХОСТ:ПОРТ"
 
 #, c-format
 msgid "RS-232: %s removed from the list"
@@ -848,14 +920,40 @@ msgstr "Псевдо-MAC — свой для каждой сети: %s"
 msgid "Pseudo-MAC: one for this computer — %s"
 msgstr "Псевдо-MAC — один для этого компьютера: %s"
 
+msgid ""
+"Microphone: the sound of this computer goes to the session when it records"
+msgstr "Микрофон: звук этого компьютера идёт в сеанс, когда тот записывает"
+
+msgid "Microphone: off — the session gets silence"
+msgstr "Микрофон выключен — сеанс получает тишину"
+
 #, c-format
 msgid "Pseudo-MAC %s: in the clipboard"
 msgstr "Псевдо-MAC %s — в буфере обмена"
 
-#, c-format
-msgid "The session is %dx%d: it started with another resolution (Window size: as the session)"
-msgstr "Сеанс %d×%d — запущен с другим разрешением (Размер окна → как у сеанса)"
+msgid "The session records: the microphone of this computer is on"
+msgstr "Сеанс записывает звук: микрофон этого компьютера включён"
+
+msgid "The session records: no sound from this computer, silence"
+msgstr "Сеанс записывает звук: с этого компьютера звука нет, идёт тишина"
+
+msgid "The session records: the microphone is off, silence"
+msgstr "Сеанс записывает звук: микрофон выключен, идёт тишина"
+
+msgid "The session has stopped recording"
+msgstr "Сеанс закончил запись звука"
 
 #, c-format
-msgid "Terminal with pseudo-MAC %s is running already on this computer (another window): not connecting"
-msgstr "Терминал с псевдо-MAC %s уже запущен на этом компьютере (другое окно) — подключения нет"
+msgid ""
+"The session is %dx%d: it started with another resolution (Window size: as "
+"the session)"
+msgstr ""
+"Сеанс %d×%d — запущен с другим разрешением (Размер окна → как у сеанса)"
+
+#, c-format
+msgid ""
+"Terminal with pseudo-MAC %s is running already on this computer (another "
+"window): not connecting"
+msgstr ""
+"Терминал с псевдо-MAC %s уже запущен на этом компьютере (другое окно) — "
+"подключения нет"

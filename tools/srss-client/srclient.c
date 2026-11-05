@@ -45,6 +45,7 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <net/if.h>
 #ifdef __sun
 #include <sys/sockio.h>
@@ -407,7 +408,7 @@ static int cmdlen(int op, int y, int w, int h, const unsigned char *d, int avail
     case 0xa2: case 0xa4: case 0xab: return 4;
     case 0xaa: return avail < 2 ? -1 : d[1] >> 6 == 3 ? 12 : 4;
     case 0xa7: return a7len(d, avail);
-    case 0xa8: case 0xac: return 8;
+    case 0xa8: case 0xac: case 0xb2: return 8;
     case 0xaf: return 12;
     case 0xa3: return 4 + bmlen(w, h);
     case 0xa5: return 8 + bmlen(w, h);
@@ -502,6 +503,123 @@ static void audio(const unsigned char *c, const unsigned char *d, int avail)
         ahave[pos] = 1;
     }
 }
+/* ---------- microphone (PROTOCOL.md): while a program of the session records (/dev/audio), utaudio
+   sends b2 every 2 s: data = IPv4 and UDP port to send the sound to (y 0xffff: stop). The answer:
+   c9 with the port the sound comes from (0 on stop). The sound: a packet each 5 ms — a 16-byte header,
+   ac, b1 with 240 samples int16 BE mono 48 kHz, as a DTU. The host's sound: SR_MIC (a command writing
+   s16 native-endian mono 48 kHz to stdout; default parec), on Solaris /dev/audio; open only while the
+   server asks. Off (menu) or no sound: silence, so that the recording program keeps going */
+static int mic_on = 1, mic_sk = -1, mic_fd = -1, mic_live, mic_len;
+static pid_t mic_pid;
+static struct sockaddr_in mic_to;
+static unsigned short mic_n;
+static double mic_t, mic_t0;                  /* the last b2; the start (silence: paced by the clock) */
+static long mic_sent;
+static unsigned char mic_buf[4096];
+static void ui_mic(int on);
+static void mic_send(const unsigned char *pcm)  /* 240 samples, native int16 */
+{
+    unsigned char b[528]; int i; unsigned is = (unsigned)mic_n * 2;
+    p16(b, mic_n); p16(b + 2, 0); p16(b + 4, 1); p16(b + 6, 0); p16(b + 8, 0x00cb); p16(b + 10, 0x0010);
+    p16(b + 12, 1); p16(b + 14, 0);
+    memset(b + 16, 0, 20); b[16] = 0xac; p16(b + 18, (is + 1) & 0xffff); p32(b + 28, 1); p32(b + 32, is & 0xffff);
+    memset(b + 36, 0, 12); b[36] = 0xb1; p16(b + 38, (is + 2) & 0xffff); p16(b + 40, (mic_n & 15) << 12);
+    p16(b + 42, 239); p16(b + 44, 1 << 12 | 240);
+    for (i = 0; i < 240; i++) { short v; memcpy(&v, pcm + 2 * i, 2); p16(b + 48 + 2 * i, (unsigned short)v); }
+    sendto(mic_sk, (char *)b, sizeof b, 0, (struct sockaddr *)&mic_to, sizeof mic_to);
+    mic_n++; mic_sent++;
+}
+static void mic_close_src(void)
+{
+    if (mic_fd >= 0) { close(mic_fd); mic_fd = -1; }
+    if (mic_pid > 0) { kill(mic_pid, SIGTERM); waitpid(mic_pid, 0, 0); mic_pid = 0; }
+    mic_len = 0;
+}
+static void mic_open_src(void)
+{
+#ifdef __sun
+    audio_info_t ai;
+    if ((mic_fd = open("/dev/audio", O_RDONLY | O_NONBLOCK)) < 0) { perror("microphone: /dev/audio"); return; }
+    AUDIO_INITINFO(&ai);
+    ai.record.sample_rate = 48000; ai.record.channels = 1; ai.record.precision = 16;
+    ai.record.encoding = AUDIO_ENCODING_LINEAR;
+    if (ioctl(mic_fd, AUDIO_SETINFO, &ai) < 0) { perror("microphone: AUDIO_SETINFO"); close(mic_fd); mic_fd = -1; }
+#else
+    const char *cmd = getenv("SR_MIC"); int pf[2];
+    if (!cmd || !*cmd) cmd = "exec parec --raw --format=s16ne --rate=48000 --channels=1 --latency-msec=20";
+    if (pipe(pf) < 0) return;
+    if ((mic_pid = fork()) == 0) {
+        dup2(pf[1], 1); close(pf[0]); close(pf[1]);
+        execl("/bin/sh", "sh", "-c", cmd, (char *)0); _exit(127);
+    }
+    close(pf[1]);
+    if (mic_pid < 0) { close(pf[0]); mic_pid = 0; return; }
+    mic_fd = pf[0]; fcntl(mic_fd, F_SETFL, O_NONBLOCK);
+#endif
+}
+static void mic_stop(const char *why)
+{
+    if (!mic_live) return;
+    mic_close_src(); mic_live = 0;
+    fprintf(stderr, "microphone off (%s): %ld packets\n", why, mic_sent);
+    ui_mic(0);
+}
+static void mic_req(int y, const unsigned char *d)   /* b2 from the server (cc: its stream) */
+{
+    unsigned char b[8]; struct sockaddr_in a; socklen_t al = sizeof a;
+    if (mic_sk < 0) {
+        memset(&a, 0, sizeof a); a.sin_family = AF_INET;
+        if ((mic_sk = socket(AF_INET, SOCK_DGRAM, 0)) < 0 || bind(mic_sk, (struct sockaddr *)&a, sizeof a) < 0) {
+            perror("microphone socket"); if (mic_sk >= 0) close(mic_sk); mic_sk = -1; return;
+        }
+    }
+    if (y == 0xffff) {
+        mic_stop("the session stopped recording");
+        word(b, 0xc9); p16(b + 4, 0); p16(b + 6, 0); usend(b, 8, 0);
+        return;
+    }
+    memset(&mic_to, 0, sizeof mic_to); mic_to.sin_family = AF_INET;
+    memcpy(&mic_to.sin_addr, d, 4); memcpy(&mic_to.sin_port, d + 4, 2);
+    mic_t = now();
+    if (!mic_live) {
+        mic_live = 1; mic_t0 = mic_t; mic_sent = 0;
+        if (mic_on) mic_open_src();
+        fprintf(stderr, "microphone on: to %s:%u%s\n", inet_ntoa(mic_to.sin_addr), ntohs(mic_to.sin_port),
+                !mic_on ? " (off in the menu: silence)" : mic_fd < 0 ? " (no sound source: silence)" : "");
+        ui_mic(1);
+    }
+    getsockname(mic_sk, (struct sockaddr *)&a, &al);
+    word(b, 0xc9); memcpy(b + 4, &a.sin_port, 2); p16(b + 6, 0); usend(b, 8, 0);
+}
+static void mic_read(void)
+{
+    int n = read(mic_fd, mic_buf + mic_len, sizeof mic_buf - mic_len), i;
+    if (n <= 0) {
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+        fprintf(stderr, "microphone: the sound source has ended: silence\n");
+        mic_close_src(); mic_t0 = now(); mic_sent = 0; return;
+    }
+    mic_len += n;
+    for (i = 0; mic_len - i >= 480; i += 480) mic_send(mic_buf + i);
+    memmove(mic_buf, mic_buf + i, mic_len - i); mic_len -= i;
+}
+static void mic_tick(double t)
+{
+    static const unsigned char z[480];
+    if (!mic_live) return;
+    if (t - mic_t > 6) { mic_stop("no request from the server for 6 s"); return; }
+    if (mic_fd < 0) while (mic_sent < (long)((t - mic_t0) / 0.005)) mic_send(z);   /* silence */
+}
+#ifndef NO_UI
+static void mic_set(int on)                  /* the menu: pass the host's microphone or silence */
+{
+    mic_on = on;
+    if (!mic_live) return;
+    mic_close_src();
+    if (on) mic_open_src();
+    mic_t0 = now(); mic_sent = 0;
+}
+#endif
 static void packet(const unsigned char *p, int n)
 {
     struct conn *k = cc;
@@ -562,6 +680,7 @@ static void packet(const unsigned char *p, int n)
         case 0xa9: cursor(x, y, w, h, d); break;
         case 0xaf: pad = 1; break;
         case 0xb1: audio(c, d, len); break;
+        case 0xb2: mic_req(y, d); break;
         case 0xa7: video(x, y, w, h, d); break;
         }
         i += 12 + len;
@@ -1009,6 +1128,7 @@ static void ui_io(fd_set *rf) { (void)rf; }
 static void ui_tick(double t) { (void)t; }
 static void ui_session_size(void) { }
 static void ui_paste(int why, int n) { (void)why; (void)n; }
+static void ui_mic(int on) { (void)on; }
 #endif
 
 /* ---------- debug channel (-D PATH): a Unix socket, one command per line, answer "ok ..." / "err ..."
@@ -1293,13 +1413,16 @@ int main(int argc, char **argv)
         ui_fds(&rf, &mfd);
         if (dsock >= 0) { FD_SET(dsock, &rf); if (dsock > mfd) mfd = dsock; }
         if (dcl >= 0) { FD_SET(dcl, &rf); if (dcl > mfd) mfd = dcl; }
-        tv.tv_sec = 0; tv.tv_usec = XPending(dpy) ? 0 : pqi < pqn || ndq ? 4000 : 50000;
+        if (mic_fd >= 0) { FD_SET(mic_fd, &rf); if (mic_fd > mfd) mfd = mic_fd; }
+        tv.tv_sec = 0; tv.tv_usec = XPending(dpy) ? 0 : pqi < pqn || ndq || (mic_live && mic_fd < 0) ? 4000 : 50000;
         r = select(mfd + 1, &rf, &wf, 0, &tv);
         if (r < 0 && errno != EINTR) die("select");
         if (r > 0 && tsock >= 0 && tconnecting && FD_ISSET(tsock, &wf)) connect_done();
         if (tsock >= 0 && tconnecting && now() - tconn_t > 10) connect_fail("timed out", 27);
         if (r > 0) ui_io(&rf);
         if (r > 0) dbg_io(&rf);
+        if (r > 0 && mic_fd >= 0 && FD_ISSET(mic_fd, &rf)) mic_read();
+        mic_tick(now());
         if (r > 0 && tsock >= 0 && FD_ISSET(tsock, &rf)) {
             int n = read(tsock, tbuf + tn, sizeof tbuf - 1 - tn); char *nl;
             if (n <= 0) {                          /* as a DTU: connect again */

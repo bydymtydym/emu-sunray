@@ -1,0 +1,26 @@
+/* XPM */
+/* srclient status bar: the microphone (shown while the session records), the capsule - symbolic
+   "mic": red - the sound of this computer goes to the session, grey - silence (off in the menu) */
+static char *xpm_mic[] = {
+"10 16 4 1",
+"  c None",
+"m s mic c #D03030",
+"o c #2E3238",
+"g c #6A707A",
+"   oooo   ",
+"  ommmmo  ",
+"  ommmmo  ",
+"  ommmmo  ",
+"  ommmmo  ",
+"  ommmmo  ",
+"  ommmmo  ",
+"g ommmmo g",
+"g  oooo  g",
+"g        g",
+" g      g ",
+"  gggggg  ",
+"    gg    ",
+"    gg    ",
+"  gggggg  ",
+"          "
+};

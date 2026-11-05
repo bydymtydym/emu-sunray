@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: srclient\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-05 07:36+0300\n"
+"POT-Creation-Date: 2026-11-05 12:45+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -339,6 +339,9 @@ msgstr ""
 msgid "Pass the pseudo-MAC to the clipboard (%s)"
 msgstr ""
 
+msgid "The microphone of this computer to the session"
+msgstr ""
+
 msgid "Exit"
 msgstr ""
 
@@ -471,13 +474,6 @@ msgid "Cards"
 msgstr ""
 
 msgid "Display"
-msgstr ""
-
-msgid " · pseudo-MAC "
-msgstr ""
-
-#, c-format
-msgid "%d×%d · session %d×%d"
 msgstr ""
 
 #, c-format
@@ -622,6 +618,22 @@ msgstr ""
 msgid "Click: what to check on the server and here"
 msgstr ""
 
+msgid "The session records sound"
+msgstr ""
+
+msgid "Silence: the microphone of this computer is off (menu Server)"
+msgstr ""
+
+msgid "Silence: no sound from this computer (parec, SR_MIC)"
+msgstr ""
+
+msgid "From the microphone of this computer"
+msgstr ""
+
+#, c-format
+msgid "To %s:%u"
+msgstr ""
+
 msgid "No card in the terminal"
 msgstr ""
 
@@ -716,6 +728,9 @@ msgid "Pass the pseudo-MAC to the session"
 msgstr ""
 
 msgid "Pass the pseudo-MAC to the clipboard"
+msgstr ""
+
+msgid "The microphone of this computer to the session (on/off)"
 msgstr ""
 
 msgid "Synchronize the keyboard layout (on/off)"
@@ -880,8 +895,27 @@ msgstr ""
 msgid "Pseudo-MAC: one for this computer — %s"
 msgstr ""
 
+msgid ""
+"Microphone: the sound of this computer goes to the session when it records"
+msgstr ""
+
+msgid "Microphone: off — the session gets silence"
+msgstr ""
+
 #, c-format
 msgid "Pseudo-MAC %s: in the clipboard"
+msgstr ""
+
+msgid "The session records: the microphone of this computer is on"
+msgstr ""
+
+msgid "The session records: no sound from this computer, silence"
+msgstr ""
+
+msgid "The session records: the microphone is off, silence"
+msgstr ""
+
+msgid "The session has stopped recording"
 msgstr ""
 
 #, c-format
