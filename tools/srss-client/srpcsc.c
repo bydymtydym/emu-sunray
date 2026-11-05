@@ -8,9 +8,9 @@
  * not read here (sc_identify): those known are emulated (the card is not held). The list of
  * readers, the type and number of a card — srui.c, menu Cards.
  * libpcsclite.so.1 is opened with dlopen: no build dependency; without it (Solaris 10) or without
- * pcscd there are no readers. -DNO_PCSC: none at all.
+ * pcscd there are no readers. Windows: winscard.dll (the same API). -DNO_PCSC: none at all.
  */
-#ifndef NO_PCSC
+#if !defined(NO_PCSC) && !defined(_WIN32)
 #include <dlfcn.h>
 #endif
 
@@ -40,9 +40,18 @@ static void atr_fields(const unsigned char *a, int n, char *out, int sz)
 }
 
 #ifndef NO_PCSC
-/* pcsc-lite on Linux: LONG = long, DWORD = unsigned long, SCARDCONTEXT/SCARDHANDLE = LONG */
+/* pcsc-lite on Linux: LONG = long, DWORD = unsigned long, SCARDCONTEXT/SCARDHANDLE = LONG;
+   Windows (LLP64): long and unsigned long are 32-bit as LONG and DWORD, the context and handle —
+   ULONG_PTR, the ATR in SCARD_READERSTATE — 36 bytes */
+#ifdef _WIN32
+typedef ULONG_PTR sc_hd;
+#define SC_ATR_MAX 36
+#else
+typedef long sc_hd;
+#define SC_ATR_MAX 33
+#endif
 typedef struct { const char *szReader; void *pvUserData; unsigned long dwCurrentState, dwEventState, cbAtr;
-                 unsigned char rgbAtr[33]; } SC_RS;
+                 unsigned char rgbAtr[SC_ATR_MAX]; } SC_RS;
 typedef struct { unsigned long dwProtocol, cbPciLength; } SC_IO;
 #define SC_SCOPE_SYSTEM 2
 #define SC_SHARE_SHARED 2
@@ -56,23 +65,31 @@ typedef struct { unsigned long dwProtocol, cbPciLength; } SC_IO;
 #define SC_E_TIMEOUT 0x8010000AL
 #define SC_E_NO_READERS 0x8010002EL
 static struct {
-    long (*Establish)(unsigned long, const void *, const void *, long *);
-    long (*Release)(long);
-    long (*List)(long, const char *, char *, unsigned long *);
-    long (*Change)(long, unsigned long, SC_RS *, unsigned long);
-    long (*Connect)(long, const char *, unsigned long, unsigned long, long *, unsigned long *);
-    long (*Reconnect)(long, unsigned long, unsigned long, unsigned long, unsigned long *);
-    long (*Disconnect)(long, unsigned long);
-    long (*Transmit)(long, const SC_IO *, const unsigned char *, unsigned long, SC_IO *, unsigned char *, unsigned long *);
-    long (*CStat)(long, char *, unsigned long *, unsigned long *, unsigned long *, unsigned char *, unsigned long *);
+    long (*Establish)(unsigned long, const void *, const void *, sc_hd *);
+    long (*Release)(sc_hd);
+    long (*List)(sc_hd, const char *, char *, unsigned long *);
+    long (*Change)(sc_hd, unsigned long, SC_RS *, unsigned long);
+    long (*Connect)(sc_hd, const char *, unsigned long, unsigned long, sc_hd *, unsigned long *);
+    long (*Reconnect)(sc_hd, unsigned long, unsigned long, unsigned long, unsigned long *);
+    long (*Disconnect)(sc_hd, unsigned long);
+    long (*Transmit)(sc_hd, const SC_IO *, const unsigned char *, unsigned long, SC_IO *, unsigned char *, unsigned long *);
+    long (*CStat)(sc_hd, char *, unsigned long *, unsigned long *, unsigned long *, unsigned char *, unsigned long *);
 } pc;
 static int sc_state;                    /* 0 not tried, 1 library loaded, -1 none */
-static long sc_ctx;                     /* the PC/SC context (0: none yet / pcscd gone) */
-static long sc_h; static unsigned long sc_proto;   /* the card in the session: handle, T=0 / T=1 */
+static sc_hd sc_ctx;                    /* the PC/SC context (0: none yet / pcscd gone) */
+static sc_hd sc_h; static unsigned long sc_proto;   /* the card in the session: handle, T=0 / T=1 */
 static double sc_next;
 
 static int sc_load(void)
 {
+#ifdef _WIN32
+    static const char *names[] = { "SCardEstablishContext", "SCardReleaseContext", "SCardListReadersA",
+        "SCardGetStatusChangeA", "SCardConnectA", "SCardReconnect", "SCardDisconnect", "SCardTransmit", "SCardStatusA" };
+    HMODULE l = LoadLibraryA("winscard.dll"); void **f = (void **)&pc; unsigned i;
+    if (!l) { fprintf(stderr, "pcsc: no winscard.dll: no card readers\n"); return -1; }
+    for (i = 0; i < sizeof names / sizeof *names; i++)
+        if (!(f[i] = (void *)GetProcAddress(l, names[i]))) { fprintf(stderr, "pcsc: no %s in winscard.dll\n", names[i]); return -1; }
+#else
     static const char *names[] = { "SCardEstablishContext", "SCardReleaseContext", "SCardListReaders",
         "SCardGetStatusChange", "SCardConnect", "SCardReconnect", "SCardDisconnect", "SCardTransmit", "SCardStatus" };
     void *l = dlopen("libpcsclite.so.1", RTLD_NOW), **f = (void **)&pc; unsigned i;
@@ -80,10 +97,11 @@ static int sc_load(void)
     if (!l) { fprintf(stderr, "pcsc: no libpcsclite: no card readers\n"); return -1; }
     for (i = 0; i < sizeof names / sizeof *names; i++)
         if (!(f[i] = dlsym(l, names[i]))) { fprintf(stderr, "pcsc: no %s in libpcsclite\n", names[i]); return -1; }
+#endif
     return 1;
 }
 /* send an APDU to card H; resp: data + SW1 SW2; -1: no answer */
-static int sc_tx(long h, unsigned long proto, const unsigned char *c, int n, unsigned char *r, int rsz)
+static int sc_tx(sc_hd h, unsigned long proto, const unsigned char *c, int n, unsigned char *r, int rsz)
 {
     SC_IO io; unsigned long rl = rsz; io.dwProtocol = proto; io.cbPciLength = sizeof io;
     if (pc.Transmit(h, &io, c, n, 0, r, &rl) || rl < 2) return -1;
@@ -128,7 +146,7 @@ static int sc_apdu(const unsigned char *head, const unsigned char *td, int tl, i
 static void sc_identify(int r)
 {
     struct rd *d = rds + r; const unsigned char *hb; int k, hs, i, n = 0; char f[160], *p;
-    long h; unsigned long pr; unsigned char o[16]; unsigned sw; int res, cla = 0;
+    sc_hd h; unsigned long pr; unsigned char o[16]; unsigned sw; int res, cla = 0;
     unsigned char sel[4] = { 0x00, 0xa4, 0x00, 0x00 }, fid[2] = { 0x00, 0x02 }, rr[4] = { 0x00, 0xb2, 0x00, 0x00 };
     static const unsigned char uid[4] = { 0xff, 0xca, 0x00, 0x00 };
     d->type[0] = d->id[0] = 0; d->own = 0;
@@ -155,7 +173,7 @@ static void sc_identify(int r)
     if (!d->type[0]) return;
     sel[0] = rr[0] = cla > 0 ? cla : 0;
     if (pc.Connect(sc_ctx, d->name, SC_SHARE_SHARED, SC_PROTO_T0 | SC_PROTO_T1, &h, &pr)) { d->type[0] = 0; return; }
-    {   long sh = sc_h; unsigned long sp = sc_proto;   /* sc_apdu works on sc_h: borrow it */
+    {   sc_hd sh = sc_h; unsigned long sp = sc_proto;   /* sc_apdu works on sc_h: borrow it */
         sc_h = h; sc_proto = pr;
         if (cla < 0) {                                 /* contactless: the UID */
             if ((n = sc_apdu(uid, 0, 0, 0, o, sizeof o, &sw, &res)) > 0 && res && sw == 0x9000) {

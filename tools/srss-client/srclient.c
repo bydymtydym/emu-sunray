@@ -158,7 +158,10 @@ static int xkb_ev = -1, lsync = 1, hgroup, sgroup, sync_pend;
 static double lay_t, lay_wait = 2.5;
 static unsigned char keys[6];
 static int buttons, mx, my;
-static int nlost, fast32;
+static int nlost;
+#ifndef _WIN32
+static int fast32;
+#endif
 static int afd = -1;                          /* sound output: 48 kHz stereo */
 static unsigned long aseqn = 0xffffffff;
 static int alen;
@@ -552,7 +555,9 @@ static struct sockaddr_in mic_to;
 static unsigned short mic_n;
 static double mic_t, mic_t0;                  /* the last b2; the start (silence: paced by the clock) */
 static long mic_sent;
+#ifndef _WIN32
 static unsigned char mic_buf[4096];
+#endif
 static void ui_mic(int on);
 static void mic_send(const unsigned char *pcm)  /* 240 samples, native int16 */
 {
@@ -1054,7 +1059,10 @@ static void connect_done(void)
 }
 /* one SN, one client on this host: two with the same SN take the terminal from each other on the
    server without end (each connection drops the other's) and their srusb fight for the port */
-static int sn_busy, sn_fd = -1;
+static int sn_busy;
+#ifndef _WIN32
+static int sn_fd = -1;
+#endif
 static int sn_lock(void)
 {
 #ifdef _WIN32
@@ -1375,6 +1383,13 @@ static void dbg_open(const char *path)
     }
 #endif
 }
+#ifdef _WIN32
+static void dbg_fds(fd_set *rf)               /* the debug channel's sockets to wait on */
+{
+    if (dsock >= 0) FD_SET(dsock, rf);
+    if (dcl >= 0) FD_SET(dcl, rf);
+}
+#endif
 static void dbg_io(fd_set *rf)
 {
     if (dsock >= 0 && FD_ISSET(dsock, rf)) {

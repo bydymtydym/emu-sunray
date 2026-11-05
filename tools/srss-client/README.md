@@ -18,6 +18,13 @@
   в окне: Ctrl+Alt+Shift+C — карта, Ctrl+Alt+Shift+V — вставить буфер хоста (набором), Ctrl+Alt+Shift+K —
   поправить раскладку сеанса (она следует за раскладкой хоста), Ctrl+Alt+Shift+F — полный экран,
   Ctrl+Alt+Shift+M — меню (сочетания меняются: «Клавиатура → Горячие клавиши…»); нужен адрес в терминальной сети: `sudo ip addr add 192.168.14.250/20 dev term_test`
+- `srclient-win.sh` — srclient для Windows (7 и новее, x64; окно `srwin.c` вместо `srui.c`): сборка
+  MinGW-w64 на Linux (`apt install gcc-mingw-w64-x86-64 gettext`), `srclient-win.sh [КАТАЛОГ]` —
+  `srclient.exe` (статический, без DLL), `locale/`, `doc/` (по умолчанию `build/srss-client-win`),
+  каталог копируется как есть. Запуск: `srclient.exe [СЕРВЕР]` (нет — сервер из настроек или
+  спросит); настройки, карты (`cards.tsv`) — `%APPDATA%\srclient`; ридеры — `winscard.dll`; нет
+  накопителей, каталогов и RS-232 (srusb — только Linux). Отладочный канал — `-D tcp:ПОРТ`
+  (127.0.0.1; `srctl.py -s tcp:ПОРТ`). Подробно — `docs/srss-client/ui.md`, «Windows».
 - `srusb.c` — проброс флешек и USB-приводов хоста в сеанс (TCP 7011/7777, как USB-порты DTU; Linux,
   usbfs): `cc -O2 -o srusb srusb.c`; `sudo srusb -n SN СЕРВЕР` — вставленные после запуска,
   `-a` — и уже вставленные, `-d VID:PID|СЕРИЙНЫЙ|3-2` — только эти, `-l` — список. Ярлык запускает его

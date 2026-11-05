@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # srctl.py [-s SOCKET] COMMAND...  — the debug channel of srclient (-D SOCKET; the launcher:
-# $XDG_RUNTIME_DIR/srclient.ctl). Each argument is one command (srclient.c, dcmd), without
+# $XDG_RUNTIME_DIR/srclient.ctl; tcp:[HOST:]PORT — -D tcp:PORT, the Windows build). Each argument is one command (srclient.c, dcmd), without
 # arguments — commands from stdin. "shot FILE.png": the DTU screen as PNG (PIL), else PPM.
 #   srctl.py "click 512 400" "type user2" "key Return" "shot /tmp/s.png" state
 #   srctl.py "sleep 2"  — a pause between commands (here, not in srclient)
@@ -12,7 +12,12 @@ def main():
     if args[:1] == ["-s"]:
         path, args = args[1], args[2:]
     cmds = args or [l.rstrip("\n") for l in sys.stdin]
-    s = socket.socket(socket.AF_UNIX); s.connect(path); f = s.makefile("r")
+    if path.startswith("tcp:"):
+        hp = path[4:].rsplit(":", 1)
+        s = socket.create_connection((hp[0] if len(hp) > 1 else "127.0.0.1", int(hp[-1])))
+    else:
+        s = socket.socket(socket.AF_UNIX); s.connect(path)
+    f = s.makefile("r")
     rc = 0
     for c in cmds:
         if not c.strip():

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: srclient\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-05 12:45+0300\n"
+"POT-Creation-Date: 2026-11-05 13:22+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -928,4 +928,49 @@ msgstr ""
 msgid ""
 "Terminal with pseudo-MAC %s is running already on this computer (another "
 "window): not connecting"
+msgstr ""
+
+#, c-format
+msgid "Copied from the session: %lu bytes"
+msgstr ""
+
+msgid "The clipboard is empty"
+msgstr ""
+
+msgid ""
+"Connected, but nothing comes from the server over UDP: Windows Firewall "
+"blocks it? Allow srclient.exe incoming connections (UDP)"
+msgstr ""
+
+msgid "No virtual cards (cards.tsv)"
+msgstr ""
+
+msgid "No card readers"
+msgstr ""
+
+msgid "A card put into a reader goes to the session"
+msgstr ""
+
+msgid ""
+"No screen from the server: Windows Firewall blocks incoming UDP? Allow "
+"srclient.exe"
+msgstr ""
+
+#, c-format
+msgid "Server: %s"
+msgstr ""
+
+#, c-format
+msgid "Pseudo-MAC %s is in the clipboard"
+msgstr ""
+
+msgid "Sun Ray DTU emulator (srclient)"
+msgstr ""
+
+msgid ""
+"A software terminal for Sun Ray Server Software 4.0: screen, keyboard, "
+"sound, microphone, cards"
+msgstr ""
+
+msgid "Sun Ray server"
 msgstr ""

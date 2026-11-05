@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: srclient\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-05 12:45+0300\n"
+"POT-Creation-Date: 2026-11-05 13:22+0300\n"
 "PO-Revision-Date: 2026-11-05 08:00+0300\n"
 "Last-Translator: emu-sunray\n"
 "Language-Team: Russian\n"
@@ -826,7 +826,7 @@ msgid ""
 "sound, cards, USB drives, folders"
 msgstr ""
 "Программный терминал для Sun Ray Server Software 4.0: экран, клавиатура, "
-"звук, карты, накопители, каталоги"
+"звук, микрофон, карты"
 
 msgid "Reconnected"
 msgstr "Переподключение"
@@ -957,3 +957,50 @@ msgid ""
 msgstr ""
 "Терминал с псевдо-MAC %s уже запущен на этом компьютере (другое окно) — "
 "подключения нет"
+
+#, c-format
+msgid "Copied from the session: %lu bytes"
+msgstr "Скопировано из сеанса: %lu байт"
+
+msgid "The clipboard is empty"
+msgstr "Буфер обмена пуст"
+
+msgid ""
+"Connected, but nothing comes from the server over UDP: Windows Firewall "
+"blocks it? Allow srclient.exe incoming connections (UDP)"
+msgstr "Подключено, но по UDP от сервера ничего не приходит: блокирует брандмауэр Windows? Разрешите srclient.exe входящие подключения (UDP)"
+
+msgid "No virtual cards (cards.tsv)"
+msgstr "Нет виртуальных карт (cards.tsv)"
+
+msgid "No card readers"
+msgstr "Нет ридеров карт"
+
+msgid "A card put into a reader goes to the session"
+msgstr "Карту, вставленную в ридер, — сразу в сеанс"
+
+msgid ""
+"No screen from the server: Windows Firewall blocks incoming UDP? Allow "
+"srclient.exe"
+msgstr "Нет изображения от сервера: брандмауэр Windows блокирует входящий UDP? Разрешите srclient.exe"
+
+#, c-format
+msgid "Server: %s"
+msgstr "Сервер: %s"
+
+#, c-format
+msgid "Pseudo-MAC %s is in the clipboard"
+msgstr "Псевдо-MAC %s — в буфере обмена"
+
+msgid "Sun Ray DTU emulator (srclient)"
+msgstr "Эмулятор Sun Ray DTU (srclient)"
+
+msgid ""
+"A software terminal for Sun Ray Server Software 4.0: screen, keyboard, "
+"sound, microphone, cards"
+msgstr ""
+"Программный терминал для Sun Ray Server Software 4.0: экран, клавиатура, "
+"звук, микрофон, карты"
+
+msgid "Sun Ray server"
+msgstr "Сервер Sun Ray"
