@@ -1793,9 +1793,47 @@ static void dlg_draw(void)
         text(dlg.d, i == 0 ? &c_hl : &c_text, x + (bw - textw(s)) / 2, yb + 5, s);
     }
 }
+/* a dialog window: managed by the window manager (other programs stay reachable), over the
+   emulator's window and modal to it only (ui_event: its input is ignored meanwhile); the size fixed,
+   closing it with the title bar — Cancel. The keyboard focus — on the first Expose (dlg_focus) */
+static Window dlg_window(int x, int y, int w, int h, const char *title)
+{
+    XSetWindowAttributes wa; XSizeHints sz; Window d; Atom t[2];
+    wa.background_pixel = px_menu;
+    wa.event_mask = ExposureMask | KeyPressMask | ButtonPressMask | StructureNotifyMask;
+    d = XCreateWindow(dpy, DefaultRootWindow(dpy), x, y, w, h, 0, depth, InputOutput, vis, CWBackPixel | CWEventMask, &wa);
+    XSetTransientForHint(dpy, d, top);
+    t[0] = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_DIALOG", False);
+    XChangeProperty(dpy, d, XInternAtom(dpy, "_NET_WM_WINDOW_TYPE", False), XA_ATOM, 32, PropModeReplace, (unsigned char *)t, 1);
+    t[0] = XInternAtom(dpy, "_NET_WM_STATE_MODAL", False);
+    XChangeProperty(dpy, d, a_state, XA_ATOM, 32, PropModeReplace, (unsigned char *)t, 1);
+    sz.flags = PPosition | PMinSize | PMaxSize; sz.x = x; sz.y = y;
+    sz.min_width = sz.max_width = w; sz.min_height = sz.max_height = h;
+    XSetWMNormalHints(dpy, d, &sz);
+    Xutf8SetWMProperties(dpy, d, title, title, 0, 0, 0, 0, 0);
+    XSetWMProtocols(dpy, d, &a_del, 1);
+    XMapRaised(dpy, d);
+    return d;
+}
+static void dlg_focus(Window w)               /* viewable now: the keys come here */
+{
+    XSetInputFocus(dpy, w, RevertToParent, CurrentTime);
+}
+static const char *dlg_title(int kind)
+{
+    switch (kind) {
+    case D_NEWCARD: return TR("New virtual card", "Новая виртуальная карта");
+    case D_DELCARD: return TR("Destroy a virtual card", "Уничтожить виртуальную карту");
+    case D_SERVER: return TR("Another server", "Другой сервер");
+    case D_COPYCARD: return TR("A copy of the card", "Копия карты");
+    case D_DIR: return TR("Pass a folder", "Передать каталог");
+    case D_SERIAL: return TR("Add a port", "Добавить порт");
+    }
+    return TR("Sun Ray DTU emulator", "Эмулятор Sun Ray DTU");
+}
 static void dlg_open(int kind, int arg, const char *l1, const char *l2, const char *l3)
 {
-    XSetWindowAttributes wa; int x, y, w = 440, i, rx, ry; Window ch; const char *ls[3];
+    int x, y, w = 440, i, rx, ry; Window ch; const char *ls[3];
     if (dlg.open) return;
     pop_close(0); tip_hide();
     memset(&dlg, 0, sizeof dlg);
@@ -1805,15 +1843,9 @@ static void dlg_open(int kind, int arg, const char *l1, const char *l2, const ch
     dlg.wd = w; dlg.ht = 14 + 3 * (fh + 4) + (kind != D_INFO && kind != D_DELCARD ? fh + 16 : 0) + fh + 10 + 28;
     XTranslateCoordinates(dpy, top, DefaultRootWindow(dpy), 0, 0, &rx, &ry, &ch);
     x = rx + (tw - dlg.wd) / 2; y = ry + (th - dlg.ht) / 3;
-    wa.override_redirect = True; wa.background_pixel = px_menu;
-    wa.event_mask = ExposureMask | KeyPressMask | ButtonPressMask;
-    dlg.w = XCreateWindow(dpy, DefaultRootWindow(dpy), x, y, dlg.wd, dlg.ht, 0, depth, InputOutput, vis,
-                          CWOverrideRedirect | CWBackPixel | CWEventMask, &wa);
+    dlg.w = dlg_window(x, y, dlg.wd, dlg.ht, dlg_title(kind));
     dlg.d = XftDrawCreate(dpy, dlg.w, vis, DefaultColormap(dpy, DefaultScreen(dpy)));
-    XMapRaised(dpy, dlg.w);
     if (nkeys || shiftmask) { nkeys = 0; shiftmask = 0; if (act) send_kbd(); }
-    XGrabKeyboard(dpy, dlg.w, False, GrabModeAsync, GrabModeAsync, CurrentTime);
-    XGrabPointer(dpy, dlg.w, False, ButtonPressMask, GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
     if (xim) dlg.ic = XCreateIC(xim, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
                                 XNClientWindow, dlg.w, XNFocusWindow, dlg.w, (char *)0);
     if (dlg.ic) XSetICFocus(dlg.ic);
@@ -1887,7 +1919,6 @@ static void dlg_close(int ok)
     snprintf(t, sizeof t, "%s", dlg.text);
     if (dlg.ic) XDestroyIC(dlg.ic);
     XftDrawDestroy(dlg.d); XDestroyWindow(dpy, dlg.w);
-    XUngrabKeyboard(dpy, CurrentTime); XUngrabPointer(dpy, CurrentTime);
     dlg.open = 0;
     if (!ok) return;
     if (kind == D_NEWCARD || kind == D_COPYCARD) {
@@ -2099,7 +2130,7 @@ static void keys_draw(void)
 }
 static void keys_open(void)
 {
-    XSetWindowAttributes wa; int x, y, rx, ry, i, w = 0, sh = DisplayHeight(dpy, DefaultScreen(dpy)); Window ch;
+    int x, y, rx, ry, i, w = 0, sh = DisplayHeight(dpy, DefaultScreen(dpy)); Window ch;
     if (kw.open || dlg.open) return;
     pop_close(0); tip_hide();
     memset(&kw, 0, sizeof kw); kw.sel = kw.cap = -1;
@@ -2117,21 +2148,15 @@ static void keys_open(void)
     if (y + kw.ht > sh) y = sh - kw.ht;
     if (y < 0) y = 0;
     if (x < 0) x = 0;
-    wa.override_redirect = True; wa.background_pixel = px_menu;
-    wa.event_mask = ExposureMask | KeyPressMask | ButtonPressMask;
-    kw.w = XCreateWindow(dpy, DefaultRootWindow(dpy), x, y, kw.wd, kw.ht, 0, depth, InputOutput, vis,
-                         CWOverrideRedirect | CWBackPixel | CWEventMask, &wa);
+    kw.w = dlg_window(x, y, kw.wd, kw.ht, TR("Shortcuts", "Горячие клавиши"));
     kw.d = XftDrawCreate(dpy, kw.w, vis, DefaultColormap(dpy, DefaultScreen(dpy)));
-    XMapRaised(dpy, kw.w);
     if (nkeys || shiftmask) { nkeys = 0; shiftmask = 0; if (act) send_kbd(); }
-    XGrabKeyboard(dpy, kw.w, False, GrabModeAsync, GrabModeAsync, CurrentTime);
-    XGrabPointer(dpy, kw.w, False, ButtonPressMask, GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
     kw.open = 1;
 }
 static void keys_close(void)
 {
+    if (kw.cap >= 0) XUngrabKeyboard(dpy, CurrentTime);
     XftDrawDestroy(kw.d); XDestroyWindow(dpy, kw.w);
-    XUngrabKeyboard(dpy, CurrentTime); XUngrabPointer(dpy, CurrentTime);
     kw.open = 0;
     menus_refresh();
 }
@@ -2154,10 +2179,18 @@ static void keys_set(int i, int m, KeySym k)   /* taken from another item: that 
         }
     hks[i].m = m; hks[i].k = k; hk_save(i);
 }
-static void keys_cap(int i)              /* waiting for the keys of item I */
+/* waiting for the keys of item I: the keyboard grabbed meanwhile (else the desktop takes its
+   shortcuts, Ctrl+Alt+…, first); keys_uncap — given back */
+static void keys_cap(int i)
 {
+    if (kw.cap < 0) XGrabKeyboard(dpy, kw.w, False, GrabModeAsync, GrabModeAsync, CurrentTime);
     kw.sel = kw.cap = i;
     keys_note(0, "%s", TR("Press the new shortcut; Esc — cancel, Backspace — none", "Нажмите новое сочетание; Esc — отмена, Backspace — без сочетания"));
+}
+static void keys_uncap(void)
+{
+    if (kw.cap >= 0) XUngrabKeyboard(dpy, CurrentTime);
+    kw.cap = -1;
 }
 static void keys_step(int d)             /* Up/Down: the next item, not a title */
 {
@@ -2175,12 +2208,12 @@ static void keys_key(XKeyEvent *e)
     if (IsModifierKey(k) || k == XK_ISO_Level3_Shift || k == XK_Super_L || k == XK_Super_R) return;   /* wait for the key */
     if (kw.cap >= 0) {
         int i = kw.cap;
-        if (!m && k == XK_Escape) { kw.cap = -1; kw.note[0] = 0; }
-        else if (!m && (k == XK_BackSpace || k == XK_Delete || k == XK_KP_Delete)) { keys_set(i, 0, 0); kw.cap = -1; }
+        if (!m && k == XK_Escape) { keys_uncap(); kw.note[0] = 0; }
+        else if (!m && (k == XK_BackSpace || k == XK_Delete || k == XK_KP_Delete)) { keys_set(i, 0, 0); keys_uncap(); }
         else if (!(m & (KM_C | KM_A | KM_W)))
             keys_note(1, TR("%s: a shortcut needs Ctrl, Alt or Super (the key itself is for the session)",
                             "%s: в сочетании нужен Ctrl, Alt или Super (сама клавиша — для сеанса)"), hk_name(m, k));
-        else { keys_set(i, m, k); kw.cap = -1; }
+        else { keys_set(i, m, k); keys_uncap(); }
         keys_draw(); return;
     }
     if (k == XK_Escape) { keys_close(); return; }
@@ -2199,7 +2232,7 @@ static void keys_click(XButtonEvent *b)
         if (b->x >= kw.bx[0] && b->x < kw.bx[0] + kw.bw) { keys_close(); return; }
         if (b->x >= kw.bx[1] && b->x < kw.bx[1] + kw.bw) {
             for (i = 0; i < NHK; i++) if (hks[i].id) { hks[i].m = hks[i].dm; hks[i].k = hks[i].dk; hk_save(i); }
-            kw.cap = -1; keys_note(0, "%s", TR("All shortcuts are the defaults", "Все сочетания — по умолчанию"));
+            keys_uncap(); keys_note(0, "%s", TR("All shortcuts are the defaults", "Все сочетания — по умолчанию"));
             keys_draw(); return;
         }
     }
@@ -2564,7 +2597,9 @@ static int ui_event(XEvent *e)
     if (dlg.open) {
         if (XFilterEvent(e, None)) return 1;
         if (e->xany.window == dlg.w) {
-            if (e->type == Expose && !e->xexpose.count) dlg_draw();
+            if (e->type == MapNotify) dlg_focus(dlg.w);
+            else if (e->type == ClientMessage && e->xclient.message_type == a_proto && (Atom)e->xclient.data.l[0] == a_del) dlg_close(0);
+            else if (e->type == Expose && !e->xexpose.count) dlg_draw();
             else if (e->type == KeyPress) dlg_key(&e->xkey);
             else if (e->type == SelectionNotify) dlg_paste(&e->xselection);
             else if (e->type == ButtonPress && e->xbutton.button == Button2) dlg_paste_req(XA_PRIMARY);
@@ -2592,7 +2627,9 @@ static int ui_event(XEvent *e)
     }
     if (kw.open) {
         if (e->xany.window == kw.w) {
-            if (e->type == Expose && !e->xexpose.count) keys_draw();
+            if (e->type == MapNotify) dlg_focus(kw.w);
+            else if (e->type == ClientMessage && e->xclient.message_type == a_proto && (Atom)e->xclient.data.l[0] == a_del) keys_close();
+            else if (e->type == Expose && !e->xexpose.count) keys_draw();
             else if (e->type == KeyPress) keys_key(&e->xkey);
             else if (e->type == ButtonPress) keys_click(&e->xbutton);
             return 1;
