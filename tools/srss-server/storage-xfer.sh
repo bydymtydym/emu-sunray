@@ -1,13 +1,14 @@
 #!/bin/sh
-# utstoraged-xfer.sh — ускорение USB-накопителей Sun Ray Server Software 4.0: utstoraged передаёт
+# storage-xfer.sh — ускорение USB-накопителей Sun Ray Server Software 4.0: utstoraged передаёт
 # ввод-вывод командами SCSI до 56 КБ вместо 2 КБ (в 2,4 раза быстрее; docs/STORAGE.md).
 #
-#   utstoraged-xfer.sh [-r] status|apply|revert [ФАЙЛ]
+#   storage-xfer.sh [-r] status|apply|revert [ФАЙЛ]
 #     status  — исходный (2 КБ), с правкой или неизвестный (код 0 / 0 / 2)
 #     apply   — правка; оригинал — ФАЙЛ.before-xfer (один раз), замена переименованием
 #     revert  — вернуть ФАЙЛ.before-xfer
 #     -r      — после apply/revert перезапустить службу (/etc/init.d/utstorage stop; start;
-#               накопители в сеансах при этом отключаются)
+#               накопители в сеансах при этом отключаются). Имя скрипта — без «utstoraged»: stop
+#               делает pkill utstoraged (по имени процесса) и убил бы и его
 #   ФАЙЛ — по умолчанию /opt/SUNWut/lib/utstoraged (можно и копию на другой машине).
 #
 # Что меняется: в uts_get_media_params буфер команды LUN = max(размер блока, 0x800) — от него
@@ -30,7 +31,7 @@ case "`uname -s`" in SunOS) SEEK=oseek ;; *) SEEK=seek ;; esac
 RS=""
 [ "$1" = -r ] && { RS=yes; shift; }
 CMD=$1; F=${2:-/opt/SUNWut/lib/utstoraged}
-die() { echo "utstoraged-xfer: $*" >&2; exit 1; }
+die() { echo "storage-xfer: $*" >&2; exit 1; }
 [ -f "$F" ] || die "no $F"
 
 # смещения образца P (hex) в файле, через пробел: по строкам od (16 байт), с хвостом прежней
@@ -56,7 +57,7 @@ state() {
     else ST=unknown; AT=""; fi
 }
 restart() {
-    [ -n "$RS" ] || { echo "utstoraged-xfer: restart the service to take effect: /etc/init.d/utstorage stop; /etc/init.d/utstorage start"; return; }
+    [ -n "$RS" ] || { echo "storage-xfer: restart the service to take effect: /etc/init.d/utstorage stop; /etc/init.d/utstorage start"; return; }
     /etc/init.d/utstorage stop; sleep 2; /etc/init.d/utstorage start
 }
 
