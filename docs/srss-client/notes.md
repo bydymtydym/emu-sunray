@@ -235,6 +235,12 @@ SELECT FILE 0002 (00a40000) — 9000, READ RECORD (00b20000, 8) — номер; 
 `/etc/opt/SUNWut/smartcard/MicroPayflex.cfg` (ATR-история 9 байт, конец 00a9). Проверено на тестовом сервере:
 виртуальная карта `MicroPayflex.0000beef00000002` (зарегистрирована за user2) — сервер прочитал номер
 и вывел «Welcome user2». Ярлык: эта карта по умолчанию, `-e`.
+**Payflex — карта Sun для Sun Ray** (2026-11-10; в ридере хоста — настоящая, 370-4328-01): ATR
+`3b6900002494010201000101a9` (история 9 байт, `…0101a9`), сервер (`Payflex-All.cfg`) пробует 4 SELECT AID
+(6a82), затем SELECT FILE 0002 и READ RECORD 8 — токен `Payflex.НОМЕР`. Эмулируется так же (EMU `Payflex`
+с этим ATR); раньше тип Payflex эмулировался ATR MicroPayflex, и сервер дал бы виртуальной карте (в том
+числе скопированной из ридера) токен `MicroPayflex.…` вместо `Payflex.…`. Проверено на тестовом сервере:
+виртуальная `Payflex.0000beef0000a5a5` — ответы и порядок команд, как у настоящей карты, токен тот же.
 Извлечение (запись `dtu-s6.pcap`): 7011 `sc.status:out`, 7009 `infoReq _=1 event=remove id=0 … type=card`,
 затем `infoReq … event=insert type=pseudo id=<sn>`; сервер — `discInf` ×2, `connInf token=pseudo.<sn>`
 (srclient шлёт так же).

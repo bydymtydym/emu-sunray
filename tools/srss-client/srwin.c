@@ -32,7 +32,7 @@ static int in_card = -1;                      /* the input box asks the name of 
 static int in_copy = -1;                      /* ... of a virtual copy of the card in reader in_copy */
 static int fs_res = 1;                        /* full screen: the resolution of the monitor (as srui.c) */
 static int prev_w, prev_h;                    /* before full screen */
-static const char *CTYPES[] = { "MicroPayflex", "acos3_16k" };   /* as srui.c */
+static const char *CTYPES[] = { "Payflex", "MicroPayflex", "acos3_16k" };   /* as srui.c: the first — the default */
 #define NCTYPES (int)(sizeof CTYPES / sizeof CTYPES[0])
 enum { H_SRV, H_RES, H_USB, H_SER, H_CARD, H_MIC, H_CODE, NH };
 static RECT hr[NH];                           /* the status bar items (empty: not shown) */

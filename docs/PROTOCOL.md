@@ -81,7 +81,9 @@ utauthd SmartCardID: сравнение ATR, APDU, номер — из отве�
 id=<SN>` (`tokenSeq` +1); сервер — `discInf` ×2 и `connInf token=pseudo.<SN>`.
 
 Карты, проверенные с эмулятором: MicroPayflex (ATR `3b6900002494010301000100a9`; SELECT 0002, READ
-RECORD 8 байт = номер), ACS ACOS3 (`Acos3_16K.cfg`: SELECT `80a40000 ff00`, READ RECORD `80b20000` 8).
+RECORD 8 байт = номер), Payflex — карта, которую Sun поставляла для Sun Ray (370-4328-01; ATR
+`3b6900002494010201000101a9`, `Payflex-All.cfg` даёт тип `Payflex`; те же SELECT 0002 и READ RECORD 8),
+ACS ACOS3 (`Acos3_16K.cfg`: SELECT `80a40000 ff00`, READ RECORD `80b20000` 8).
 
 ## UDP: экран, звук, видео (сервер → терминал)
 

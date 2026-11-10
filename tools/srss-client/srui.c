@@ -65,8 +65,9 @@ static struct cd cds[64]; static int ncd;
 static char cards_file[512];
 /* card readers of this host: rds[], nrd, card_rdr, rdr_auto — srpcsc.c */
 /* emulated card types: the server reads just the number (its scripts use no crypto processor);
-   each needs its ATR and answers — srclient.c EMU */
-static const char *CTYPES[] = { "MicroPayflex", "acos3_16k" };
+   each needs its ATR and answers — srclient.c EMU. The first — the default: Payflex, the card Sun
+   shipped for Sun Ray */
+static const char *CTYPES[] = { "Payflex", "MicroPayflex", "acos3_16k" };
 #define NCTYPES (int)(sizeof CTYPES / sizeof CTYPES[0])
 
 /* ---------- menus ---------- */

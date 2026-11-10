@@ -11,7 +11,7 @@
  *   the terminal network the server is reached by — menu Server; sn_pick), shown in the server's tooltip.
  *   -c: emulated smart card, inserted at start; -C: the same card, not inserted. Insert/remove while
  *   running: Ctrl+Alt+Shift+C (toggle), SIGUSR1 (insert), SIGUSR2 (remove). -e: emulate the card
- *   itself (ATR + APDU, the server reads the ID as from a real card; MicroPayflex only), else the
+ *   itself (ATR + APDU, the server reads the ID as from a real card; types — EMU), else the
  *   token TYPE.ID is stated to the server directly; -L: no layout sync (by default the session's
  *   layout, switched with Alt+Shift_L, follows the local XKB group: us = group 0, ru = other).
  *   Ctrl+Alt+Shift+K: the session's layout is the other one (fix after a reconnect).
@@ -91,13 +91,17 @@ static int card_sel;                  /* emulated card: its file with the number
 /* MicroPayflex (Schlumberger; Payflex-All.cfg / MicroPayflex.cfg): ATR history ends with 00a9,
    SELECT FILE 0002, READ RECORD 8 bytes = card ID */
 #define PAYFLEX_ATR "atr=3b6900002494010301000100a9 atr.hist_len=09 atr.hs=04"
+/* Payflex — the smart card Sun shipped for Sun Ray (370-4328-01; Payflex-All.cfg gives it type Payflex):
+   the same SELECT FILE 0002, READ RECORD 8 bytes */
+#define SUNRAY_ATR "atr=3b6900002494010201000101a9 atr.hist_len=09 atr.hs=04"
 /* ACS ACOS3 (Acos3_16K.cfg, 2011: history of 14 bytes, 410138..., the issuer tag at 7): SELECT
    FILE FF00 (MCU ID), READ RECORD 8 bytes = serial (CLA 80; CLA 00 — 6e00). Newer cards
    have the tag one byte further — the script does not take them; emulated with this ATR */
 #define ACOS3_ATR "atr=3bbe11000041013806000c8053574d4c009000 atr.hist_len=0e atr.hs=05"
 /* emulated card types: the server's script reads the number — SELECT FILE fid, READ RECORD 8 */
 static const struct { const char *type, *atr, *sel, *fid, *rd; } EMU[] = {
-    { "MicroPayflex", PAYFLEX_ATR, "00a40000", "0002", "00b20000" },
+    { "MicroPayflex", PAYFLEX_ATR, "00a40000", "0002", "00b20000" },   /* first: the default (emu_of) */
+    { "Payflex", SUNRAY_ATR, "00a40000", "0002", "00b20000" },
     { "acos3_16k", ACOS3_ATR, "80a40000", "ff00", "80b20000" },
 };
 #define NEMU (int)(sizeof EMU / sizeof EMU[0])
