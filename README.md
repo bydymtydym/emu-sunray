@@ -23,8 +23,8 @@
 - `docs/PROTOCOL.md` — протокол Sun Ray (SRSS 4.0) со стороны терминала; `docs/CLIPBOARD.md` — буфер
   обмена хост ⇄ сеанс (набор, srcopy); `docs/STORAGE.md` — накопители и каталоги, разрешения на
   сервере, скорость и правка utstoraged.
-- `docs/srss-client/` — `notes.md` (протокол и ход работы), `ui.md` (окно), `test-plan.md`
-  (план тестирования).
+- `docs/srss-client/` — `state.md` (где остановились: готово, проверено, открыто), `notes.md`
+  (протокол и ход работы), `ui.md` (окно), `test-plan.md` (план тестирования).
 
 ## Быстрый старт (Debian)
 
