@@ -145,7 +145,8 @@ struct conn {
     unsigned short seq, rnd, ack;
     int npk, npend, resync;
     unsigned int liseq;
-    double last;
+    double last, t0;                    /* t0: the first packet of this stream */
+    int heard;                          /* the server has echoed our round: it gets our packets */
     unsigned char pend[65536];
 };
 #define NCONN 8
@@ -393,7 +394,7 @@ static void usend(const unsigned char *payload, int n, int newround)
 {
     unsigned char b[2048];
     if (!cc) return;
-    cc->seq++; if (newround) cc->rnd++;
+    cc->seq++; if (newround && !++cc->rnd) cc->rnd = 1;   /* never 0: an echo of 0 is "nothing heard yet" (udp_io) */
     /* [8] bandwidth grant (x 8 KB/s): Xsun reads it with ntohs, libutmedia (mproxy video, utaudio)
        raw on x86 — 0x0100 gave libutmedia 8 KB/s and mproxy broke; 0x0404 reads the same both ways */
     p16(b, cc->seq); p16(b + 2, 0); p16(b + 4, cc->rnd); p16(b + 6, 0x07d0); p16(b + 8, 0x0404);
@@ -1510,13 +1511,28 @@ static void udp_io(void)
                 k->a.sin_port == a.sin_port) break;
             if (k->last < old->last) old = k;
         }
-        if (k == conns + NCONN) {          /* new server connection (or reuse the oldest) */
-            k = old; if (act == k) act = 0;
-            memset(k, 0, sizeof *k); k->a = a; k->rnd = 2;
-            fprintf(stderr, "connection from port %d\n", ntohs(a.sin_port));
+        int fresh = 0;
+        if (k == conns + NCONN) { k = old; fresh = 1; }   /* new server connection (or reuse the oldest) */
+        else if (n >= 16 && k->npk && !g16(b + 4) &&
+                 (k->heard || (((g16(b) - k->ack - 1) & 0xffff) >= 0x8000 && now() - k->t0 > 2)))
+            /* a known address, but the stream starts over: a new server (Xsun after a logout, utaudio)
+               got the UDP port of an earlier one still remembered here (SRSS picks the ports at random
+               from 40000-42000). Header [4] echoes our round, and is 0 until the server hears us (the
+               first packets of a stream, in all the captures; we never send round 0) — so a 0 from a
+               server that has echoed before, or in a late packet of a stream that is not just starting,
+               is another server. Taken for the old stream, its packets look late and are dropped (or
+               look like a gap), startup() is not sent: a black screen, and the keys go to the dead
+               connection (532 and 530, 2026-11-11: once in about 300 logouts) */
+            fresh = 2;
+        if (fresh) {
+            if (act == k) act = 0;
+            memset(k, 0, sizeof *k); k->a = a; k->rnd = 2; k->t0 = now();
+            fprintf(stderr, fresh == 1 ? "connection from port %d\n" :
+                    "connection from port %d: a new stream on the port of an earlier server\n", ntohs(a.sin_port));
             cc = k; if (!act) act = k;
             startup();
         }
+        if (n >= 16 && g16(b + 4)) k->heard = 1;
         k->last = now(); cc = k;
         packet(b, n);
         {   fd_set f2; struct timeval z = {0, 0}; FD_ZERO(&f2); FD_SET(usock, &f2);
