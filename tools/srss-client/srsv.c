@@ -24,6 +24,25 @@ static struct sv *sv_cur(void)
     }
     return b;
 }
+/* a server other than CUR that announces itself (heard in the last 45 s) in the network of CUR — where
+   a DTU goes when its server does not answer (it finds one by broadcast); the least loaded one */
+static int sv_other(struct in_addr cur, struct in_addr *out)
+{
+    int i, k, best = -1; double t = now(); struct in_addr ba; ba.s_addr = 0;
+    for (i = 0; i < nsv; i++) {
+        struct in_addr a; int len = 0; char ip[20]; unsigned long m;
+        a.s_addr = inet_addr(svs[i].addr);
+        if (t - svs[i].seen > 45 || a.s_addr == INADDR_NONE || a.s_addr == cur.s_addr) continue;
+        for (k = 0; k < svs[i].nif; k++)       /* its interface of this address: the mask */
+            if (sscanf(svs[i].ifs[k], "%*s %19[0-9.]/%d", ip, &len) == 2 && !strcmp(ip, svs[i].addr)) break;
+        if (k == svs[i].nif || len < 1 || len > 30) continue;
+        m = htonl(0xffffffffUL << (32 - len));
+        if ((a.s_addr & m) != (cur.s_addr & m)) continue;
+        if (best < 0 || svs[i].load < svs[best].load) { best = i; ba = a; }
+    }
+    if (best < 0) return 0;
+    *out = ba; return 1;
+}
 /* servers silent for 2 min (an announcement every 20 s) — off the list */
 #define SV_STALE 120
 static int sv_expire(double t)

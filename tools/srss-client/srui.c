@@ -489,6 +489,8 @@ static void server_switch(const char *addr)
     if (!mock) {
         if (!(he = gethostbyname(addr))) { ui_msg(_("Unknown server: %s"), addr); return; }
         memcpy(&srv.sin_addr, he->h_addr, 4); srvarg[0] = 0;
+        srv.sin_port = htons(7009); srvs[0] = srv.sin_addr; nsrvs = 1; isrv = 0;   /* the list: this one */
+        redir[0] = 0; srv_changed = 0;
     }
     snprintf(srvname, sizeof srvname, "%s", mock ? addr : inet_ntoa(srv.sin_addr));
     fprintf(stderr, "server -> %s\n", srvname);
@@ -2353,8 +2355,11 @@ static void ui_tick(double t)
 {
     static double last_sb;
     leave_tick(t);
-    if (sn_changed && usb_tried && !sn_busy) {        /* another network: srusb with the new SN */
-        sn_changed = 0; usb_stop(); usb_start(argv0); folders_repass(); ui_title(); menus_refresh(); ui_status_redraw();
+    /* another network: srusb with the new SN; another server (a redirect in a failover group, the
+       next server of the list): srusb to it */
+    if ((sn_changed || srv_changed) && usb_tried && !sn_busy) {
+        sn_changed = srv_changed = 0;
+        usb_stop(); usb_start(argv0); folders_repass(); ui_title(); menus_refresh(); ui_status_redraw();
     }
     if (!usb_tried && !kiosk && !mock && srvname[0] && (SN[0] || sn_busy)) {
         usb_tried = 1; sn_changed = 0;

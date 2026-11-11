@@ -1324,6 +1324,11 @@ static void ui_tick(double t)
 {
     static double last;
     leave_tick(t);
+    if (srv_changed) {                        /* a redirect in a failover group, the next server of the list */
+        srv_changed = 0; title();
+        if (usb_tried) { usb_stop(); usb_start(0); folders_repass(); }   /* USB to that server */
+        ui_status_redraw();
+    }
     if (!usb_tried && !kiosk && srvname[0] && SN[0] && !sn_busy) {
         usb_tried = 1; usb_start(0); folders_repass(); ui_status_redraw();
     }
@@ -1468,10 +1473,12 @@ static void server_switch(const char *name)
     struct hostent *he;
     conf_set("server", name);
     memset(conns, 0, sizeof conns); cc = act = 0;
+    srv.sin_port = htons(7009); redir[0] = 0; srv_changed = 0;
     if ((he = gethostbyname(name))) {
         memcpy(&srv.sin_addr, he->h_addr, 4); srvarg[0] = 0;
         snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
-    } else { snprintf(srvarg, sizeof srvarg, "%s", name); snprintf(srvname, sizeof srvname, "%s", name); }
+        srvs[0] = srv.sin_addr; nsrvs = 1; isrv = 0;                 /* the list: this one */
+    } else { snprintf(srvarg, sizeof srvarg, "%s", name); snprintf(srvname, sizeof srvname, "%s", name); nsrvs = 0; }
     connect_7009(); title();
     if (usb_tried) { usb_stop(); usb_start(0); folders_repass(); }   /* USB to the new server */
     ui_msg(_("Server: %s"), srvname);

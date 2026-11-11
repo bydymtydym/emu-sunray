@@ -53,7 +53,8 @@ SRV: connInf useReal=true tokenSeq=1 module=StartSession.m1 access=allowed token
 DTU: connRsp _=1 access=allowed pn=<порт> state=connected tokenSeq=1 fw=… hw=… namespace=… sn=…
 ```
 Обязательны `hw` и `sn`; настоящий DTU шлёт ещё `clientRand`, `keyTypes`, `firstServer`, `realIP` —
-SRSS 4.0 их не требует. `startRes` — разрешение монитора (сеанс запускается в нём и сохраняет его до
+SRSS 4.0 их не требует (`firstServer` — адрес первого сервера, к которому терминал обратился,
+8 hex-цифр; эмулятор его называет). `startRes` — разрешение монитора (сеанс запускается в нём и сохраняет его до
 выхода). Токен без карты — `pseudo.<SN>`: у каждого терминала свой сеанс.
 
 **Пульс:** раз в ~20 с `keepAliveReq _=1 byteCount connTime idleTime latency lossCount pktCount pn
@@ -84,6 +85,31 @@ id=<SN>` (`tokenSeq` +1); сервер — `discInf` ×2 и `connInf token=pseud
 RECORD 8 байт = номер), Payflex — карта, которую Sun поставляла для Sun Ray (370-4328-01; ATR
 `3b6900002494010201000101a9`, `Payflex-All.cfg` даёт тип `Payflex`; те же SELECT 0002 и READ RECORD 8),
 ACS ACOS3 (`Acos3_16K.cfg`: SELECT `80a40000 ff00`, READ RECORD `80b20000` 8).
+
+**Группа серверов (failover group): перенаправление.** Серверы с общей подписью группы знают о
+сеансах друг друга. Сервер, к которому терминал подключился, сам его никуда не отправляет — создаёт
+у себя сеанс (экран входа). Отправляет `utswitch`: `utswitch -t` из штатных `Xsetup` и `Xreset`
+dtlogin (перед экраном входа и после выхода из сеанса), `utswitch -h СЕРВЕР`, `utselect`. По `-t`
+терминал уходит на сервер, где у этого токена открытый сеанс, а если такого нет — на менее
+загруженный сервер. Команда терминалу (проверено на трёх серверах SRSS 4.0, 2026-11-12):
+```
+SRV: redirectInf redirectProps=tokenSet\075pseudo.<SN>\040doamgh\075true realId=<SN> authport=7009
+     realType=pseudo authipa=c0a83202 roamInitiated=false authtoken=pseudo.<SN> tokenSeq=1
+DTU: (закрывает соединение, подключается к authipa:authport — адрес 8 hex-цифр)
+DTU: infoReq … cause=redirect … firstServer=<первый сервер> realId=<SN> realType=pseudo
+     roamInitiated=false tokenSet=pseudo.<SN> doamgh=true
+SRV: connInf … token=pseudo.<SN>            (сеанс этого токена на новом сервере)
+```
+`redirectProps` — свойства для нового сервера, `\ooo` — восьмеричные коды `=` и пробела; терминал
+передаёт их своими параметрами. Так делает настоящий DTU (журналы SRSS 4.0 2016 г.: `CLAIMED …
+PARAMETERS: {… cause=redirect, firstServer=c0a80002, realId=…, realType=acos3_16k,
+roamInitiated=false, tokenSet=…, doamgh=false …}`). Старый сервер пишет `DISCONNECT …
+discReq-or-terminated`; его экран входа остаётся отключённым и снимается «жнецом» через 15 минут.
+
+Сервер не отвечает — DTU идёт по списку `AltAuth` из DHCP (все серверы группы), затем ищет сервер
+широковещанием. Эмулятор: список серверов в командной строке (`СЕРВЕР,СЕРВЕР…`), молчание сервера
+50 с (два пропущенных `keepAliveCnf`) — переподключение, отказ — следующий сервер; при одном заданном
+сервере — сервер той же сети из анонсов.
 
 ## UDP: экран, звук, видео (сервер → терминал)
 

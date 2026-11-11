@@ -199,7 +199,10 @@ static void sc_poll(double t)
     struct rd nr[8]; SC_RS rs[8];
     if (t < sc_next || mock) return;
     sc_next = t + 0.5;
-    if (!sc_state) sc_state = sc_load();
+    if (!sc_state) {                                   /* SR_PCSC=0: the readers of this host are not looked at */
+        const char *e = getenv("SR_PCSC");
+        sc_state = e && !strcmp(e, "0") ? -1 : sc_load();
+    }
     if (sc_state < 0) return;
     if (!sc_ctx && pc.Establish(SC_SCOPE_SYSTEM, 0, 0, &sc_ctx)) { sc_ctx = 0; sc_next = t + 10; return; }
     rv = pc.List(sc_ctx, 0, buf, &bl);

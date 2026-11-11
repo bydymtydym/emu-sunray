@@ -6,7 +6,9 @@
  *               -I/usr/sfw/include/freetype2 -L/usr/openwin/lib -R/usr/openwin/lib -lXft -lX11 -lsocket -lnsl
  *               (the window, without srusb: drives and RS-232 — Linux only); without the window
  *               (fixed shortcuts, no menu): cc -O -DNO_UI … -lX11 -lsocket -lnsl
- * Usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] [-L] SERVER
+ * Usage: srclient [-g WxH] [-n SN] [-c|-C CARDTYPE.ID [-e]] [-a AUDIOFILE] [-k LAYOUT] [-L] SERVER[,SERVER…]
+ *   SERVER,SERVER…: the servers of a failover group — the first one and the alternates (the next
+ *   one when the one in use does not answer); a server's redirect to another one is followed.
  *   -n: the terminal's SN ("MAC", 12 hex); by default it is made from this host (or this host and
  *   the terminal network the server is reached by — menu Server; sn_pick), shown in the server's tooltip.
  *   -c: emulated smart card, inserted at start; -C: the same card, not inserted. Insert/remove while
@@ -125,6 +127,15 @@ static int mock;                     /* -M: the window with made-up things, no n
 static int fullscr;                  /* the window is full screen */
 static struct sockaddr_in srv;       /* the server, TCP 7009 */
 static char srvname[128];
+/* a failover group. SERVER[,SERVER…] on the command line: the first server and the alternates (as
+   AuthSrvr and AltAuth of DHCP) — the next one when the one in use does not answer. A server may
+   send the DTU to another one of its group (redirectInf: the session of this token is there —
+   utswitch -t of Xsetup/Xreset, utswitch -h, utselect), also to one outside the list; when that
+   one does not answer: back to the list */
+static struct in_addr srvs[8]; static int nsrvs, isrv;
+static int srv_changed;              /* another server (redirect, failover): the UI follows (title, srusb) */
+static char redir[700];              /* a redirect: its parameters for the next infoReq ("": a plain insert) */
+static double trx_t;                 /* 7009: the last line of the server (it answers the keep-alives) */
 static char tbuf[8192]; static int tn;
 static unsigned char *fbuf;          /* W*H*3 — model of the DTU screen, bytes as sent: B G R */
 static int dx0, dy0, dx1, dy1;       /* dirty rectangle */
@@ -1040,26 +1051,54 @@ static void mock_screen(void)
    connection is tried again every 3 s (reconnect_t), as a DTU does. connect() does not block the
    window: in progress (tconnecting) until the socket is writable (connect_done) or 10 s (connect_check) */
 static char srvarg[128];             /* the server as given: a name not resolved yet - again on each try */
+#if defined(NO_UI) && !defined(_WIN32)
+static int sv_other(struct in_addr cur, struct in_addr *out) { (void)cur; (void)out; return 0; }   /* the window hears the announcements */
+#else
+static int sv_other(struct in_addr cur, struct in_addr *out);     /* srsv.c */
+#endif
+/* the server in use does not answer: the next one of the list (after a redirect: back to the list).
+   One server given: another one that announces itself in its network — a DTU finds it by broadcast
+   (AltAuth of DHCP ends with 255.255.255.255); when that one fails, the given one is tried again */
+static void next_server(void)
+{
+    struct in_addr a;
+    if (!nsrvs) return;                       /* a name not resolved yet */
+    if (srv.sin_addr.s_addr == srvs[isrv].s_addr && srv.sin_port == htons(7009)) {
+        if (nsrvs > 1) { isrv = (isrv + 1) % nsrvs; a = srvs[isrv]; }
+        else if (!sv_other(srvs[0], &a)) return;
+    } else a = srvs[isrv];
+    srv.sin_addr = a; srv.sin_port = htons(7009);
+    snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
+    redir[0] = 0; srv_changed = 1;
+    fprintf(stderr, "next server: %s\n", srvname);
+    title();
+}
 static void connect_fail(const char *why, int code)
 {
     dtu_fail = code;
-    fprintf(stderr, "connect %s:7009: %s, again in 3 s\n", srvname, why);
+    fprintf(stderr, "connect %s:%d: %s, again in 3 s\n", srvname, ntohs(srv.sin_port), why);
     if (tsock >= 0) sk_close(tsock);
     tsock = -1; tconnecting = 0; reconnect_t = now() + 3;
+    next_server();
 }
 static void connect_done(void)
 {
-    char line[1024], ab[160]; const char *atr; int e = 0; socklen_t el = sizeof e;
+    char line[2048], ab[160], fs[32] = ""; const char *atr; int e = 0; socklen_t el = sizeof e;
     if (getsockopt(tsock, SOL_SOCKET, SO_ERROR, (char *)&e, &el) < 0) e = sk_errno;
     if (e) { connect_fail(sk_strerror(e), e == SK_REFUSED ? 22 : 27); return; }
-    tconnecting = 0; dtu_fail = 0;
+    tconnecting = 0; dtu_fail = 0; trx_t = now();
     sk_nonblock(tsock, 0);
     atr = card_atr(ab, sizeof ab);
-    sprintf(line, "infoReq MTU=1500 _=1 %s%sbarrierLevel=430 cause=insert ddcconfig=1:0 event=insert "
+    /* firstServer: the server of the list this DTU went to first (a DTU tells it to every server);
+       after a redirect — cause=redirect and what the redirecting server said (redirect) */
+    if (nsrvs) snprintf(fs, sizeof fs, " firstServer=%08x", (unsigned)ntohl(srvs[isrv].s_addr));
+    sprintf(line, "infoReq MTU=1500 _=1 %s%sbarrierLevel=430 cause=%s ddcconfig=1:0 event=insert "
             "id=%s initState=1 pn=%d startRes=%dx%d:%dx%d state=disconnected tokenSeq=1 type=%s "
-            "fw=%s hw=%s namespace=IEEE802 sn=%s\n", atr ? atr : "", atr ? " " : "",
+            "fw=%s hw=%s namespace=IEEE802 sn=%s%s%s\n", atr ? atr : "", atr ? " " : "",
+            redir[0] ? "redirect" : "insert",
             !card_in ? SN : atr ? "0x0000000000000000" : CARDID, pn, W, H, W, H,
-            !card_in ? "pseudo" : atr ? "Asyncunknown" : CARD, FW, HW, SN);
+            !card_in ? "pseudo" : atr ? "Asyncunknown" : CARD, FW, HW, SN, fs, redir);
+    redir[0] = 0;
     tsend(line);
 }
 /* one SN, one client on this host: two with the same SN take the terminal from each other on the
@@ -1136,6 +1175,7 @@ static void connect_7009(void)
         if (!he) { connect_fail("unknown host", 27); return; }
         memcpy(&srv.sin_addr, he->h_addr, 4); srvarg[0] = 0;
         snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
+        srvs[0] = srv.sin_addr; nsrvs = 1; isrv = 0;
         title();
     }
     sn_pick();
@@ -1419,6 +1459,45 @@ static void dbg_io(fd_set *rf)
 }
 
 /* ---------- the main loop's parts common to the X window and Win32 (srwin.c) ---------- */
+/* redirectInf: the server sends the DTU to another server of its failover group — the session of
+   this token is there (utswitch -t of Xsetup and Xreset; utswitch -h, utselect):
+     redirectInf redirectProps=tokenSet\075pseudo.SN\040doamgh\075true realId=SN authport=7009
+                 realType=pseudo authipa=c0a83202 roamInitiated=false authtoken=pseudo.SN tokenSeq=1
+   A DTU leaves this server, connects to authipa:authport (hex address) and says in its infoReq
+   cause=redirect, the properties of redirectProps (\ooo: '=' and ' ') as its own parameters,
+   realId, realType, roamInitiated (SRSS 4.0 logs of DTUs: CLAIMED ... PARAMETERS) */
+static void redirect(const char *s)
+{
+    static const char *keys[] = { "realId", "realType", "roamInitiated" };
+    const char *q; unsigned ipa = 0; int port = 7009, n = 0, i; char k[40], v[200];
+    if (!(q = strstr(s, " authipa=")) || sscanf(q + 9, "%8x", &ipa) != 1 || !ipa) return;
+    if ((q = strstr(s, " authport=")) && atoi(q + 10) > 0 && atoi(q + 10) < 65536) port = atoi(q + 10);
+    redir[0] = 0;
+    for (i = 0; i < 3; i++) {
+        snprintf(k, sizeof k, " %s=", keys[i]);
+        if ((q = strstr(s, k)) && sscanf(q + strlen(k), "%199s", v) == 1)
+            n += snprintf(redir + n, sizeof redir - n, " %s=%s", keys[i], v);
+    }
+    if ((q = strstr(s, " redirectProps=")) && q[15] && q[15] != ' ') {
+        redir[n++] = ' ';
+        for (q += 15; *q && *q != ' ' && n < (int)sizeof redir - 1; q++) {
+            int c = (unsigned char)*q;
+            if (c == '\\' && q[1] >= '0' && q[1] <= '3' && q[2] >= '0' && q[2] <= '7' && q[3] >= '0' && q[3] <= '7') {
+                c = (q[1] - '0') << 6 | (q[2] - '0') << 3 | (q[3] - '0'); q += 3;
+            }
+            if (c >= ' ') redir[n++] = c;
+        }
+        redir[n] = 0;
+    }
+    if (!redir[0]) strcpy(redir, " roamInitiated=false");            /* cause=redirect needs it set */
+    paste_cancel(PC_CONN); dtu_fail = 0;
+    sk_close(tsock); tsock = -1; memset(conns, 0, sizeof conns); cc = act = 0;
+    srv.sin_addr.s_addr = htonl(ipa); srv.sin_port = htons(port); srvarg[0] = 0;
+    snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
+    fprintf(stderr, "redirect to %s:%d\n", srvname, port);
+    srv_changed = 1; title();
+    connect_7009();
+}
 /* TCP 7009: the server's lines (session, smart card) */
 static void tcp_io(void)
 {
@@ -1431,11 +1510,12 @@ static void tcp_io(void)
         reconnect_t = now() + 2;
         return;
     }
-    tn += n; tbuf[tn] = 0;
+    tn += n; tbuf[tn] = 0; trx_t = now();
     while ((nl = memchr(tbuf, '\n', tn))) {
         char *s = tbuf; int l = nl - tbuf;
         *nl = 0; while (l > 0 && !*s) { s++; l--; }
         if (*s) fprintf(stderr, "S> %s\n", s);
+        if (!strncmp(s, "redirectInf", 11) && strstr(s, " authipa=")) { redirect(s); return; }
         if (!strncmp(s, "connInf", 7)) {
             char *q = strstr(s, " tokenSeq="), *tq = strstr(s, " token=");
             paste_cancel(PC_SESSION); dtu_denied = strstr(s, "access=denied") != 0;
@@ -1569,12 +1649,20 @@ static void net_start(const char *server)
     }
     if (mock) snprintf(srvname, sizeof srvname, "%s", server);
     else {
+        char list[400], *p, *e;               /* SERVER[,SERVER…]: the first one and the alternates */
         memset(&srv, 0, sizeof srv); srv.sin_family = AF_INET; srv.sin_port = htons(7009);
-        if ((he = gethostbyname(server))) {
-            memcpy(&srv.sin_addr, he->h_addr, 4);
+        snprintf(list, sizeof list, "%s", server); nsrvs = isrv = 0;
+        for (p = list; p && *p && nsrvs < (int)(sizeof srvs / sizeof *srvs); p = e) {
+            if ((e = strchr(p, ','))) *e++ = 0;
+            if ((he = gethostbyname(p))) memcpy(&srvs[nsrvs++], he->h_addr, 4);
+            else if (e || nsrvs) fprintf(stderr, "server %s: unknown host, not in the list\n", p);
+        }
+        if (nsrvs) {
+            srv.sin_addr = srvs[0];
             snprintf(srvname, sizeof srvname, "%s", inet_ntoa(srv.sin_addr));
         } else {                              /* no network yet, the resolver away: tried again every 3 s */
-            snprintf(srvarg, sizeof srvarg, "%s", server); snprintf(srvname, sizeof srvname, "%s", server);
+            if ((e = strchr(list, ','))) *e = 0;          /* (all of them cut at the commas: the first) */
+            snprintf(srvarg, sizeof srvarg, "%.127s", list); snprintf(srvname, sizeof srvname, "%.127s", list);
         }
         connect_7009();
     }
@@ -1619,6 +1707,15 @@ static void tick(double t)
                 pn, FW, HW, SN);
         if (last_ka > 0) tsend(line);
         last_ka = t;
+    }
+    /* the server answers every keepAliveReq (keepAliveCnf). Silent for two of them and more: its host
+       has gone without closing the connection (power, network) — connect again; no answer to that:
+       the next server of the list (connect_fail) */
+    if (tsock >= 0 && !tconnecting && trx_t > 0 && t - trx_t > 50) {
+        fprintf(stderr, "server %s is silent for %d s: reconnect\n", srvname, (int)(t - trx_t));
+        paste_cancel(PC_CONN); dtu_fail = 27;
+        sk_close(tsock); tsock = -1; memset(conns, 0, sizeof conns); cc = act = 0;
+        reconnect_t = now();
     }
 }
 #ifndef _WIN32
