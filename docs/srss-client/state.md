@@ -1,86 +1,88 @@
-# Состояние работы — снимок для продолжения (2026-11-12)
+# Work state — snapshot for continuation (2026-11-12)
 
-Протокол — `docs/PROTOCOL.md`, ход работы и опыты — `notes.md`, окно — `ui.md`, тесты — `test-plan.md`.
-Этот файл — где остановились: что готово, где проверено, что открыто. При остановке — обновлять.
+**English** | [Русский](state.ru.md)
 
-## Готово
+Protocol — `docs/PROTOCOL.md`, work history and experiments — `notes.md`, window — `ui.md`, tests — `test-plan.md`.
+This file is where we left off: what is done, where it has been verified, what is open. Update it when stopping.
 
-- **srclient** (Linux X11, Solaris 10 — окно собирается gcc с Xft из `/usr/openwin`, Windows 7+ x64 —
-  MinGW-w64): экран (a2–a6, a9), видео a7 (mplayer tsrt), звук b1, микрофон b2/c9 (parec, `/dev/audio`,
-  waveIn), клавиатура и мышь, синхронизация раскладки сеанса с хостом, вставка буфера набором, из
-  сеанса — `srcopy`; смарт-карты: виртуальные (`cards.tsv`) и из ридеров PC/SC (адаптированные — по
-  номеру, или как есть); меню, строка состояния со значками, горячие клавиши, переводы (`po/`),
-  отладочный канал `-D` (`srctl.py`).
-- **srusb** (Linux usbfs, Windows SPTI): флешки и USB-приводы CD/DVD хоста, каталоги хоста как флешки
-  FAT32 (`vdisk.c`, запись сеанса — обратно в каталог), RS-232 (`srser.c`: tty, pty, `tcp:`, COM,
-  именованный канал).
-- **Сервер:** `srcopy.c` (ставится вручную), `tools/srss-server/storage-xfer.sh` (накопители в 2,4 раза
-  быстрее).
+## Done
 
-## Проверено
+- **srclient** (Linux X11, Solaris 10 — the window builds with gcc and Xft from `/usr/openwin`, Windows 7+ x64 —
+  MinGW-w64): screen (a2–a6, a9), video a7 (mplayer tsrt), sound b1, microphone b2/c9 (parec, `/dev/audio`,
+  waveIn), keyboard and mouse, syncing the session layout with the host, clipboard paste by typing, from the
+  session — `srcopy`; smart cards: virtual (`cards.tsv`) and from PC/SC readers (adapted — by
+  number, or as is); menus, status bar with icons, shortcuts, translations (`po/`),
+  debug channel `-D` (`srctl.py`).
+- **srusb** (Linux usbfs, Windows SPTI): host flash drives and USB CD/DVD drives, host folders as FAT32 flash
+  drives (`vdisk.c`, session writes — back to the folder), RS-232 (`srser.c`: tty, pty, `tcp:`, COM,
+  named pipe).
+- **Server:** `srcopy.c` (installed manually), `tools/srss-server/storage-xfer.sh` (drives 2.4×
+  faster).
 
-- Против Solaris 10 + SRSS 4.0 (тестовые серверы и исходная SRSS на Solaris 10 8/07): всё перечисленное.
-- Debian 13 (основной хост и второй компьютер), Windows 10 22H2, Wine 10, Solaris 10 (окно).
-- Тестирование на резкую смену окружения (`test-plan.md`), хаос 2 ч — без падений, ASan молчит.
-- Сервер в обычной сети (не в терминальной): у сервера карта в этой сети, `utadm -L on`, терминал
-  подключается по адресу сервера напрямую. Терминальную сеть SRSS (её DHCP) в общую сеть не выпускать.
+## Verified
 
-## Последнее
+- Against Solaris 10 + SRSS 4.0 (test servers and the original SRSS on Solaris 10 8/07): everything listed.
+- Debian 13 (the main host and a second computer), Windows 10 22H2, Wine 10, Solaris 10 (the window).
+- Testing under abrupt environment changes (`test-plan.md`), 2 h chaos — no crashes, ASan silent.
+- Server in a regular network (not the terminal network): the server has an interface in that network, `utadm -L on`, the terminal
+  connects to the server address directly. Do not expose the SRSS terminal network (its DHCP) to the common network.
 
-- 2026-11-12 — **группа серверов (failover group SRSS)**: терминал выполняет перенаправление сервера
-  (`redirectInf` → подключение к `authipa:authport` с `cause=redirect`, `firstServer`, `realId`,
-  `realType`, `roamInitiated` и свойствами `redirectProps` — как настоящий DTU, сверено с журналами
-  SRSS 4.0); список серверов в командной строке (`СЕРВЕР,СЕРВЕР…`), сервер замолчал на 50 с —
-  переподключение, не принимает — следующий; при одном заданном сервере — сервер той же сети из
-  анонсов; `srusb` переезжает вместе с терминалом; `SR_PCSC=0` — без считывателей хоста.
-  Проверено на группе из трёх серверов (шесть клиентов на одном хосте): `utswitch -t` — возврат к
-  открытому сеансу на другом сервере (экран блокировки этого сеанса) и уход на менее загруженный;
-  «заморозка» главного сервера — клиенты через 50 с + попытка перешли на следующие по списку; клиент
-  с одним (недоступным) сервером нашёл другой по анонсам; одиночный сервер — 8 входов/выходов
-  без сбоев. Windows: собирается, на машине не проверено. Описание — `docs/PROTOCOL.md`, «Группа
-  серверов».
-- 2026-11-11 — **чёрный экран после выхода из сеанса** (раз на ≈ 300 выходов в циклах вход/выход:
-  532 — порт 40147, 530 — 41121): новый Xsun взял UDP-порт одного из прежних, чья запись ещё лежала
-  в `conns[]` (8 мест, вытесняется самая старая) — `udp_io` принимал поток за старое соединение:
-  пакеты с номерами, начавшимися заново, отбрасывались как опоздавшие, `startup()` не посылался, ввод
-  уходил прежнему серверу; лечилось перезапуском клиента. Исправлено: поток на знакомом адресе с
-  нулевым эхом раунда (сервер нас ещё не слышал) после ненулевого — новый сервер, запись сбрасывается
-  («connection from port N: a new stream on the port of an earlier server»); раунд 0 терминал теперь
-  не посылает. Проверка — `replay_server.py dtu-s6.pcap 41778+41058 6` (порты через `+`: два потока
-  Xsun с одного адреса, сеанс и за ним экран входа): старый клиент остаётся на картинке сеанса,
-  новый рисует экран входа — снимок совпадает с опорным (поток 41058 отдельно). Вживую (вечер
-  11.11, три тестовых сервера, ≈ 300 выходов из сеанса): три таких события (порты 41682, 40258,
-  40363) — клиент продолжил работу, циклы входов не прервались.
-- 2026-11-10 — **карта Payflex** (Sun, для Sun Ray, 370-4328-01; ATR `3b6900002494010201000101a9`):
-  эмулируется своим ATR (EMU в srclient.c), в «Создать виртуальную карту» — первый тип (по умолчанию);
-  проверено на тестовом сервере и с настоящей картой в ридере хоста (сервер — `Payflex-All.cfg`, токен
-  `Payflex.НОМЕР`). «Скопировать вставленную карту в виртуальную» для Payflex теперь даёт тот же токен.
-- 2026-11-05 — Windows (srwin.c, srusbw.c), микрофон, переводы, значки XPM, окно на Solaris 10,
-  псевдо-MAC один на хост, каталоги снова в сеансе после перезапуска.
+## Latest
 
-## Открыто
+- 2026-11-12 — **server group (SRSS failover group)**: the terminal follows a server redirect
+  (`redirectInf` → connects to `authipa:authport` with `cause=redirect`, `firstServer`, `realId`,
+  `realType`, `roamInitiated` and the `redirectProps` properties — like a real DTU, verified against SRSS 4.0 logs);
+  a list of servers on the command line (`SERVER,SERVER…`), the server goes silent for 50 s —
+  reconnect, refuses — the next one; with one server given — a server in the same network from the
+  announcements; `srusb` moves with the terminal; `SR_PCSC=0` — no host readers.
+  Verified on a group of three servers (six clients on one host): `utswitch -t` — return to an
+  open session on another server (that session's lock screen) and moving to a less loaded one;
+  "freezing" the main server — clients moved after 50 s + one attempt to the next servers in the list; a client
+  with a single (unreachable) server found another one via announcements; a single server — 8 logins/logouts
+  without failures. Windows: builds, not tested on a machine. Description — `docs/PROTOCOL.md`, "Server
+  group".
+- 2026-11-11 — **black screen after logging out of the session** (once per ≈ 300 logouts in login/logout cycles:
+  532 — port 40147, 530 — 41121): the new Xsun took a UDP port of an earlier one whose entry was still in
+  `conns[]` (8 slots, the oldest is evicted) — `udp_io` took the stream for the old connection:
+  packets whose numbers started over were discarded as late, `startup()` was not sent, input
+  went to the previous server; fixed by restarting the client. Fixed: a stream on a familiar address with
+  a zero round echo (the server has not heard us yet) after a non-zero one — a new server, the entry is reset
+  ("connection from port N: a new stream on the port of an earlier server"); the terminal no longer sends
+  round 0. Verification — `replay_server.py dtu-s6.pcap 41778+41058 6` (ports joined with `+`: two Xsun
+  streams from one address, the session and then the login screen): the old client stays on the session image,
+  the new one draws the login screen — the snapshot matches the reference one (stream 41058 separately). Live (evening
+  11.11, three test servers, ≈ 300 session logouts): three such events (ports 41682, 40258,
+  40363) — the client kept working, login cycles were not interrupted.
+- 2026-11-10 — **Payflex card** (Sun, for Sun Ray, 370-4328-01; ATR `3b6900002494010201000101a9`):
+  emulated with its own ATR (EMU in srclient.c), the first type (default) in "Create a virtual card";
+  verified on the test server and with a real card in the host reader (server — `Payflex-All.cfg`, token
+  `Payflex.NUMBER`). "Copy the inserted card to a virtual one" now produces the same token for Payflex.
+- 2026-11-05 — Windows (srwin.c, srusbw.c), microphone, translations, XPM icons, window on Solaris 10,
+  one pseudo-MAC per host, folders back in the session after a restart.
 
-- Протокол: LZ-сжатие пакетов, сжатые команды Xsun (b3–b5, bb, ba, ad/bf — порядок: текст, bb, ba,
-  ad/bf; проверка — `replay_server.py` на записи с ними), поля `cb`, эпоха `c4` (сейчас 1), DHCP-параметры
-  Sun Ray, обновление прошивки, OSD-меню DTU; XShm для вывода по сети.
-- Карты: eToken (`eTokenPro_all.cfg`, GET DATA `00ca0181`) не эмулируется (карты нет); PayflexHID —
-  эмулируется ATR MicroPayflex; бесконтактные — UID как MicroPayflex, картой не проверено.
-- Не проверено на аппаратном DTU: Ctrl+C при русской раскладке сеанса (у эмулятора вставляет «с» —
-  так ведёт себя сеанс?); `storage-xfer.sh` с флешкой и CD/DVD; разводка RS-232 Sun Ray 3 (через
-  нуль-модем данных нет, петля на DTU проходит — проверить тестером, передатчик на 2 или 3).
-- Windows: физические COM-адаптеры (отложено пользователем); перенаправление и список серверов
-  (2026-11-12) на Windows не проверены — только сборка.
-- Группа серверов: в окне нет пункта «список серверов» (только командная строка); после возврата
-  первого сервера клиент на него сам не возвращается (как DTU — до перенаправления или отказа).
-- `srcopy` не входит в установку сервера; отладочный `type` (srctl) терял цифры — разобрать.
-- Мелочи: предупреждение `strncat` в `srusb.c` (hd_pass); `tools/srss-client/__pycache__/` не в `.gitignore`.
+## Open
 
-## Как продолжить
+- Protocol: LZ packet compression, compressed Xsun commands (b3–b5, bb, ba, ad/bf — order: text, bb, ba,
+  ad/bf; verification — `replay_server.py` on a recording with them), `cb` fields, `c4` epoch (currently 1), DHCP
+  parameters of Sun Ray, firmware update, DTU OSD menu; XShm for network output.
+- Cards: eToken (`eTokenPro_all.cfg`, GET DATA `00ca0181`) is not emulated (no card); PayflexHID —
+  emulated with the MicroPayflex ATR; contactless — UID as MicroPayflex, not verified with a card.
+- Not verified on a hardware DTU: Ctrl+C with the session in the Russian layout (the emulator types "с" —
+  is this what the session does?); `storage-xfer.sh` with a flash drive and CD/DVD; Sun Ray 3 RS-232 pinout (via
+  a null modem there is no data, a loopback on the DTU works — check with a tester, transmitter on pin 2 or 3).
+- Windows: physical COM adapters (deferred by the user); redirect and server list
+  (2026-11-12) not tested on Windows — build only.
+- Server group: the window has no "server list" menu item (command line only); after the first
+  server returns, the client does not go back to it on its own (same as a DTU — until a redirect or refusal).
+- `srcopy` is not part of the server installation; the debug `type` (srctl) lost digits — investigate.
+- Minor: `strncat` warning in `srusb.c` (hd_pass); `tools/srss-client/__pycache__/` is not in `.gitignore`.
 
-- Сборка и запуск — `tools/srss-client/README.md`; ярлык (`srclient-launch.sh`) сам пересобирает окно
-  и srusb, когда исходники новее (`SR_SERVER` — сервер).
-- Тестовый экземпляр рядом с рабочим окном: свой `HOME` (иначе общие `cards.tsv`, `srclient.conf`), свой
-  SN (`-n`), `SR_USB=0` или свой `SR_USB_PORT`, сборка с `-DNO_PCSC` (иначе карта из ридера хоста сама
-  уходит в сеанс тестового терминала), короткий путь `-D` (сокет Unix — до 108 байт), окно — в Xvfb.
-  Сеансы, оставшиеся от тестов, на сервере — `utsession -p`, `utsession -k -t ТОКЕН`.
-- Проверка без сервера — `replay_server.py` (записи DTU), без экрана — Xvfb + `srctl.py shot`.
+## How to continue
+
+- Build and run — `tools/srss-client/README.md`; the launcher (`srclient-launch.sh`) rebuilds the window
+  and srusb itself when the sources are newer (`SR_SERVER` — the server).
+- Test instance next to the working window: its own `HOME` (otherwise shared `cards.tsv`, `srclient.conf`), its own
+  SN (`-n`), `SR_USB=0` or its own `SR_USB_PORT`, a build with `-DNO_PCSC` (otherwise a card from the host reader
+  goes into the test terminal's session on its own), a short `-D` path (a Unix socket — up to 108 bytes), the window in Xvfb.
+  Sessions left over from tests on the server — `utsession -p`, `utsession -k -t TOKEN`.
+- Testing without a server — `replay_server.py` (DTU recordings), without a screen — Xvfb + `srctl.py shot`.

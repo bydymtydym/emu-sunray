@@ -1,140 +1,142 @@
-# План тестирования программного клиента Sun Ray (srclient, srusb, vdisk)
+# Test plan for the software Sun Ray client (srclient, srusb, vdisk)
 
-Цель — найти падения, зависания и потерю данных при резкой смене окружения. Пользователь может в
-любой момент:
-- вставить или вынуть флешку, кардридер, карту;
-- удалить или переименовать каталог;
-- переключить раскладку, разрешение, сервер;
-- выйти из сеанса.
+**English** | [Русский](test-plan.ru.md)
 
-Стенд: тестовый сервер после чистой установки (2026-10-23), хост, эмулятор на 4-м рабочем столе. Тестовый
-терминал — Xvfb :99 (`SR_USB_PORT=7778`, свой серийный номер).
+The goal is to find crashes, hangs and data loss under abrupt changes of the environment. At any
+moment the user may:
+- plug in or unplug a flash drive, card reader, or card;
+- delete or rename a folder;
+- change the layout, resolution, or server;
+- log out of the session.
 
-## 0. Подготовка
+Stand: a freshly installed test server (2026-10-23), the host, the emulator on workspace 4. Test
+terminal — Xvfb :99 (`SR_USB_PORT=7778`, its own serial number).
 
-1. **Сборки с проверками.**
-   - `srclient-asan` и `srusb-asan`: `-fsanitize=address,undefined -g`.
-   - `ASAN_OPTIONS=abort_on_error=1:log_path=…`, ядра — `ulimit -c unlimited`.
-   - Любое сообщение санитайзера — ошибка, даже если программа не упала.
-2. **Наблюдатель** (`tools/srss-client/watch.sh`). Раз в секунду:
-   - живы ли srclient и srusb (pmatch);
-   - отвечает ли окно на `srctl state` за 2 с;
-   - пишет новые строки журнала с `ERROR|WARNING|lost|killed|signal|AddressSanitizer`.
-   - Зависание — нет ответа 10 с: снять стек (`gdb -batch -p PID -ex "thread apply all bt"`).
-3. **Проверка целостности** (`tools/srss-client/fsck-pair.sh КАТАЛОГ`).
-   - Контрольные суммы всех файлов каталога на хосте и на `/rmdisk/ПОЛЬЗОВАТЕЛЬ/МЕТКА` сервера (telnet).
-   - Только в покое: значок не мигает, `act idle` больше 10 с.
-4. **Сбор с сервера после каждого теста:**
-   - журнал службы накопителей на сервере (новые строки);
+## 0. Preparation
+
+1. **Sanitizer builds.**
+   - `srclient-asan` and `srusb-asan`: `-fsanitize=address,undefined -g`.
+   - `ASAN_OPTIONS=abort_on_error=1:log_path=…`, cores — `ulimit -c unlimited`.
+   - Any sanitizer message is a failure, even if the program did not crash.
+2. **Watcher** (`tools/srss-client/watch.sh`). Every second:
+   - whether srclient and srusb are alive (pmatch);
+   - whether the window answers `srctl state` within 2 s;
+   - new log lines matching `ERROR|WARNING|lost|killed|signal|AddressSanitizer`.
+   - Hang — no answer for 10 s: dump the stacks (`gdb -batch -p PID -ex "thread apply all bt"`).
+3. **Integrity check** (`tools/srss-client/fsck-pair.sh DIRECTORY`).
+   - Checksums of all files in the host folder and on the server's `/rmdisk/USER/LABEL` (telnet).
+   - Only when idle: the icon is not blinking, `act idle` for more than 10 s.
+4. **Collect from the server after each test:**
+   - the storage service log on the server (new lines);
    - `mount | grep rmdisk`;
-   - живы ли `utstoraged` и `utmountd`, есть ли новые `core` в `/var/core`;
+   - whether `utstoraged` and `utmountd` are alive, whether there are new `core` files in `/var/core`;
    - `utsession -p`.
-5. **Сервер.**
-   - Правила `usb-storage.tsv`: тестовые каталоги и флешки — root и user1 rw, одна флешка — ro,
-     одна — deny.
-   - Карты: root, user1, user2 — зарегистрированы на сервере.
-   - Пароли: root — известен; для сеансов user1 и user2 входит пользователь, блокировка экрана с раскладкой проверяется там же.
-6. **Тестовые каталоги** (`build/srss-client/t/`), каждый со своим серийным номером:
-   - `small` — 50 файлов, кириллица, вложенность;
-   - `big` — файл 3,9 ГБ;
-   - `many` — 20 000 файлов;
-   - `odd` — имена, которые FAT не держит, не UTF-8, ссылки, петля ссылок, жёсткие ссылки, разреженный
-     файл, файл без прав чтения;
-   - `nest` и `nest/inner` — передаются оба.
+5. **Server.**
+   - `usb-storage.tsv` rules: test folders and flash drives — root and user1 rw, one flash drive — ro,
+     one — deny.
+   - Cards: root, user1, user2 — registered on the server.
+   - Passwords: root — known; for user1 and user2 sessions a user logs in, and screen lock with layout is tested there too.
+6. **Test folders** (`build/srss-client/t/`), each with its own serial number:
+   - `small` — 50 files, Cyrillic, nesting;
+   - `big` — a 3.9 GB file;
+   - `many` — 20,000 files;
+   - `odd` — names FAT cannot hold, non-UTF-8, symlinks, a symlink loop, hard links, a sparse
+     file, a file without read permission;
+   - `nest` and `nest/inner` — both are passed.
 
-Кто действует: **[Я]** — скриптом через srctl/telnet; **[П]** — пользователь руками (физические
-устройства), я в это время снимаю журналы и даю следующую команду.
+Who acts: **[I]** — by script via srctl/telnet; **[U]** — the user by hand (physical
+devices), while I collect logs and give the next command.
 
-## 1. Запуск, сеть, сервер
+## 1. Startup, network, server
 
-| № | Действие | Ожидается |
+| No. | Action | Expected |
 |---|---|---|
-| 1.1 | [Я] Запуск без сервера, с неверным адресом, с адресом без SRSS | Окно живо, «нет связи», повтор каждые 3 с; меню работает |
-| 1.2 | [Я] На сервере `ifconfig` терминального интерфейса down на 30 с, потом на 5 мин | Переподключение без перезапуска; накопители — по п. 4.9 |
-| 1.3 | [Я] `utrestart` на сервере при переданных флешке и каталоге | Клиент переподключается; накопители возвращены с сообщением, данные каталога целы |
-| 1.4 | [Я] Перезагрузка сервера во время записи на каталог | Данные, записанные до перезагрузки, в каталоге; клиент ждёт сервер |
-| 1.5 | [Я] Смена сервера в меню, пока каталог передан и идёт запись | srusb перезапускается; изменения перенесены до ухода; нет двойного srusb |
-| 1.6 | [Я] Два клиента с одним SN; два с разными SN и одним портом srusb | Понятная ошибка, без падения второго |
-| 1.7 | [Я] `kill -STOP` клиента на 60 с, потом `-CONT` | Сервер рвёт соединение, клиент переподключается |
-| 1.8 | [Я] `kill -9 srusb`, `kill -9 zenity` во время выбора каталога | Окно живо, проброс выключен с сообщением (или srusb запускается заново); диалог можно открыть снова |
-| 1.9 | [Я] Испорченные `cards.tsv`, `folders.tsv`, `srclient.conf`: мусор, длинные строки, без прав | Пропуск плохих строк, без падения |
-| 1.10 | [П] Закрыть окно, пока значок мигает оранжевым | Изменения сервера перенесены перед выходом (или явно сказано, что нет) |
+| 1.1 | [I] Start without a server, with a wrong address, with an address without SRSS | Window alive, "no connection", retry every 3 s; menus work |
+| 1.2 | [I] On the server, `ifconfig` the terminal interface down for 30 s, then for 5 min | Reconnect without restarting; drives — as in item 4.9 |
+| 1.3 | [I] `utrestart` on the server with a flash drive and folder passed | Client reconnects; drives returned with a message, folder data intact |
+| 1.4 | [I] Server reboot while writing to the folder | Data written before the reboot is in the folder; client waits for the server |
+| 1.5 | [I] Change the server in the menu while a folder is passed and being written to | srusb restarts; changes applied before leaving; no duplicate srusb |
+| 1.6 | [I] Two clients with the same SN; two with different SNs and the same srusb port | Clear error, no crash of the second one |
+| 1.7 | [I] `kill -STOP` the client for 60 s, then `-CONT` | Server drops the connection, client reconnects |
+| 1.8 | [I] `kill -9 srusb`, `kill -9 zenity` while choosing a folder | Window alive, passthrough off with a message (or srusb restarts); the dialog can be opened again |
+| 1.9 | [I] Corrupted `cards.tsv`, `folders.tsv`, `srclient.conf`: garbage, long lines, no permissions | Bad lines skipped, no crash |
+| 1.10 | [U] Close the window while the icon is blinking orange | Server changes applied before exit (or explicitly said that they were not) |
 
-## 2. Карты
+## 2. Cards
 
-| № | Действие | Ожидается |
+| No. | Action | Expected |
 |---|---|---|
-| 2.1 | [Я] `card in/out` 50 раз подряд с интервалом 0–300 мс, со случайными картами | Без падения; в конце — сеанс последней карты, экран целый |
-| 2.2 | [Я] Смена карты во время набора пароля и во время входа | Без падения, сервер не рвёт 7009 насовсем |
-| 2.3 | [Я] Удаление текущей карты из списка; карта с незарегистрированным токеном | Карта вынута; «нет доступа» от сервера, без падения |
-| 2.4 | [Я] Вставка карты во время переподключения 7009 и во время смены разрешения | Карта применяется после подключения |
-| 2.5 | [П] Подключить и отключить кардридер на хосте (оба), вставить и вынуть карту в ридере, во время работы и во время смены карты в эмуляторе | Без падения (ридеры в эмуляторе пока не работают — проверяем только устойчивость) |
-| 2.6 | [Я] Карта вынута, пока каталог передан и идёт запись | Накопитель возвращён (п. 4.9), запись до извлечения в каталоге |
+| 2.1 | [I] `card in/out` 50 times in a row with 0–300 ms intervals, with random cards | No crash; at the end — the session of the last card, screen intact |
+| 2.2 | [I] Change the card while typing a password and during login | No crash, server does not drop 7009 permanently |
+| 2.3 | [I] Delete the current card from the list; a card with an unregistered token | Card removed; "no access" from the server, no crash |
+| 2.4 | [I] Insert a card during a 7009 reconnect and during a resolution change | Card applied after connecting |
+| 2.5 | [U] Connect and disconnect the card reader on the host (both), insert and remove a card in the reader, during operation and while changing the card in the emulator | No crash (readers in the emulator do not work yet — only stability is checked) |
+| 2.6 | [I] Card removed while a folder is passed and being written to | Drive returned (item 4.9), writes before removal are in the folder |
 
-## 3. Флешки хоста (настоящие) — [П] руками, [Я] слежу
+## 3. Host flash drives (real) — [U] by hand, [I] watching
 
-| № | Действие | Ожидается |
+| No. | Action | Expected |
 |---|---|---|
-| 3.1 | Вставить при «передавать вставленные» вкл и выкл | Передана или в списке без галочки |
-| 3.2 | Вынуть: в покое; во время монтирования; во время копирования на сервере в обе стороны | Без падения srusb; сервер размонтирует; запись в журнале |
-| 3.3 | Передать или вернуть щелчком 20 раз быстро | Состояние в меню совпадает с сервером |
-| 3.4 | Флешка смонтирована на хосте (автомонтирование), передать | Размонтирование udisks или отказ с сообщением |
-| 3.5 | Две флешки сразу; вынуть одну во время работы с другой | Вторая не страдает |
-| 3.6 | Флешка без разделов, неформатированная, с ro-правилом, с deny-правилом | Поведение сервера; srusb не падает |
-| 3.7 | Вынуть и сразу вставить ту же флешку (до 1 с) | Нет «призрака» в списке, повторное монтирование |
-| 3.8 | CD-привод: лоток открыть и закрыть, вынуть привод с диском | Без падения |
+| 3.1 | Insert with "pass inserted drives" on and off | Passed, or listed without a checkmark |
+| 3.2 | Remove: while idle; during mounting; during copying on the server in both directions | No srusb crash; server unmounts; logged |
+| 3.3 | Pass or return by clicking 20 times quickly | Menu state matches the server |
+| 3.4 | Flash drive mounted on the host (automount), pass it | Unmounted by udisks or refused with a message |
+| 3.5 | Two flash drives at once; remove one while working with the other | The second one is unaffected |
+| 3.6 | Flash drive without partitions, unformatted, with ro rule, with deny rule | Server behavior; srusb does not crash |
+| 3.7 | Remove and immediately insert the same flash drive (within 1 s) | No "ghost" in the list, remounted |
+| 3.8 | CD drive: open and close the tray, remove the drive with a disc | No crash |
 
-## 4. Каталоги (vdisk)
+## 4. Folders (vdisk)
 
-| № | Действие | Ожидается |
+| No. | Action | Expected |
 |---|---|---|
-| 4.1 | [Я] Передать и вернуть 20 раз подряд, в том числе во время монтирования | Без падения, без застрявших монтирований на сервере |
-| 4.2 | [Я] Удалить каталог на хосте: в покое; во время записи сервера; во время переподключения | Накопитель возвращён «каталога нет»; в списке серый; srusb жив |
-| 4.3 | [Я] Переименовать или перенести каталог, подменить его файлом, затем вернуть на место | Как 4.2; после возврата — снова доступен |
-| 4.4 | [Я] chmod 000 подкаталога или файла, файл исчезает между обзором и чтением | Чтение — нули или ошибка SCSI, без падения; сервер не виснет |
-| 4.5 | [Я] Файл растёт во время чтения сервером (журнал дописывается) | Переподключение после затишья; содержимое консистентно |
-| 4.6 | [Я] `big` (3,9 ГБ), `many` (20 000), `odd` | Том строится за разумное время; пропуски в журнале; монтирование |
-| 4.7 | [Я] Сервер заполняет том (1 ГиБ свободно), пишет больше свободного | ENOSPC на сервере, хост цел |
-| 4.8 | [Я] Хост: кончилось место в `~/.cache` (слой записи) | Ошибка записи SCSI, сообщение; без падения и потери уже перенесённого |
-| 4.9 | [Я] Выход из сеанса или извлечение карты во время записи | Перенесено то, что дошло; накопитель возвращён |
-| 4.10 | [Я] Один файл меняется одновременно на хосте и на сервере в окне 5 с | Предсказуемый результат (запись сервера, затем переподключение); без порчи других файлов |
-| 4.11 | [Я] `nest` и `nest/inner` переданы оба, запись в оба | Риск двойного переноса — зафиксировать поведение, решить (запрет вложенных?) |
-| 4.12 | [Я] Один каталог в двух эмуляторах (разные SN) | Зафиксировать; вероятно, нужен запрет (блокировка по пути) |
-| 4.13 | [Я] `kill -9 srusb` при неперенесённой записи | Документированная потеря (слой — безымянный файл); после перезапуска — консистентно |
-| 4.14 | [Я] Имена: переименование на сервере в имя, которое хост не примет; регистр (README.TXT и readme.txt) | Без падения, предсказуемо |
-| 4.15 | [Я] Каталог на флешке хоста, которая потом вынимается | Как 4.2 |
+| 4.1 | [I] Pass and return 20 times in a row, including during mounting | No crash, no stuck mounts on the server |
+| 4.2 | [I] Delete the folder on the host: while idle; during server writes; during reconnect | Drive returned "no folder"; greyed out in the list; srusb alive |
+| 4.3 | [I] Rename or move the folder, replace it with a file, then restore it | As 4.2; after restoring — available again |
+| 4.4 | [I] chmod 000 a subfolder or file, a file disappears between enumeration and reading | Read returns zeros or a SCSI error, no crash; server does not hang |
+| 4.5 | [I] A file grows while the server reads it (a log is being appended) | Reconnect after quiescence; content consistent |
+| 4.6 | [I] `big` (3.9 GB), `many` (20,000), `odd` | Volume built in reasonable time; skipped entries logged; mounted |
+| 4.7 | [I] Server fills the volume (1 GiB free), writes beyond the free space | ENOSPC on the server, host intact |
+| 4.8 | [I] Host: out of space in `~/.cache` (write overlay) | SCSI write error, message; no crash and no loss of already transferred data |
+| 4.9 | [I] Logout or card removal while writing | What arrived is transferred; drive returned |
+| 4.10 | [I] One file changed simultaneously on the host and on the server within 5 s | Predictable result (server write, then reconnect); other files not corrupted |
+| 4.11 | [I] `nest` and `nest/inner` both passed, writing to both | Risk of double transfer — record the behavior, decide (forbid nested?) |
+| 4.12 | [I] One folder in two emulators (different SNs) | Record; probably a prohibition is needed (locking by path) |
+| 4.13 | [I] `kill -9 srusb` with untransferred writes | Documented loss (the overlay is an unnamed file); after restart — consistent |
+| 4.14 | [I] Names: rename on the server to a name the host will not accept; case (README.TXT and readme.txt) | No crash, predictable |
+| 4.15 | [I] A folder on a host flash drive that is then removed | As 4.2 |
 
-## 5. Клавиатура, буфер, блокировка
+## 5. Keyboard, clipboard, lock
 
-| № | Действие | Ожидается |
+| No. | Action | Expected |
 |---|---|---|
-| 5.1 | [Я] Раскладка хоста переключается 50 раз за 5 с, во время набора | Сеанс и хост совпадают после затишья (или Ctrl+Alt+Shift+K) |
-| 5.2 | [П] Блокировка в ru, разблокировка, смена раскладки на заблокированном экране | Пароль латиницей подходит; после — прежняя раскладка |
-| 5.3 | [Я] Вставка буфера 100 КБ, вставка во время смены карты, повторная вставка до окончания первой | Без падения, очередь не теряет символы (или явно отменяется) |
-| 5.4 | [Я] srcopy в сеансе: 1 МБ, двоичные данные, во время перерисовки | Без падения |
+| 5.1 | [I] Host layout switched 50 times in 5 s, while typing | Session and host match after quiescence (or Ctrl+Alt+Shift+K) |
+| 5.2 | [U] Lock in ru, unlock, change layout on the locked screen | Password typed in Latin works; afterwards — the previous layout |
+| 5.3 | [I] Paste a 100 KB clipboard, paste while changing the card, paste again before the first finishes | No crash, the queue loses no characters (or is clearly cancelled) |
+| 5.4 | [I] srcopy in the session: 1 MB, binary data, during redraw | No crash |
 
-## 6. Экран, окно
+## 6. Screen, window
 
-| № | Действие | Ожидается |
+| No. | Action | Expected |
 |---|---|---|
-| 6.1 | [Я] Разрешение по кругу 20 раз, во время USB-обмена и смены карты | Без падения; размер сеанса определяется |
-| 6.2 | [Я] Полный экран вкл/выкл 20 раз, перенос окна между рабочими столами | Без утечек и падений |
-| 6.3 | [П] Смена разрешения монитора хоста, второй монитор | Окно остаётся рабочим |
-| 6.4 | [Я] Меню и диалоги открыты, когда приходит событие (карта, флешка, каталог пропал) | Меню перестраивается без падения |
-| 6.5 | [Я] Подсказка открыта, устройство удаляется | Без обращения к удалённому элементу (ASan) |
+| 6.1 | [I] Resolution cycled 20 times, during USB transfers and card changes | No crash; session size is detected |
+| 6.2 | [I] Full screen on/off 20 times, move the window between workspaces | No leaks or crashes |
+| 6.3 | [U] Change the host monitor resolution, second monitor | Window stays usable |
+| 6.4 | [I] Menus and dialogs are open when an event arrives (card, flash drive, folder disappeared) | Menu rebuilt without a crash |
+| 6.5 | [I] Tooltip is open, a device is removed | No access to a deleted element (ASan) |
 
-## 7. Длительный хаос
+## 7. Long chaos run
 
-`tools/srss-client/chaos.py` — 2 часа случайных действий из разделов 1, 2, 4, 5, 6 с весами и
-случайными паузами 0–5 с. Каждые 5 минут — затишье и проверка целостности (п. 0.3). Отдельный
-заход 30 минут — с участием пользователя: скрипт пишет в чат «сейчас выньте флешку / вставьте
-карту в ридер».
+`tools/srss-client/chaos.py` — 2 hours of random actions from sections 1, 2, 4, 5, 6 with weights and
+random pauses of 0–5 s. Every 5 minutes — quiescence and an integrity check (item 0.3). A separate
+30-minute run — with user participation: the script writes to chat "now unplug the flash drive / insert
+a card into the reader".
 
-## 8. Критерии
+## 8. Criteria
 
-- srclient и srusb не падают; ASan и UBSan молчат; нет зависаний дольше 10 с.
-- Состояние накопителей в окне совпадает с сервером (галочка = смонтировано) не дольше чем через 5 с.
-- Данные каталогов: всё, что сервер записал и закрыл, оказывается на хосте. Потери — только
-  в документированных случаях (4.13).
-- Сервер после теста здоров: нет висящих монтирований в `/rmdisk`, utstoraged жив, нет core.
-- Найденное — в список дел и исправления с повторным прогоном теста.
+- srclient and srusb do not crash; ASan and UBSan are silent; no hangs longer than 10 s.
+- Drive state in the window matches the server (checkmark = mounted) within 5 s.
+- Folder data: everything the server wrote and closed ends up on the host. Losses — only
+  in documented cases (4.13).
+- The server is healthy after the test: no stuck mounts in `/rmdisk`, utstoraged alive, no core files.
+- Findings go to the to-do list and are fixed, followed by a rerun of the test.

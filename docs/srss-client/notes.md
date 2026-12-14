@@ -1,716 +1,718 @@
-# Программный клиент Sun Ray (SRSS 4.0) — исследование
+# Sun Ray Software Client (SRSS 4.0) — Research
 
-Цель: программа, работающая как DTU Sun Ray против SRSS 4.0 — в ВМ или на любой
-машине. Целевая среда — Solaris 10 x86 (сборка — ВМ с Solaris 10: Sun Studio, заголовки X11),
-прототипы — Debian 13 на хосте. Низкий приоритет (todo).
+**English** | [Русский](notes.ru.md)
 
-## Итог на 2026-10-22 02:00
+Goal: a program that works as a Sun Ray DTU against SRSS 4.0 — in a VM or on any
+machine. Target environment — Solaris 10 x86 (build — a Solaris 10 VM: Sun Studio, X11 headers),
+prototypes — Debian 13 on the host. Low priority (todo).
 
-**Прототип на Python работает**: `tools/srss-client/sr_client.py` проходит аутентификацию в utauthd
-тестового сервера, получает экран Xsun, рисует его в кадр (PPM), шлёт клавиатуру и мышь — вход root/root,
-диалоги TX, рабочий стол TX. Окна пока нет — кадр
-пишется в файл; ввод — по сценарию `SR_SCRIPT`.
+## Summary as of 2026-10-22 02:00
 
-Запуск (хост, терминальная сеть тестового сервера на мосту term_test):
+**The Python prototype works**: `tools/srss-client/sr_client.py` authenticates with utauthd
+on the test server, receives the Xsun screen, renders it into a frame (PPM), sends keyboard and mouse — root/root login,
+TX dialogs, TX desktop. There is no window yet — the frame
+is written to a file; input — via the `SR_SCRIPT` script.
+
+Launch (host, the test server's terminal network on bridge term_test):
 ```sh
-sudo ip addr add 192.168.14.250/20 dev term_test     # вне DHCP-диапазона SRSS (192.168.0.16+254)
+sudo ip addr add 192.168.14.250/20 dev term_test     # outside the SRSS DHCP range (192.168.0.16+254)
 cd tools/srss-client
 SR_SCRIPT="6:click:500,430;7:type:root\n;9:type:root\n;16:click:510,652;24:click:330,654" \
-  python3 sr_client.py 192.168.0.1 90 1024x768 /tmp/sr.ppm     # кадр каждые 5 с
+  python3 sr_client.py 192.168.0.1 90 1024x768 /tmp/sr.ppm     # a frame every 5 s
 ```
-`replay.py PCAP SRCPORT OUT.ppm [W H]` — отрисовать поток из записи; `pcapdump.py PCAP flows|tcp|udp`.
+`replay.py PCAP SRCPORT OUT.ppm [W H]` — render a stream from a capture; `pcapdump.py PCAP flows|tcp|udp`.
 
-**Клиент на C/Xlib работает** (2026-10-22 02:10): `tools/srss-client/srclient.c` — окно X, живые
-клавиатура (X keysym -> USB HID) и мышь, курсор с сервера (a9 -> XCreatePixmapCursor), повтор
-потерянного. Собирается на Debian (`cc ... -lX11`) и на Solaris 10 (Sun C 5.7, без предупреждений);
-бинарник для Solaris запущен на тестовом сервере (вывод — в Xvfb на хосте): вход, рабочий стол TX. Потери UDP:
-поле заголовка сервера [2] = байты продолжения прошлой команды в начале пакета — после потери
-разбор продолжается с первой целой команды, серверу уходит `c4 | 1 | первый iseq | последний iseq`
-(очередь Damage Xsun) — он перерисовывает пропущенное (проверено). Опоздавшие пакеты отбрасываются.
-Приёмный буфер UDP — до 8 МБ (Solaris: не больше udp_max_buf, 2 МБ).
+**The C/Xlib client works** (2026-10-22 02:10): `tools/srss-client/srclient.c` — an X window, live
+keyboard (X keysym -> USB HID) and mouse, cursor from the server (a9 -> XCreatePixmapCursor), retransmission
+of lost data. Builds on Debian (`cc ... -lX11`) and on Solaris 10 (Sun C 5.7, no warnings);
+the Solaris binary was run on the test server (output — to Xvfb on the host): login, TX desktop. UDP loss:
+server header field [2] = continuation bytes of the previous command at the start of the packet — after a loss
+parsing continues from the first whole command, the server receives `c4 | 1 | first iseq | last iseq`
+(Xsun Damage queue) — it redraws what was missed (verified). Late packets are dropped.
+UDP receive buffer — up to 8 MB (Solaris: no more than udp_max_buf, 2 MB).
 
-Ввод проверен (поле имени: «Abc-123 xyz» — регистр, цифры, знаки). Карта: `-c ТИП.ID` -> infoReq
-`type=ТИП id=ID` -> `connInf ... token=MicroPayflex.00001234deadbeef` (сервер принимает; с
-зарегистрированной картой имя подставит сервер, как с настоящей). Вывод: при 32 bpp
-0x00RRGGBB — прямая запись в XImage (иначе XPutPixel).
+Input verified (name field: “Abc-123 xyz” — case, digits, symbols). Card: `-c TYPE.ID` -> infoReq
+`type=TYPE id=ID` -> `connInf ... token=MicroPayflex.00001234deadbeef` (the server accepts it; with
+a registered card the server substitutes the name, as with a real one). Output: at 32 bpp
+0x00RRGGBB — direct write into XImage (otherwise XPutPixel).
 
-Проверка без экрана (хост): `Xvfb :77 -screen 0 1100x800x24 &; DISPLAY=:77 srclient 192.168.0.1`,
-ввод — `xdotool`, снимок — `xwd -root | ffmpeg -f xwd_pipe -i - -pix_fmt rgb24 out.png` (без
-`-pix_fmt rgb24` PNG получается с нулевой альфой — «белый экран»).
+Headless check (host): `Xvfb :77 -screen 0 1100x800x24 &; DISPLAY=:77 srclient 192.168.0.1`,
+input — `xdotool`, snapshot — `xwd -root | ffmpeg -f xwd_pipe -i - -pix_fmt rgb24 out.png` (without
+`-pix_fmt rgb24` the PNG comes out with zero alpha — “white screen”).
 
-**Звук работает** (2026-10-22 02:24): `srclient -a ФАЙЛ` пишет звук сеанса (48 кГц, 16 бит, порядок
-байт машины; на Solaris `/dev/audio` настраивается AUDIO_SETINFO). Проверено: тон 1 кГц μ-law 8 кГц,
-записанный в `/dev/SUNWut/utaudio/N` сеанса (AUDIODEV из окружения сеанса), пришёл как 2,00 с
-1000 Гц; звонок X (b1 из потока Xsun) — тоже. Linux: `srclient -a /dev/stdout ... | aplay -f S16_LE
--r 48000 -c 1` (канал — по полю h, у utaudio моно).
+**Sound works** (2026-10-22 02:24): `srclient -a FILE` records the session audio (48 kHz, 16-bit, machine
+byte order; on Solaris `/dev/audio` is configured via AUDIO_SETINFO). Verified: a 1 kHz μ-law 8 kHz tone,
+written to the session's `/dev/SUNWut/utaudio/N` (AUDIODEV from the session environment), arrived as 2.00 s of
+1000 Hz; the X ring (b1 from the Xsun stream) — likewise. Linux: `srclient -a /dev/stdout ... | aplay -f S16_LE
+-r 48000 -c 1` (channel — from the h field; utaudio is mono).
 
-**Несколько соединений**: на один порт DTU шлют несколько процессов сервера, каждый со своего порта и
-со своей нумерацией — Xsun сеанса (новый поток при вставке/извлечении карты и после выхода) и
-`utaudio` сеанса (процесс `/opt/SUNWut/bin/utaudio` на сеанс; подключается при первом звуке).
-Настоящий DTU каждому шлёт свой стартовый набор c6/c7/c1/c2/c5 и подтверждения; ввод и cb — только
-сеансу (Xsun). srclient держит до 4 соединений, ввод — тому, что рисовало последним.
+**Multiple connections**: several server processes send to one DTU port, each from its own port and
+with its own numbering — the session's Xsun (a new stream on card insert/eject and after logout) and
+the session's `utaudio` (the `/opt/SUNWut/bin/utaudio` process per session; connects on the first sound).
+A real DTU sends its own startup set c6/c7/c1/c2/c5 and acknowledgements to each; input and cb — only
+to the session (Xsun). srclient keeps up to 4 connections, input goes to the one that drew last.
 
-## Материалы (вне git — `build/srss-client/`)
-- `srss40/` — файлы SRSS 4.0 с тестового сервера: `ddxSUNWsunray.so.1` (модуль Xsun, вывод на DTU; не stripped),
-  `utauthd.jar` и модули, `utaudiod`, `libutmedia.so.1`, `utdevmgrd`.
-- `dec/` — Java, декомпилировано CFR (`cfr.jar`): `utauthd/auth/utauthd/Terminal.java` — диалог с DTU.
-- `dc/ddx/*.c` — модуль Xsun, декомпилирован Ghidra 12.1.4 headless (831 функция): `newtEnqueueEvents`
-  (пакеты DTU->сервер), `newtMessageFlush` (сборка пакетов, LZ), `newtDatagramSend`, `lz_encode`,
-  `dwt_encode`, `diffEncode`. Повторить: `ghidra_*/support/analyzeHeadless gproj ddx -import ФАЙЛ
-  -scriptPath gscripts -postScript DecompFuncs.java ВЫХОД ALL` с `JAVA_HOME=build/srss-client/jdk-21*`.
-- `cap/dtu-s6.pcap` — DTU (2026-10-22 04:33–04:38): вход user1 по карте (ошибка апплета панели —
-  todo), удержание «a» (автоповтор), извлечение и вставка карты.
-- `cap/dtu-s5.pcap` — DTU (2026-10-22 03:16–03:29, 181 МБ): звук mplayer (a1 μ-law — не
-  играет, a2 44,1к стерео L440/R880, a3 48к стерео L1000/R300, a4 развёртка 22к), видео mplayer
-  (tsrt: v1 320×240, v2 640×480, v1 -fs) — потоки 40652/40726/40763/40689 (a7), без ускорения
-  (`-vo x11`: Xsun 40018, сжатые команды), звук — 41734. Файлы — `build/srss-client/media/`.
-- `cap/dtu-s4.pcap` — DTU (2026-10-22 02:44–02:46): вход, клавиши громче/тише/Mute, выход.
-- `cap/dtu-s3.pcap` — запись DTU (2026-10-22 02:28–02:33): вход user1 с картой, набор текста,
-  Caps Lock, Alt+Shift, звук `cat email.wav > $AUDIODEV` (после ручного выделения устройства),
-  громкость микшером (минимум, максимум), выход. Клавиш громкости в записи нет, микрофона нет.
-- `cap/dtu-s1.pcap` — запись настоящего Sun Ray 3 (тестовый сервер, 2026-10-22 01:39–01:43): включение
-  до окна входа; включение с картой, вход user1, рабочий стол, выход.
-- `cap/dtu-s8-serial.pcap` — последовательный порт DTU (2026-10-29): открытия, настройки `stty`, данные,
-  петля на разъёме DTU.
-- `prot.ps`, `p.txt` — документ Paul Evans.
-- Публичное: Kuhn <https://www.cl.cam.ac.uk/~mgk25/sunray/protocol.html>, Evans
-  <http://www.leonerd.org.uk/sunray/prot.ps> (прошивка 1.x, 2003). Открытых реализаций нет.
-- На сборочной ВМ Solaris 10 исходников Sun Ray нет (только X11 Solaris /devel/X).
+## Materials (outside git — `build/srss-client/`)
+- `srss40/` — SRSS 4.0 files from the test server: `ddxSUNWsunray.so.1` (the Xsun module, output to the DTU; not stripped),
+  `utauthd.jar` and modules, `utaudiod`, `libutmedia.so.1`, `utdevmgrd`.
+- `dec/` — Java, decompiled with CFR (`cfr.jar`): `utauthd/auth/utauthd/Terminal.java` — the DTU dialog.
+- `dc/ddx/*.c` — the Xsun module, decompiled with Ghidra 12.1.4 headless (831 functions): `newtEnqueueEvents`
+  (DTU->server packets), `newtMessageFlush` (packet assembly, LZ), `newtDatagramSend`, `lz_encode`,
+  `dwt_encode`, `diffEncode`. To reproduce: `ghidra_*/support/analyzeHeadless gproj ddx -import FILE
+  -scriptPath gscripts -postScript DecompFuncs.java OUTPUT ALL` with `JAVA_HOME=build/srss-client/jdk-21*`.
+- `cap/dtu-s6.pcap` — DTU (2026-10-22 04:33–04:38): user1 login with a card (panel applet error —
+  todo), holding “a” (auto-repeat), card eject and insert.
+- `cap/dtu-s5.pcap` — DTU (2026-10-22 03:16–03:29, 181 MB): mplayer sound (a1 μ-law — does not
+  play, a2 44.1k stereo L440/R880, a3 48k stereo L1000/R300, a4 22k sweep), mplayer video
+  (tsrt: v1 320×240, v2 640×480, v1 -fs) — streams 40652/40726/40763/40689 (a7), without acceleration
+  (`-vo x11`: Xsun 40018, compressed commands), sound — 41734. Files — `build/srss-client/media/`.
+- `cap/dtu-s4.pcap` — DTU (2026-10-22 02:44–02:46): login, volume up/down/Mute keys, logout.
+- `cap/dtu-s3.pcap` — DTU recording (2026-10-22 02:28–02:33): user1 login with a card, typing text,
+  Caps Lock, Alt+Shift, sound `cat email.wav > $AUDIODEV` (after manually selecting the device),
+  mixer volume (minimum, maximum), logout. No volume keys in the recording, no microphone.
+- `cap/dtu-s1.pcap` — recording of a real Sun Ray 3 (test server, 2026-10-22 01:39–01:43): boot
+  to the login window; boot with a card, user1 login, desktop, logout.
+- `cap/dtu-s8-serial.pcap` — DTU serial port (2026-10-29): opens, `stty` settings, data,
+  loopback on the DTU connector.
+- `prot.ps`, `p.txt` — Paul Evans's document.
+- Public: Kuhn <https://www.cl.cam.ac.uk/~mgk25/sunray/protocol.html>, Evans
+  <http://www.leonerd.org.uk/sunray/prot.ps> (firmware 1.x, 2003). No open implementations exist.
+- There are no Sun Ray sources on the Solaris 10 build VM (only Solaris X11 /devel/X).
 
-## Протокол
+## Protocol
 
-### TCP 7009 (utauthd) — текст `КОМАНДА k=v ...\n`, без шифрования (Crypto.java не используется)
+### TCP 7009 (utauthd) — text `COMMAND k=v ...\n`, unencrypted (Crypto.java is not used)
 - DTU: `infoReq MTU=1500 _=1 barrierLevel=430 cause=insert ddcconfig=1:0 event=insert id=<sn>
-  initState=1 pn=<UDP-порт> startRes=WxH:WxH state=disconnected tokenSeq=1 type=pseudo
-  fw=<версия> hw=SunRayP9 namespace=IEEE802 sn=<MAC hex>`. Настоящий DTU ещё шлёт `clientRand`,
-  `keyTypes`, `firstServer`, `realIP` (hex) — SRSS 4.0 их не требует. Обязательны `hw`, `sn`.
-  Перед строками настоящий DTU шлёт 2/6 нулевых байт — сервер их пропускает.
-- Сервер: `connInf useReal=true tokenSeq=1 module=StartSession.m1 access=allowed token=pseudo.<sn>`
-  (с картой — `type=<карта> id=<номер>`, тогда module/token по карте).
-- DTU: `connRsp _=1 access=allowed pn=<порт> state=connected tokenSeq=1 [dmXid=..] fw hw namespace sn`.
-- Каждые ~20 с DTU: `keepAliveReq _=1 byteCount connTime idleTime latency lossCount pktCount pn state
-  ...`, сервер: `keepAliveCnf`.
-- TCP 7011 (utdevmgrd): `connect`, `beat t=..`, `device ...`/`unit ...` (USB-устройства DTU) —
-  для экрана не нужен.
+  initState=1 pn=<UDP port> startRes=WxH:WxH state=disconnected tokenSeq=1 type=pseudo
+  fw=<firmware> hw=SunRayP9 namespace=IEEE802 sn=<MAC hex>`. A real DTU also sends `clientRand`,
+  `keyTypes`, `firstServer`, `realIP` (hex) — SRSS 4.0 does not require them. `hw`, `sn` are mandatory.
+  Before the lines a real DTU sends 2/6 zero bytes — the server skips them.
+- Server: `connInf useReal=true tokenSeq=1 module=StartSession.m1 access=allowed token=pseudo.<sn>`
+  (with a card — `type=<card> id=<number>`, then module/token are per the card).
+- DTU: `connRsp _=1 access=allowed pn=<port> state=connected tokenSeq=1 [dmXid=..] fw hw namespace sn`.
+- Every ~20 s the DTU sends: `keepAliveReq _=1 byteCount connTime idleTime latency lossCount pktCount pn state
+  ...`, server: `keepAliveCnf`.
+- TCP 7011 (utdevmgrd): `connect`, `beat t=..`, `device ...`/`unit ...` (DTU USB devices) —
+  not needed for the screen.
 
-### UDP сервер -> DTU
-Заголовок 16 байт: `seq | 0 | эхо раунда DTU | ? | ? | ? | 0x0100 | 0x0900 (0x0908 — LZ-режим)`.
-Дальше команды, сплошным потоком через границы пакетов (неполная команда продолжается в следующем
-пакете после его 16-байтного заголовка). Команда: `op u8 | flags u8 | iseq u16 | x | y | w | h u16`
-+ данные:
+### UDP server -> DTU
+Header 16 bytes: `seq | 0 | DTU round echo | ? | ? | ? | 0x0100 | 0x0900 (0x0908 — LZ mode)`.
+Then commands, as a continuous stream across packet boundaries (an incomplete command continues in the next
+packet after its 16-byte header). Command: `op u8 | flags u8 | iseq u16 | x | y | w | h u16`
++ data:
 
-| op | данные | смысл |
+| op | data | meaning |
 |---|---|---|
-| a1 | `4·w·h` | ? (старт, обычно 1×1) |
-| a2 | 4: цвет `xx BB GG RR` | заливка прямоугольника |
-| a3 | 4 цвет + битмап | заливка по маске (1 — цвет, 0 — не трогать) |
-| a4 | 4: sx, sy | копирование области |
-| a5 | 4 цвет0 + 4 цвет1 + битмап | двухцветный битмап |
-| a6 | строки по `rup(3*w,4)` байт, **B G R** | пиксели (строки выровнены на 4) |
-| a8 | 8 | границы мыши |
-| a9 | 8 (цвета: фон, затем основной) + `rup(2·rb·h, 4)` | курсор: форма и маска подряд (`rb = rup(w,8)/8`), выравнивание на 4 общее; x,y — горячая точка |
-| ab | 4 | светодиоды клавиатуры |
+| a1 | `4·w·h` | ? (start, usually 1×1) |
+| a2 | 4: color `xx BB GG RR` | rectangle fill |
+| a3 | 4 color + bitmap | fill by mask (1 — color, 0 — leave untouched) |
+| a4 | 4: sx, sy | area copy |
+| a5 | 4 color0 + 4 color1 + bitmap | two-color bitmap |
+| a6 | rows of `rup(3*w,4)` bytes, **B G R** | pixels (rows aligned to 4) |
+| a8 | 8 | mouse boundaries |
+| a9 | 8 (colors: background, then foreground) + `rup(2·rb·h, 4)` | cursor: shape and mask back to back (`rb = rup(w,8)/8`), 4-byte alignment shared; x,y — hotspot |
+| ab | 4 | keyboard LEDs |
 | ac | 8 | ? |
-| af | 12 (ff) | Pad — метка iseq, ждёт подтверждения |
-| b9, d1 | 0 | служебные (d1 — конец старта) |
-| d8 | `8·y` | служебная (обычно y = 0) |
-| b1 | `rup(cnt·nch·2, 4)` | звук, см. ниже (шлётся без объявления в c5) |
-| a7 | `rup(6 + яркость + 2·цветность, 4)` | видео YUV (см. ниже) |
-| ad, bf, b3… | ? | сжатые — не объявлять в c5, назначение — ниже |
+| af | 12 (ff) | Pad — iseq marker, waits for acknowledgement |
+| b9, d1 | 0 | service (d1 — end of startup) |
+| d8 | `8·y` | service (usually y = 0) |
+| b1 | `rup(cnt·nch·2, 4)` | sound, see below (sent without declaration in c5) |
+| a7 | `rup(6 + luma + 2·chroma, 4)` | YUV video (see below) |
+| ad, bf, b3… | ? | compressed — do not declare in c5, purpose — below |
 
-Цвета везде — пиксель Xsun `0x00BBGGRR`: в a6 байты B G R (`cpy32to24`), в a2/a3/a5/a9 —
-`xx B G R` (до 2026-10-22 03:00 читались как RGB — красный и синий были переставлены: «рабочий стол
-коричневый», лиса Firefox синяя). Битмап: строки по `rup(w,8)/8` байт, всё выровнено на 4. Длины всех команд — `newtCmdLen` в
-`dc/libutmedia/newtCmdLen.c` (сервер->DTU и DTU->серверу; c2 — 8 или 12 байт по старшим битам байта 5).
+Colors everywhere — the Xsun pixel `0x00BBGGRR`: in a6 the bytes are B G R (`cpy32to24`), in a2/a3/a5/a9 —
+`xx B G R` (before 2026-10-22 03:00 they were read as RGB — red and blue were swapped: “the desktop
+was brown”, the Firefox fox was blue). Bitmap: rows of `rup(w,8)/8` bytes, everything aligned to 4. Lengths of all commands — `newtCmdLen` in
+`dc/libutmedia/newtCmdLen.c` (server->DTU and DTU->server; c2 — 8 or 12 bytes depending on the high bits of byte 5).
 
-**Сжатые команды Xsun** (кто шлёт — функции ddx; форматы ещё не разобраны; сервер шлёт их только
-если они объявлены в c5, иначе рисует простыми — программному клиенту они нужны лишь для экономии
-полосы): b3 — символ в кэш DTU (`newtCacheGlyph`), b4/b5 — текст из кэша (`newtCachePolyText*`,
-`newtCacheImageText*`); bb — список прямоугольников (`newtPolyFillRect`); ba — копирование с
-растровой операцией, 8 байт (`newtSiphonAreaCopy`, «N_DOROP»); b0/bd — тонкие линии и отрезки
-(`newtZeroLine/Segment`); ae/bc — заливка отрезков строк (`diffEncode`, `newtOutputFillSpans`);
-ad/bf — сжатые изображения (`newtOutputLC`). Порядок работ: текст (b3–b5, больше всего экономии),
-bb, ba, затем ad/bf. Проверка — `replay_server.py` на потоке Xsun 40018 из `dtu-s5.pcap` (там DTU
-объявил всё): клиент должен воспроизвести экран.
+**Xsun compressed commands** (who sends them — ddx functions; formats not yet analyzed; the server sends them only
+if they are declared in c5, otherwise it draws with simple ones — a software client needs them only to save
+bandwidth): b3 — glyph into the DTU cache (`newtCacheGlyph`), b4/b5 — text from the cache (`newtCachePolyText*`,
+`newtCacheImageText*`); bb — rectangle list (`newtPolyFillRect`); ba — copy with a
+raster operation, 8 bytes (`newtSiphonAreaCopy`, “N_DOROP”); b0/bd — thin lines and segments
+(`newtZeroLine/Segment`); ae/bc — filling of row spans (`diffEncode`, `newtOutputFillSpans`);
+ad/bf — compressed images (`newtOutputLC`). Order of work: text (b3–b5, most savings),
+bb, ba, then ad/bf. Verification — `replay_server.py` on the Xsun 40018 stream from `dtu-s5.pcap` (there the DTU
+declared everything): the client must reproduce the screen.
 
-**Видео a7** (libutmedia `nv_send_frame`, `nv_compress`, `qtables_init`). Путь: `mplayer.bin -vo
-x11:tsrt` (обёртка mplayer) шлёт кадры YUV по TCP на `имя_хоста:6100+дисплей`
-(`PORT_SHIFT`; функция `config`) — там **`mproxy.bin`** (запускается на сеанс
-`utaction` из Xsession), он через `ut_sessionTarget` узнаёт адрес DTU и шлёт
-a7 своим соединением (перед каждой a7 — `ac`). mproxy читает TCP без разбора на сообщения (каждый
-`recv` — целое сообщение `длина u32 + данные`): короткое чтение -> `Exit with code = -2`. Так было с
-srclient: в заголовке DTU [8] — полоса (×8 КБ/с); Xsun читает её ntohs, а libutmedia
-(`handleBackChannel`) — как есть (x86): наше `0x0100` давало mproxy 8 КБ/с, он отставал, данные
-mplayer шли кусками. Настоящий DTU шлёт `00 01`…`00 0d` (libutmedia: 2–27 МБ/с). srclient теперь
-`0x0404` (одинаково в обоих порядках, ~8 МБ/с). x,y,w,h — куда (с масштабированием); данные:
-`src_w, src_h u16`, `00`, флаги `dpcm<<6 | subx<<3 | suby` (sub 3 = 4), затем `src_h` строк яркости
-(dpcm: 4-битные коды, старший полубайт первым, `pred = clamp(pred + qtab[код])`, pred = 0x80 в
-начале строки, `qtab = -100 -80 -60 -40 -20 -10 -4 -1 1 4 10 20 40 60 80 100`; иначе байт на пиксель),
-затем U и V по `ceil(w/subx) × ceil(h/suby)`; YUV->RGB BT.601. Запись: плитки 320×4, флаги 0x52
-(dpcm, 2×2). Без a7 в c5 tsrt не работает так (srclient объявляет a7 с параметром Sun Ray 3 0x2ce069).
-Проверено: `replay_server.py` + srclient — кадры testsrc2 из записи `dtu-s5.pcap`.
+**Video a7** (libutmedia `nv_send_frame`, `nv_compress`, `qtables_init`). Path: `mplayer.bin -vo
+x11:tsrt` (mplayer wrapper) sends YUV frames over TCP to `hostname:6100+display`
+(`PORT_SHIFT`; function `config`) — there **`mproxy.bin`** (started per session by
+`utaction` from Xsession), it learns the DTU address via `ut_sessionTarget` and sends
+a7 on its own connection (before each a7 — `ac`). mproxy reads TCP without parsing into messages (each
+`recv` — a whole message `length u32 + data`): a short read -> `Exit with code = -2`. That was the case with
+srclient: in the DTU header [8] — bandwidth (×8 KB/s); Xsun reads it with ntohs, while libutmedia
+(`handleBackChannel`) — as is (x86): our `0x0100` gave mproxy 8 KB/s, it fell behind, and mplayer's data
+came in chunks. A real DTU sends `00 01`…`00 0d` (libutmedia: 2–27 MB/s). srclient now sends
+`0x0404` (the same in both byte orders, ~8 MB/s). x,y,w,h — destination (with scaling); data:
+`src_w, src_h u16`, `00`, flags `dpcm<<6 | subx<<3 | suby` (sub 3 = 4), then `src_h` rows of luma
+(dpcm: 4-bit codes, high nibble first, `pred = clamp(pred + qtab[code])`, pred = 0x80 at
+the start of a row, `qtab = -100 -80 -60 -40 -20 -10 -4 -1 1 4 10 20 40 60 80 100`; otherwise one byte per pixel),
+then U and V at `ceil(w/subx) × ceil(h/suby)`; YUV->RGB BT.601. Recording: tiles 320×4, flags 0x52
+(dpcm, 2×2). Without a7 in c5, tsrt does not work this way (srclient declares a7 with the Sun Ray 3 parameter 0x2ce069).
+Verified: `replay_server.py` + srclient — testsrc2 frames from the `dtu-s5.pcap` capture.
 
-**Звук b1** (`newtBell` в ddx, `audio_flush` в libutmedia; iseq — общий счётчик команд):
-`x = aseq<<12 | фаза` (aseq — номер блока, 4 бита), `y = отсчётов в блоке − 1`,
-`w = nch<<12 | cnt`, `h = (nch−1)<<12 | чередование−1`; данные — `cnt·nch` 16-битных отсчётов
-big-endian: позиции блока `фаза, фаза+чередование, …` (потеря пакета прореживает блок, а не рвёт
-звук; пропуски srclient заполняет предыдущим отсчётом). Частота 48 кГц.
-- звонок X: блок 960 (20 мс), чередование 6, шлются фазы 0 и 3 по 160 отсчётов;
-- настоящему DTU (запись `dtu-s3.pcap`): блок 800, 1 канал, чередование 2 (фазы по 400); изредка
-  блок 800 одним куском с `h = 0x0040` (флаг 0x40 — ?). Громкость (микшер) — масштаб отсчётов на
-  сервере: пик 32124 при обычной, 80 на минимуме, 32767 на максимуме; отдельной команды нет;
-- нашему клиенту utaudio: блок 4800 (100 мс), чередование 7, фазы 0–6 по 686 отсчётов, 1 канал; перед каждым b1
-  команда `ac` (8 байт: `00000001`, предыдущий iseq). Начало потока: `ac`, `d8`, `d1` без данных;
-- стерео (`dtu-s5.pcap`): `w = 0x2xxx`, `h = 0x10xx`, отсчёты L R по очереди; сервер всё приводит к
-  48 кГц, блок и чередование меняются (44,1 кГц стерео: блок 2160, чередование 7; 48 кГц: 1968/6;
-  22 кГц моно: 2400/4). **b1 обрезается по концу пакета**: заявлено 233 пары, в пакете 228, в
-  следующем пакете продолжение = 0 — srclient берёт пришедшие отсчёты;
-- громкость микшера — масштаб отсчётов: в записи пики от 75 (тихо, на DTU слышно за счёт его
-  громкости) до 32767; srclient громкостью не управляет (todo: своя громкость/усиление);
-- 22,05 кГц (a4, развёртка 5 с) сервер прислал за 3,65 с — пересчёт частоты utaudio неверен (звук
-  выше в ~1,37 раза; на DTU так же); μ-law .au mplayer этой сборки не играет (сразу End of file).
-srclient пишет всегда стерео (моно — в оба канала); ярлык: paplay `--channels=2`.
+**Sound b1** (`newtBell` in ddx, `audio_flush` in libutmedia; iseq — the shared command counter):
+`x = aseq<<12 | phase` (aseq — block number, 4 bits), `y = samples in block − 1`,
+`w = nch<<12 | cnt`, `h = (nch−1)<<12 | interleave−1`; data — `cnt·nch` 16-bit samples
+big-endian: block positions `phase, phase+interleave, …` (a lost packet thins out the block rather than breaks
+the sound; srclient fills gaps with the previous sample). Sample rate 48 kHz.
+- X ring: block 960 (20 ms), interleave 6, phases 0 and 3 are sent, 160 samples each;
+- to a real DTU (`dtu-s3.pcap` capture): block 800, 1 channel, interleave 2 (phases of 400); occasionally
+  a block of 800 in one piece with `h = 0x0040` (flag 0x40 — ?). Volume (mixer) — sample scaling on the
+  server: peak 32124 at normal, 80 at minimum, 32767 at maximum; there is no separate command;
+- to our client, utaudio: block 4800 (100 ms), interleave 7, phases 0–6 of 686 samples, 1 channel; before each b1
+  the `ac` command (8 bytes: `00000001`, previous iseq). Start of stream: `ac`, `d8`, `d1` with no data;
+- stereo (`dtu-s5.pcap`): `w = 0x2xxx`, `h = 0x10xx`, L R samples alternating; the server resamples everything to
+  48 kHz, block and interleave change (44.1 kHz stereo: block 2160, interleave 7; 48 kHz: 1968/6;
+  22 kHz mono: 2400/4). **b1 is truncated at the packet end**: 233 pairs declared, 228 in the packet, in
+  the next packet continuation = 0 — srclient takes the samples that arrived;
+- mixer volume — sample scaling: in the capture peaks from 75 (quiet, audible on a DTU thanks to its own
+  volume) to 32767; srclient does not control volume (todo: own volume/gain);
+- 22.05 kHz (a4, 5 s sweep) the server sent in 3.65 s — utaudio's rate conversion is wrong (the sound is
+  ~1.37 times higher; same on a DTU); mplayer of this build does not play μ-law .au (immediately End of file).
+srclient always writes stereo (mono is written to both channels); launcher: paplay `--channels=2`.
 
-### UDP DTU -> сервер
-Заголовок 16 байт: `seq | 0 | раунд (растёт с каждым пакетом-сообщением) | 0x07d0 | полоса (bwGrant)
-| 0x00ff | последний принятый seq сервера (подтверждение) | 0x0900` (бит 3 = 0x0908 — просить LZ
-сжатие всего пакета: тело начинается «LZ»; прототип его не умеет — шлёт 0x0900).
-Пустой пакет-подтверждение: заголовок + `0000`. Команды — 32-битное слово `тип<<24 | метка времени
-24 бит (мс)` + данные:
-- `c1` клавиатура: `00 | раскладка u8 | модификаторы u16 | 6 кодов USB HID | 0000` (модификаторы:
-  1 Ctrl, 2 LShift, 4 Alt, 8 LMeta, 0x20 RShift, 0x40 AltGr, 0x100 Num, 0x200 Caps). Раскладка —
-  HID bCountryCode клавиатуры = номер в `/usr/openwin/etc/keytables/keytable.map` (тип 6): 33 US,
-  23 Russia; DTU шлёт 0x21, пока клавиатура не опознана; клавиатура Sun пользователя — 29 (в
-  keytable.map нет). srclient: `-k КОД` (по умолчанию 33). Русский — переключением в X (Alt+Shift).
-- `c2` мышь: `0x40|кнопки | x | y | 0` — кнопки 1, 2, 4 (1–3), 8, 0x10 (4, 5 — колесо вверх/вниз;
-  `newtMouseEnqueueEvent`); старшие 2 бита байта — PtrDim: Xsun ставит в очередь только 1 (x, y),
-  2 и 3 (длина 12 и 20) лишь печатает в отладку;
-- `c5` возможности: по слову `op<<24 | параметр` на команду вывода (у Sun Ray 3: a6 1e40d5, a2 1cb001,
+### UDP DTU -> server
+Header 16 bytes: `seq | 0 | round (increases with each packet-message) | 0x07d0 | bandwidth (bwGrant)
+| 0x00ff | last accepted server seq (acknowledgment) | 0x0900` (bit 3 = 0x0908 — request LZ
+compression of the whole packet: the body starts with “LZ”; the prototype does not support it — sends 0x0900).
+Empty acknowledgement packet: header + `0000`. Commands — a 32-bit word `type<<24 | timestamp
+24 bits (ms)` + data:
+- `c1` keyboard: `00 | layout u8 | modifiers u16 | 6 USB HID codes | 0000` (modifiers:
+  1 Ctrl, 2 LShift, 4 Alt, 8 LMeta, 0x20 RShift, 0x40 AltGr, 0x100 Num, 0x200 Caps). Layout —
+  the keyboard's HID bCountryCode = number in `/usr/openwin/etc/keytables/keytable.map` (type 6): 33 US,
+  23 Russia; the DTU sends 0x21 until the keyboard is identified; the user's Sun keyboard — 29 (not in
+  keytable.map). srclient: `-k CODE` (default 33). Russian — by switching in X (Alt+Shift).
+- `c2` mouse: `0x40|buttons | x | y | 0` — buttons 1, 2, 4 (1–3), 8, 0x10 (4, 5 — wheel up/down;
+  `newtMouseEnqueueEvent`); the top 2 bits of the byte — PtrDim: Xsun queues only 1 (x, y),
+  2 and 3 (lengths 12 and 20) are only printed to the debug log;
+- `c5` capabilities: one word `op<<24 | parameter` per output command (on Sun Ray 3: a6 1e40d5, a2 1cb001,
   bb, a5 25e00c, a3 27d00c, a4 27d003, ba, a7, ae, bc, b4, b5, ad, bf, 90, b3, b9 002040,
-  aa 001001, d2 011fff). Прототип объявляет a6 a2 a5 a3 a4 aa b9 d2 — сервер рисует только ими;
-- `c6` строка возможностей «com.sun.corona:P1:SunRayP9-<fw>» + двоичный хвост (взят с записи); в хвосте
-  — громкость DTU: после `1b71d0ff 0000003a 00000000 00000000` идёт `u16 уровень` (0x1f максимум,
-  клавиши громкости — шаг 2; наш C6 — 0x0f), `0020 0006 0006 0000`, затем `u32 mute` (1 — без
-  звука). DTU шлёт c6 заново при каждом изменении; клавиши громкости/Mute обрабатывает сам DTU
-  (своя громкость и картинка уровня на экране), серверу в ca приходит пустое событие, а сервер по c6
-  только перерисовывает значок громкости в трее (запись `dtu-s4.pcap`, 35–42 с);
-- `c7` три прямоугольника: максимум (0,0,0x1400,0x0640), текущий режим (0,0,W,H) ×2;
-- `cb` статус (каждые ~0.1–0.5 с; взят с записи как есть), `c4` — запрос перерисовки;
-- **автоповтор**: пока клавиша зажата, DTU повторяет состояние клавиатуры каждые ~0,5 с (`ca` с тем же
-  кодом и новым номером; `dtu-s6.pcap`), повторы символов делает Xsun; без этих повторов Xsun не
-  повторяет (одно нажатие — один символ). srclient повторяет c1 раз в 0,5 с, пока зажата клавиша;
-- `ca` то же, что c1, с номером события: `ca|мс | n u8 | раскладка u8 | модификаторы | 6 HID | 0000`
-  (шлётся вместе с c1; не нужен).
-Старт: пустой пакет, c6, c7+c1+c2, c5 (после первого пакета сервера).
+  aa 001001, d2 011fff). The prototype declares a6 a2 a5 a3 a4 aa b9 d2 — the server draws only with them;
+- `c6` capability string “com.sun.corona:P1:SunRayP9-<fw>” + binary tail (taken from the capture); in the tail
+  — DTU volume: after `1b71d0ff 0000003a 00000000 00000000` comes `u16 level` (0x1f maximum,
+  volume keys — step 2; our C6 — 0x0f), `0020 0006 0006 0000`, then `u32 mute` (1 — no
+  sound). The DTU sends c6 again on every change; volume/Mute keys are handled by the DTU itself
+  (its own volume and level image on screen), the server receives an empty event in ca, and the server only
+  redraws the volume icon in the tray from c6 (`dtu-s4.pcap` capture, 35–42 s);
+- `c7` three rectangles: maximum (0,0,0x1400,0x0640), current mode (0,0,W,H) ×2;
+- `cb` status (every ~0.1–0.5 s; taken from the capture as is), `c4` — redraw request;
+- **auto-repeat**: while a key is held, the DTU repeats the keyboard state every ~0.5 s (`ca` with the same
+  code and a new number; `dtu-s6.pcap`), character repetition is done by Xsun; without these repeats Xsun does not
+  repeat (one press — one character). srclient repeats c1 every 0.5 s while the key is held;
+- `ca` the same as c1, with an event number: `ca|ms | n u8 | layout u8 | modifiers | 6 HID | 0000`
+  (sent together with c1; not needed).
+Startup: empty packet, c6, c7+c1+c2, c5 (after the first server packet).
 
-## Проверка пользователем (хост, ярлык, 2026-10-22 03:00)
-- цвета не те — исправлено (BGR);
-- Ctrl+C в терминале при русской раскладке хоста не работал — XLookupKeysym в XKB берёт группу из
-  состояния, кириллический keysym не переводился в HID, клавиша не уходила вовсе. Теперь keysym
-  первой группы (XkbKeycodeToKeysym), раскладку переключают в сеансе. Повторная проверка: Ctrl+C
-  при русской раскладке **сеанса** вставляет «с» — клиент шлёт то же, что DTU (`c1`: мод. 0001 +
-  HID 06, проверено записью), значит, так ведёт себя сам сеанс (Xsun/терминал JDS: Ctrl +
-  Cyrillic_es). Проверить на аппаратном DTU (todo); чинить — на стороне сервера;
-- часики курсора белые (у DTU чёрные) — в a9 первым идёт цвет фона (newtLoadCursor), исправлено;
-- окно закрывалось после выхода — падение: курсор 0×0 (a9 при выходе) -> BadValue в XCreatePixmap.
-  Теперь пустой курсор и обработчик ошибок X; после выхода сервер сам подключает новый Xsun (окно
-  входа в том же окне).
+## User verification (host, launcher, 2026-10-22 03:00)
+- colors were wrong — fixed (BGR);
+- Ctrl+C in the terminal with a Russian host layout did not work — XLookupKeysym in XKB takes the group from
+  the state, the Cyrillic keysym was not translated to HID, the key was not sent at all. Now the keysym of the
+  first group is used (XkbKeycodeToKeysym), layout is switched inside the session. Re-check: Ctrl+C
+  with the Russian layout of the **session** inserts “с” — the client sends the same as a DTU (`c1`: mod. 0001 +
+  HID 06, verified from the capture), so this is how the session itself behaves (Xsun/JDS terminal: Ctrl +
+  Cyrillic_es). To be checked on a hardware DTU (todo); fix — on the server side;
+- cursor clock is white (on a DTU it is black) — in a9 the background color comes first (newtLoadCursor), fixed;
+- the window closed after logout — crash: 0×0 cursor (a9 at logout) -> BadValue in XCreatePixmap.
+  Now an empty cursor and an X error handler; after logout the server itself connects a new Xsun (the login
+  window in the same window).
 
-## Смарт-карта (2026-10-22, запись `dtu-s1.pcap`, `Terminal.java`, `SmartCardID.java`)
-Вставка на работающем DTU (TCP 7009): `infoReq _=1 event=remove type=pseudo id=<sn> pn state=connected`,
-затем `infoReq … event=insert type=Asyncunknown id=0x0000000000000000 atr=<ATR> atr.hs atr.hist_len
-initState=0 tokenSeq=2 realIP …`; по 7011 — `device … bus=sc sc.props=sc.status:in_sc.atr:…`. Сервер:
-`discInf access=denied` ×2 (DTU: `discRsp state=disconnected`), затем сам читает карту — `controlSmartCard
+## Smart card (2026-10-22, `dtu-s1.pcap` capture, `Terminal.java`, `SmartCardID.java`)
+Insert on a running DTU (TCP 7009): `infoReq _=1 event=remove type=pseudo id=<sn> pn state=connected`,
+then `infoReq … event=insert type=Asyncunknown id=0x0000000000000000 atr=<ATR> atr.hs atr.hist_len
+initState=0 tokenSeq=2 realIP …`; over 7011 — `device … bus=sc sc.props=sc.status:in_sc.atr:…`. Server:
+`discInf access=denied` ×2 (DTU: `discRsp state=disconnected`), then it reads the card itself — `controlSmartCard
 tag=… head=<CLA INS P1 P2> command=apduInf [rlen] [tdata]` -> `infoSmartCard apdu_result=1 status=<SW>
-[rec_data rec_len] tag=…` (Payflex: SELECT AID -> 6a82, SELECT 0002 -> 9000, READ RECORD 8 байт ->
-номер карты), и `connInf token=MicroPayflex.000031db0000010a tokenSeq=2` -> `connRsp` (новый pn).
-Если DTU сразу называет тип и номер (`type=MicroPayflex id=…`), сервер принимает их без APDU — так
-делает srclient: `-c ТИП.ID` (вставлена с начала), `-C ТИП.ID` (не вставлена), в окне
-**Ctrl+Alt+Shift+C** — вставить/вынуть, SIGUSR1/SIGUSR2 — вставить/вынуть; извлечение — `event=remove
-type=<карта>`, затем `insert type=pseudo` (tokenSeq +1). На `controlSmartCard` srclient отвечает 6a82.
-Проверено на тестовом сервере: вставка — новый сеанс (окно входа), извлечение — прежний сеанс терминала.
-**Эмуляция самой карты** (`-e`, только MicroPayflex): `type=Asyncunknown id=0x0000000000000000
-atr=3b6900002494010301000100a9 atr.hist_len=09 atr.hs=04`, на APDU: SELECT AID (00a40400/0C) — 6a82,
-SELECT FILE 0002 (00a40000) — 9000, READ RECORD (00b20000, 8) — номер; прочее — 6d00. Сценарий сервера —
-`/etc/opt/SUNWut/smartcard/MicroPayflex.cfg` (ATR-история 9 байт, конец 00a9). Проверено на тестовом сервере:
-виртуальная карта `MicroPayflex.0000beef00000002` (зарегистрирована за user2) — сервер прочитал номер
-и вывел «Welcome user2». Ярлык: эта карта по умолчанию, `-e`.
-**Payflex — карта Sun для Sun Ray** (2026-11-10; в ридере хоста — настоящая, 370-4328-01): ATR
-`3b6900002494010201000101a9` (история 9 байт, `…0101a9`), сервер (`Payflex-All.cfg`) пробует 4 SELECT AID
-(6a82), затем SELECT FILE 0002 и READ RECORD 8 — токен `Payflex.НОМЕР`. Эмулируется так же (EMU `Payflex`
-с этим ATR); раньше тип Payflex эмулировался ATR MicroPayflex, и сервер дал бы виртуальной карте (в том
-числе скопированной из ридера) токен `MicroPayflex.…` вместо `Payflex.…`. Проверено на тестовом сервере:
-виртуальная `Payflex.0000beef0000a5a5` — ответы и порядок команд, как у настоящей карты, токен тот же.
-Извлечение (запись `dtu-s6.pcap`): 7011 `sc.status:out`, 7009 `infoReq _=1 event=remove id=0 … type=card`,
-затем `infoReq … event=insert type=pseudo id=<sn>`; сервер — `discInf` ×2, `connInf token=pseudo.<sn>`
-(srclient шлёт так же).
+[rec_data rec_len] tag=…` (Payflex: SELECT AID -> 6a82, SELECT 0002 -> 9000, READ RECORD 8 bytes ->
+card number), and `connInf token=MicroPayflex.000031db0000010a tokenSeq=2` -> `connRsp` (new pn).
+If the DTU names the type and number immediately (`type=MicroPayflex id=…`), the server accepts them without APDU — that is what
+srclient does: `-c TYPE.ID` (inserted from the start), `-C TYPE.ID` (not inserted), in the window
+**Ctrl+Alt+Shift+C** — insert/eject, SIGUSR1/SIGUSR2 — insert/eject; eject — `event=remove
+type=<card>`, then `insert type=pseudo` (tokenSeq +1). srclient answers 6a82 to `controlSmartCard`.
+Verified on the test server: insert — a new session (login window), eject — the previous session of the terminal.
+**Emulation of the card itself** (`-e`, MicroPayflex only): `type=Asyncunknown id=0x0000000000000000
+atr=3b6900002494010301000100a9 atr.hist_len=09 atr.hs=04`, on APDU: SELECT AID (00a40400/0C) — 6a82,
+SELECT FILE 0002 (00a40000) — 9000, READ RECORD (00b20000, 8) — number; otherwise — 6d00. Server script —
+`/etc/opt/SUNWut/smartcard/MicroPayflex.cfg` (ATR history 9 bytes, ending 00a9). Verified on the test server:
+virtual card `MicroPayflex.0000beef00000002` (registered to user2) — the server read the number
+and printed “Welcome user2”. Launcher: this card is the default, `-e`.
+**Payflex — the Sun card for Sun Ray** (2026-11-10; in the host's reader — a real one, 370-4328-01): ATR
+`3b6900002494010201000101a9` (history 9 bytes, `…0101a9`), server (`Payflex-All.cfg`) tries 4 SELECT AID
+(6a82), then SELECT FILE 0002 and READ RECORD 8 — token `Payflex.NUMBER`. Emulated the same way (EMU `Payflex`
+with this ATR); earlier the Payflex type was emulated with the MicroPayflex ATR, and the server would give the virtual card (including one
+copied from the reader) the token `MicroPayflex.…` instead of `Payflex.…`. Verified on the test server:
+virtual `Payflex.0000beef0000a5a5` — responses and command order like a real card, the same token.
+Eject (`dtu-s6.pcap` capture): 7011 `sc.status:out`, 7009 `infoReq _=1 event=remove id=0 … type=card`,
+then `infoReq … event=insert type=pseudo id=<sn>`; server — `discInf` ×2, `connInf token=pseudo.<sn>`
+(srclient sends the same).
 
-### Карты из ридеров хоста (2026-10-24, `srpcsc.c`)
-SRSS 4.0 карту только опознаёт: сценарии `/etc/opt/SUNWut/smartcard/*.cfg` (`utauthd.jar`
-SmartCardID — стековый язык) читают номер, криптопроцессор не используется; токен `ТИП.НОМЕР` ->
-регистрация на сервере -> имя. Поля протокола (из байткода SmartCardID): ответ на `controlSmartCard` —
+### Cards from host readers (2026-10-24, `srpcsc.c`)
+SRSS 4.0 only identifies the card: scripts in `/etc/opt/SUNWut/smartcard/*.cfg` (`utauthd.jar`
+SmartCardID — a stack language) read the number, the crypto processor is not used; token `TYPE.NUMBER` ->
+registration on the server -> name. Protocol fields (from SmartCardID bytecode): response to `controlSmartCard` —
 `apdu_result` 1/0, `proc_byte`, `status`, `rec_len` (hex), `rec_data`; `atr.hs`, `atr.hist_len` —
-hex; команды кроме `apduInf` — `cardReset` (ответ `reset_result`, `atr…`), `cardProto`
-(`protocol=T=1`, ответ `cardProto_result`), `cardPTS` (`cardPTS_result`); ключи `hash_bitmask`,
-`sync`, `noretry`, `led`. Неопознанная карта (`UnknownCard.cfg`) токена не получает.
-- **Ридеры:** PC/SC (`libpcsclite.so.1` через dlopen; без неё — ридеров нет), опрос 0,5 с; карта,
-  вставленная в ридер (и уже вставленная при запуске), — сразу в сеанс (меню, по умолчанию да).
-- **Адаптированная карта (по умолчанию):** номер читается один раз, как его читает сценарий сервера,
-  сеансу — эмулированная карта этого типа; сама карта не занимается (программы рабочей станции
-  работают с ней дальше — «сквозной» вход по карте рабочего места). Payflex — своим ATR, SELECT
-  0002 + READ RECORD 8; ACS ACOS3 (`Acos3_16K.cfg`: история `410138…` 14 байт, метка поставщика с 7-го
-  байта; SELECT `80a40000 ff00` + READ RECORD `80b20000` 8 = серийный номер, он же GET CARD INFO
-  `80140000 08`) — с ATR старых карт: у новых карт (ATR `3bbe11000041013806000c800053574d009000`)
-  метка на байт дальше, сценарий сервера их **не брал** — с DTU такая карта не входила;
-  исправлено на сервере: скрипт установки сервера добавляет в
-  `Acos3_16K.cfg` вторую проверку — метку с 8-го байта, токен тот же `acos3_16k.НОМЕР`;
-  бесконтактные (ATR PC/SC `3B 8x 80 01`) — UID (`FF CA`) как MicroPayflex (не проверено картой).
-- **Как есть:** реальный ATR, APDU сервера — в карту (SCardTransmit; T=0: 61xx — GET RESPONSE, 6Cxx —
-  повтор с Le), `cardReset` — SCardReconnect; при извлечении из сеанса карта сбрасывается. Так же
-  идёт карта без прочитанного номера.
-- Проверено (поддельный сервер на 127.0.0.1:7009, обмен из `dtu-s1.pcap` и сценария Acos3): Payflex
-  «как есть» — ответы как у DTU байт в байт, номер `000031db0000010a`, сброс; ACOS3 — оба режима,
-  токен `acos3_16k.0b28ce22f33410d6`, ответы карты = эмуляции; переключение режима на ходу. На
-  настоящем utauthd — на тестовом сервере после переустановки.
-- `eTokenPro_all.cfg` (GET DATA `00ca0181`) — eToken пока не эмулируется (карты нет).
+hex; commands other than `apduInf` — `cardReset` (response `reset_result`, `atr…`), `cardProto`
+(`protocol=T=1`, response `cardProto_result`), `cardPTS` (`cardPTS_result`); keys `hash_bitmask`,
+`sync`, `noretry`, `led`. An unrecognized card (`UnknownCard.cfg`) gets no token.
+- **Readers:** PC/SC (`libpcsclite.so.1` via dlopen; without it — no readers), poll 0.5 s; a card
+  inserted into a reader (and one already inserted at startup) — goes straight into the session (menu, default yes).
+- **Adapted card (default):** the number is read once, the way the server script reads it,
+  the session gets an emulated card of this type; the card itself is not occupied (workstation programs
+  keep working with it — “pass-through” login with the workstation card). Payflex — by its own ATR, SELECT
+  0002 + READ RECORD 8; ACS ACOS3 (`Acos3_16K.cfg`: history `410138…` 14 bytes, vendor tag from byte
+  7; SELECT `80a40000 ff00` + READ RECORD `80b20000` 8 = serial number, also GET CARD INFO
+  `80140000 08`) — from the ATR of old cards: for new cards (ATR `3bbe11000041013806000c800053574d009000`)
+  the tag is one byte further, the server script **did not accept** them — with a DTU such a card would not log in;
+  fixed on the server: the server installation script adds to
+  `Acos3_16K.cfg` a second check — the tag from byte 8, the same token `acos3_16k.NUMBER`;
+  contactless (PC/SC ATR `3B 8x 80 01`) — UID (`FF CA`) like MicroPayflex (not verified with a card).
+- **As is:** real ATR, server APDUs — to the card (SCardTransmit; T=0: 61xx — GET RESPONSE, 6Cxx —
+  retry with Le), `cardReset` — SCardReconnect; on eject from the session the card is reset. A card
+  without a read number goes the same way.
+- Verified (fake server on 127.0.0.1:7009, exchange from `dtu-s1.pcap` and the Acos3 script): Payflex
+  “as is” — responses like a DTU, byte for byte, number `000031db0000010a`, reset; ACOS3 — both modes,
+  token `acos3_16k.0b28ce22f33410d6`, card responses = emulation; mode switching on the fly. On
+  the real utauthd — on the test server after reinstallation.
+- `eTokenPro_all.cfg` (GET DATA `00ca0181`) — eToken is not emulated yet (no card).
 
-## USB: флешки и приводы (2026-10-22, запись `dtu-s7.pcap`, декомпиляция utstoraged)
-Запись на тестовом сервере: Smartbuy вставлена, файлы скопированы, вынута; затем CD/DVD-привод с диском.
-Транспорт USB — в самом utstoraged (usblib.c: `ut_socket_thr`, `process_inpacket`,
+## USB: flash drives and optical drives (2026-10-22, `dtu-s7.pcap` capture, utstoraged decompilation)
+Recording on the test server: a Smartbuy was inserted, files copied, removed; then a CD/DVD drive with a disc.
+USB transport — inside utstoraged itself (usblib.c: `ut_socket_thr`, `process_inpacket`,
 `ut_*_pkt`; `build/srss-client/dc/usb-utst3/`).
 
-**TCP 7011 (utdevmgrd)**, строки `\n`. DTU подключается сам после загрузки:
-- `connect`, затем по каждому устройству `device …` и по каждому интерфейсу `unit …`, в том числе
-  собственные концентраторы (`addr=1.1`, `1.1.2`, `owner=DTU`).
-- `device term=IEEE802.МАС bus=usb usb.curconf=0 rddver=1,2 devid=N owner fda=no
+**TCP 7011 (utdevmgrd)**, lines `\n`. The DTU connects by itself after boot:
+- `connect`, then for each device `device …` and for each interface `unit …`, including
+  its own hubs (`addr=1.1`, `1.1.2`, `owner=DTU`).
+- `device term=IEEE802.<SN> bus=usb usb.curconf=0 rddver=1,2 devid=N owner fda=no
   termip=IP:7777 callme=dtu nunits=1 class=0.0.0 prod=VID.PID.bcdDevice usb.devidx=1.2.3
-  usb.devmisc=18.1.1 usb.usb=210 usb.maxpkt=40 manuf=?ucs-2:x-ms-0409;СТРОКА model=… serial=…
-  addr=1.1.2.8 t=ВРЕМЯ`.
-  - VID, PID и класс — десятичные; bcdDevice, bcdUSB, maxpkt (bMaxPacketSize0) и `t=` — hex.
-  - `t=` — секунды работы DTU.
-  - Пробелы в строках заменены на `_`.
-  - `devid` растёт с каждым подключением.
-  - `addr` — путь по концентраторам. Последнее число — номер устройства в сообщениях 7777.
-- `unit … addr=… devid=N unitid=КОНФ.ИНТЕРФЕЙС.АЛЬТ class=8.6.80 owner
-  [usb.iconf=?ucs-2:…;СТРОКА] usb.conf=+BASE64- t=…`.
-  - `usb.conf` — дескриптор конфигурации целиком: стандартный base64 без `=`, в обрамлении `+…-`.
-  - У DTU (полная скорость) bulk имеет максимальный пакет 64.
-- Сервер отвечает `allocate term=… bus=usb addr=… owner=IP_СЕРВЕРА:ПОРТ uid=0 lease=none`, затем то
-  же с `unitid=`.
-  - DTU повторяет `device … owner=… uid=0 lease=none fda=no addr=…` (после SET_CONFIGURATION ещё раз,
-    с `usb.curconf=1`) и `unit … owner=…`.
-  - ПОРТ — исходящий порт TCP-соединения utstoraged с DTU.
-- Пульс:
-  - DTU шлёт `beat t=…`, сервер возвращает его же.
-  - Сервер каждые 20 с шлёт свой `beat`, DTU на него не отвечает.
-- Отключение: `unit … owner t=…` (owner пуст), затем `detach term=… bus=usb addr=… devid=N t=…`.
+  usb.devmisc=18.1.1 usb.usb=210 usb.maxpkt=40 manuf=?ucs-2:x-ms-0409;STRING model=… serial=…
+  addr=1.1.2.8 t=TIME`.
+  - VID, PID and class — decimal; bcdDevice, bcdUSB, maxpkt (bMaxPacketSize0) and `t=` — hex.
+  - `t=` — DTU uptime in seconds.
+  - Spaces in strings are replaced by `_`.
+  - `devid` increments on each connection.
+  - `addr` — path through hubs. The last number — device number in 7777 messages.
+- `unit … addr=… devid=N unitid=CONF.INTERFACE.ALT class=8.6.80 owner
+  [usb.iconf=?ucs-2:…;STRING] usb.conf=+BASE64- t=…`.
+  - `usb.conf` — the whole configuration descriptor: standard base64 without `=`, wrapped in `+…-`.
+  - On a DTU (full speed) bulk has a max packet size of 64.
+- The server replies `allocate term=… bus=usb addr=… owner=SERVER_IP:PORT uid=0 lease=none`, then the same
+  with `unitid=`.
+  - The DTU repeats `device … owner=… uid=0 lease=none fda=no addr=…` (again after SET_CONFIGURATION,
+    with `usb.curconf=1`) and `unit … owner=…`.
+  - PORT — the outgoing TCP port of utstoraged's connection to the DTU.
+- Heartbeat:
+  - The DTU sends `beat t=…`, the server returns the same.
+  - The server sends its own `beat` every 20 s, the DTU does not answer it.
+- Disconnect: `unit … owner t=…` (owner empty), then `detach term=… bus=usb addr=… devid=N t=…`.
 
-**TCP 7777 (utstoraged -> DTU, `callme=dtu`: подключается сервер)**. Сообщение — заголовок 16 байт,
-сетевой порядок:
+**TCP 7777 (utstoraged -> DTU, `callme=dtu`: the server connects)**. Message — a 16-byte header,
+network byte order:
 
-| байты | поле |
+| bytes | field |
 |---|---|
 | 0–1 | `UT` |
-| 2–3 | длина сообщения целиком |
-| 4–5 | код |
-| 6–7 | длина данных (bulk: сколько передать или принять; ответ повторяет её) |
-| 8 | номер устройства (последнее число `addr`) |
-| 9 | конечная точка (0x81 — IN, 0x01 — OUT, 0 — управляющая) |
-| 10–11 | мусор, повторяется в ответе |
-| 12–15 | в запросе — мусор; в ответе — состояние: ≥ 0 — передано байт, < 0 — ошибка |
+| 2–3 | total message length |
+| 4–5 | code |
+| 6–7 | data length (bulk: how many bytes to send or receive; the reply repeats it) |
+| 8 | device number (last number of `addr`) |
+| 9 | endpoint (0x81 — IN, 0x01 — OUT, 0 — control) |
+| 10–11 | garbage, repeated in the response |
+| 12–15 | in a request — garbage; in a response — status: ≥ 0 — bytes transferred, < 0 — error |
 
-Коды:
-- 0x61 — открыть канал конечной точки, ответ 0 (иначе канал не открыт); 0x62 — закрыть.
-- 0xb4 — управляющий запрос: за заголовком 8 байт setup (wValue, wIndex, wLength — little endian),
-  для OUT — данные. В ответе — заголовок, setup и данные IN.
-- 0x87 — bulk OUT, данные за заголовком; ответ — 16 байт.
-- 0x96 — bulk IN; ответ — заголовок и данные.
-- 0x42 — прерывания (HID); для накопителей не нужен.
-- 0x34 — пульс сервера (16 байт), его шлют в простое. Если 3 пульса подряд без ответа, соединение
-  закрывается. Любой приём сбрасывает счётчик, `srusb` возвращает тот же пакет.
-- 0x36 — освобождение устройства после `detach`. У вынутого DTU ответил `fff0fffe`.
+Codes:
+- 0x61 — open the endpoint channel, response 0 (otherwise the channel is not open); 0x62 — close.
+- 0xb4 — control request: after the header 8 bytes of setup (wValue, wIndex, wLength — little endian),
+  for OUT — data. The response — header, setup and IN data.
+- 0x87 — bulk OUT, data after the header; response — 16 bytes.
+- 0x96 — bulk IN; response — header and data.
+- 0x42 — interrupts (HID); not needed for storage devices.
+- 0x34 — server heartbeat (16 bytes), sent when idle. If 3 heartbeats in a row go unanswered, the connection
+  is closed. Any receive resets the counter, `srusb` returns the same packet.
+- 0x36 — release the device after `detach`. On a removed DTU it answered `fff0fffe`.
 
-Подробности:
-- Ошибки DTU: `0xfff0fffX`. utstoraged проверяет только X: при X = 4 (STALL) делает clear halt и
-  reset recovery Bulk-Only. Отказ SET_INTERFACE у привода — `fff0fffb`.
-- Передача — не больше 0x800 байт за сообщение. Каждое сообщение ждёт ответа, отсюда около
-  190 КБ/с через DTU.
-- Последовательность сервера: SET_CONFIGURATION 1, GET_INTERFACE, открыть 0x81 и 0x01, через 2 с
-  GET MAX LUN, затем Bulk-Only: CBW (31 байт, 0x87), данные (0x96 или 0x87), CSW (13 байт, 0x96).
+Details:
+- DTU errors: `0xfff0fffX`. utstoraged checks only X: for X = 4 (STALL) it does clear halt and
+  reset recovery Bulk-Only. SET_INTERFACE refused by the drive — `fff0fffb`.
+- Transfer — no more than 0x800 bytes per message. Each message waits for a response, hence about
+  190 KB/s through the DTU.
+- Server sequence: SET_CONFIGURATION 1, GET_INTERFACE, open 0x81 and 0x01, after 2 s
+  GET MAX LUN, then Bulk-Only: CBW (31 bytes, 0x87), data (0x96 or 0x87), CSW (13 bytes, 0x96).
 
-**Эмулятор — `tools/srss-client/srusb.c`** (Linux, usbfs, без libusb), отдельная программа рядом с
+**Emulator — `tools/srss-client/srusb.c`** (Linux, usbfs, no libusb), a separate program next to
 srclient.
-- Подключается к серверу на 7011 от имени того же терминала (`-n SN`), объявляет концентраторы
-  DTU и накопители хоста, слушает 7777 (`termip` — свой адрес соединения 7011).
-- Запросы выполняет на устройстве через `USBDEVFS_CONTROL` и `USBDEVFS_BULK`. SET_CONFIGURATION,
-  SET_INTERFACE и CLEAR_FEATURE(HALT) — соответствующими ioctl.
-- Устройство отключается от драйвера хоста (usb-storage) и при выходе или вынимании возвращается.
-- Дескриптор конфигурации — как у DTU: максимальный пакет bulk 64, без дескрипторов SuperSpeed.
-- Какие устройства передаются:
-  - по умолчанию — вставленные после запуска (накопитель — интерфейс класса 8);
-  - `-a` — и уже вставленные;
-  - `-d VID:PID|СЕРИЙНЫЙ|3-2` — только подходящие;
-  - смонтированные на хосте не берутся;
-  - `-l` — список.
-- Проверено на хосте с имитатором сервера (7011 и клиент 7777 на Python): INQUIRY «General UDisk»,
-  READ CAPACITY 15,7 ГБ, READ(10) сектора 0 (FAT32, `55aa`), 64 КБ за 3 мс. После выхода флешка
-  снова у usb-storage.
-- Ярлык (`srclient-launch.sh`) запускает srusb через `sudo -n`, `SR_USB=0` отключает.
+- Connects to the server on 7011 as the same terminal (`-n SN`), announces the DTU hubs
+  and host storage devices, listens on 7777 (`termip` — its own 7011 connection address).
+- Executes requests on the device via `USBDEVFS_CONTROL` and `USBDEVFS_BULK`. SET_CONFIGURATION,
+  SET_INTERFACE and CLEAR_FEATURE(HALT) — with the corresponding ioctls.
+- The device is disconnected from the host driver (usb-storage) and returned on exit or ejection.
+- Configuration descriptor — like a DTU: bulk max packet 64, without SuperSpeed descriptors.
+- Which devices are passed:
+  - by default — those inserted after startup (a storage device — interface class 8);
+  - `-a` — also already inserted ones;
+  - `-d VID:PID|SERIAL|3-2` — only matching ones;
+  - mounted on the host are not taken;
+  - `-l` — list.
+- Verified on the host with a server simulator (7011 and a 7777 client in Python): INQUIRY “General UDisk”,
+  READ CAPACITY 15.7 GB, READ(10) sector 0 (FAT32, `55aa`), 64 KB in 3 ms. After exit the flash drive
+  is back with usb-storage.
+- Launcher (`srclient-launch.sh`) starts srusb via `sudo -n`, `SR_USB=0` disables it.
 
-## Последовательный порт (2026-10-29, запись `dtu-s8-serial.pcap`, `srser.c`)
-Порт DTU (Sun Ray 3, DB9) на сервере — `$UTDEVROOT/dev/term/a` (`/tmp/SUNWut/units/IEEE802.МАС/dev/term/a`,
-владелец — пользователь сеанса), обслуживает `utseriald`. Устройство есть и без сеанса на терминале
-(тогда владелец root).
-- **7011.** DTU при подключении: `device term=… bus=ser addr=0 nunits=1 termip=IP:7777 callme=dtu owner
-  fda=no` и `unit term=… bus=ser addr=0 unitid=0 owner fda=no`. Каждое открытие порта на сервере —
-  `allocate … bus=ser addr=0 unitid=0 owner=IP:ПОРТ uid=0 lease=none`; DTU отвечает теми же `device`/`unit`
-  с `owner=… uid=0 lease=none`, после закрытия соединения 7777 — снова без владельца (дважды).
-- **7777.** На каждое открытие — своё соединение сервера; сообщения «UT»: длина [2], операция [4], длина
-  данных [6], команда [10], значение [12] (u32):
-  - `1002` — настройка, ответ — тот же заголовок со значением 0: `0001` скорость (код B-скорости
-    Solaris: 9 — 1200, 13 — 9600, 14 — 19200, 15 — 38400, 18 — 115200), `0002` бит в символе (5–8),
-    `0003` стоп-биты (1, 2), `0004` чётность (0 нет, 1 нечёт, 2 чёт), `0006` RTS/CTS, `0007`/`0008` символы
-    XOFF/XON, `0009` XON/XOFF, `000a` сброс очередей (1 приём, 2 передача, 3 обе), `000c`/`000d` поднять/
-    опустить линии (биты TIOCM: 6 = DTR+RTS), `000e` — состояние линий (4 байта в ответе; DTU без
-    подключённого устройства — 6), `000f` — дождаться отправки (ответ после передачи);
-  - `1003` — данные в порт (длина выровнена до 4); DTU возвращает сообщение целиком (длина — точная);
-  - `1004` — чтение до [6] байт (0x400; сообщение 1040 байт с нулями): DTU держит запрос и отвечает, когда
-    пришли байты (`1004`, длина, данные; строка из петли пришла кусками 8 + 8 + 2), пустой ответ — отпустить;
-  - `1001` при закрытии: `0b08` (без ответа), `0c08` — ответ со значением `fff0fffc`, затем DTU отпускает
-    висящий `1004` пустым ответом.
-  Открытие: настройки, `000c 6`, `000e`, `1004`; закрытие: `000f`, `0006 0`, `000a 3`, `000d 4`, `1001`.
-- **Проверка на DTU.** Петля 2–3 на разъёме DTU: строка с сервера вернулась на сервер — порт рабочий.
-  Нуль-модем до адаптера FTDI на хосте: данных нет ни в одну сторону, линий DTU не видно (петля на
-  конце кабеля проходит). Разводку порта Sun Ray 3 найти не удалось: возможно, он «перекрещен»
-  (передача на контакте 2) — проверить тестером (передатчик в покое −5…−12 В относительно 5-го).
-- **Эмулятор** (`srser.c` в srusb): `-s УСТРОЙСТВО` (tty хоста) или `-s pty[:ССЫЛКА]` (псевдотерминал,
-  ссылка по умолчанию `$XDG_RUNTIME_DIR/srserial`); переменная `SR_SERIAL` — то же (ярлык, окно).
-  `tcp:ХОСТ:ПОРТ` — TCP-поток как линия (последовательный порт виртуальной машины: libvirt
-  `<serial type='tcp'>`, `<source mode='bind' host='127.0.0.1' service='ПОРТ'/>`, `<protocol type='raw'/>`;
-  псевдотерминал libvirt принадлежит пользователю qemu и пользователю эмулятора недоступен), после
-  обрыва — подключение снова через 3 с. В Windows (srusb.exe) — `COM3`, именованный канал
-  `\\.\pipe\ИМЯ` (порт ВМ Hyper-V, VirtualBox) и `tcp:` (см. ui.md, «Windows»).
-  Проверено: ВМ с Solaris 10 (второй порт — `devfsadm -i asy`,
+## Serial port (2026-10-29, `dtu-s8-serial.pcap` capture, `srser.c`)
+The DTU port (Sun Ray 3, DB9) on the server — `$UTDEVROOT/dev/term/a` (`/tmp/SUNWut/units/IEEE802.<SN>/dev/term/a`,
+owner — the session user), served by `utseriald`. The device exists even without a session on the terminal
+(then the owner is root).
+- **7011.** On connection the DTU sends: `device term=… bus=ser addr=0 nunits=1 termip=IP:7777 callme=dtu owner
+  fda=no` and `unit term=… bus=ser addr=0 unitid=0 owner fda=no`. Each port open on the server —
+  `allocate … bus=ser addr=0 unitid=0 owner=IP:PORT uid=0 lease=none`; the DTU answers with the same `device`/`unit`
+  with `owner=… uid=0 lease=none`, after closing the 7777 connection — without an owner again (twice).
+- **7777.** Each open gets its own server connection; “UT” messages: length [2], operation [4], data
+  length [6], command [10], value [12] (u32):
+  - `1002` — setting, response — the same header with value 0: `0001` speed (Solaris B-speed
+    code: 9 — 1200, 13 — 9600, 14 — 19200, 15 — 38400, 18 — 115200), `0002` bits per character (5–8),
+    `0003` stop bits (1, 2), `0004` parity (0 none, 1 odd, 2 even), `0006` RTS/CTS, `0007`/`0008` XOFF/XON
+    characters, `0009` XON/XOFF, `000a` flush queues (1 receive, 2 transmit, 3 both), `000c`/`000d` raise/
+    lower lines (TIOCM bits: 6 = DTR+RTS), `000e` — line state (4 bytes in the response; DTU without
+    a connected device — 6), `000f` — wait for sending to complete (response after transmission);
+  - `1003` — data to the port (length aligned to 4); the DTU returns the message as a whole (length — exact);
+  - `1004` — read up to [6] bytes (0x400; message 1040 bytes with zeros): the DTU holds the request and responds when
+    bytes arrive (`1004`, length, data; the line from the loopback arrived in pieces 8 + 8 + 2), empty response — release;
+  - `1001` on close: `0b08` (no response), `0c08` — response with value `fff0fffc`, then the DTU releases
+    the pending `1004` with an empty response.
+  Open: settings, `000c 6`, `000e`, `1004`; close: `000f`, `0006 0`, `000a 3`, `000d 4`, `1001`.
+- **Check on a DTU.** Loopback 2–3 on the DTU connector: the line sent by the server came back to the server — the port works.
+  Null modem to an FTDI adapter on the host: no data in either direction, DTU lines not visible (the loopback at the
+  end of the cable passes). The Sun Ray 3 port pinout could not be found: perhaps it is “crossed over”
+  (transmit on pin 2) — check with a tester (transmitter idle −5…−12 V relative to pin 5).
+- **Emulator** (`srser.c` in srusb): `-s DEVICE` (host tty) or `-s pty[:LINK]` (pseudo-terminal,
+  default link `$XDG_RUNTIME_DIR/srserial`); the `SR_SERIAL` variable — same (launcher, window).
+  `tcp:HOST:PORT` — TCP stream as a line (virtual machine serial port: libvirt
+  `<serial type='tcp'>`, `<source mode='bind' host='127.0.0.1' service='PORT'/>`, `<protocol type='raw'/>`;
+  libvirt's pseudo-terminal belongs to the qemu user and is unavailable to the emulator user), after a
+  disconnect — connect again in 3 s. On Windows (srusb.exe) — `COM3`, a named pipe
+  `\\.\pipe\NAME` (Hyper-V, VirtualBox VM port) and `tcp:` (see ui.md, “Windows”).
+  Verified: a Solaris 10 VM (second port — `devfsadm -i asy`,
   `/dev/term/b`, ttymon `pmadm -a -p zsmon -s ttyb … ttyadm -l 9600 -d /dev/term/b -T vt100 -s
-  /usr/bin/login`), на сервере эмулятора под root `tip -9600 /tmp/SUNWut/units/IEEE802.МАС/dev/term/a` —
-  приглашение входа ВМ, вход root (выход из tip — `~.` сразу после Enter). Пока порт на сервере не
-  открыт, эмулятор вход псевдотерминала и TCP читает и выбрасывает, как закрытый порт DTU. Раньше
-  этот вход копился и при следующем открытии приходил серверу разом, до того как tip выключал эхо
-  устройства: сервер возвращал его в линию, login на ВМ принимал свои же «Login incorrect» и
-  «login:» за ввод (`login: login: login:` в одну строку, неверный пароль; запись на хосте —
-  `1003` с текстом ВМ сразу после `allocate`), одно из таких открытий на сервере зависло (tip без
-  `connected`, соединение 7777 осталось после выхода tip).
-  Настройки сервера — в termios устройства, линии — TIOCMBIS/TIOCMBIC/TIOCMGET; эхо `1003` — когда данные
-  записаны в порт (медленный читатель тормозит сервер); у псевдотерминала «отправлено» — когда программа
-  всё прочитала (или не читает 5 с), сброс не трогает отданное программе, вывод, который никто не
-  читает 5 с, выбрасывается (как провод без устройства). Проверено с тестовым сервером: 10 и 40 КБ всех
-  значений 0–255 в обе стороны (cksum совпал; на сервере `stty raw -opost -iexten -ixon` — иначе Solaris
-  съедает ^V, ^S/^Q и меняет переводы строк), медленный и опоздавший читатель, без читателя (запись
-  завершается), настройки 19200 cs7 parenb cstopb crtscts и DTR/RTS на `/dev/ttyUSB0`.
+  /usr/bin/login`), on the emulator server as root `tip -9600 /tmp/SUNWut/units/IEEE802.<SN>/dev/term/a` —
+  the VM login prompt, root login (exiting tip — `~.` right after Enter). While the port on the server is not
+  open, the emulator reads and discards pseudo-terminal and TCP input, like a closed DTU port. Previously
+  this input accumulated and on the next open arrived at the server all at once, before tip disabled device
+  echo: the server returned it to the line, login on the VM took its own “Login incorrect” and
+  “login:” for input (`login: login: login:` on one line, wrong password; host capture —
+  `1003` with the VM text right after `allocate`), one of these opens hung on the server (tip without
+  `connected`, the 7777 connection remained after tip exited).
+  Server settings — in the device's termios, lines — TIOCMBIS/TIOCMBIC/TIOCMGET; echo of `1003` — when data
+  is written to the port (a slow reader slows the server); for a pseudo-terminal “sent” — when the program
+  has read everything (or does not read for 5 s), a flush does not touch data given to the program, output that nobody
+  reads for 5 s is discarded (like a wire without a device). Verified with the test server: 10 and 40 KB of all
+  values 0–255 in both directions (cksum matched; on the server `stty raw -opost -iexten -ixon` — otherwise Solaris
+  eats ^V, ^S/^Q and changes line endings), slow and late reader, no reader (write
+  completes), settings 19200 cs7 parenb cstopb crtscts and DTR/RTS on `/dev/ttyUSB0`.
 
-## Каталог хоста как флешка (2026-10-23, `tools/srss-client/vdisk.c`)
-Задача пользователя: передать в сеанс каталог. Решение — виртуальная USB-флешка в srusb, том FAT32
-строится из каталога на лету (как QEMU vvfat), запись сервера переносится обратно в каталог.
+## Host directory as a flash drive (2026-10-23, `tools/srss-client/vdisk.c`)
+User's task: pass a directory into the session. Solution — a virtual USB flash drive in srusb, the FAT32 volume
+is built from the directory on the fly (like QEMU vvfat), server writes are transferred back to the directory.
 
-**Устройство и том**
-- USB: 1d6b:0104, производитель `srclient`, модель `Folder`, серийный `SRDIR` + 15 hex от
-  `ИМЯ_ХОСТА:/абсолютный/путь` каталога (постоянный: правила `usb-storage.tsv` могут назвать каталог;
-  тот же путь на другом хосте — другая флешка). Bulk-Only, SCSI: INQUIRY
-  (RMB), READ CAPACITY(10/16), READ/WRITE(6/10), MODE SENSE без страниц, REQUEST SENSE, остальное —
+**Device and volume**
+- USB: 1d6b:0104, manufacturer `srclient`, model `Folder`, serial `SRDIR` + 15 hex from
+  `HOSTNAME:/absolute/path` of the directory (persistent: `usb-storage.tsv` rules can name the directory;
+  the same path on another host — a different flash drive). Bulk-Only, SCSI: INQUIRY
+  (RMB), READ CAPACITY(10/16), READ/WRITE(6/10), MODE SENSE without pages, REQUEST SENSE, the rest —
   ILLEGAL REQUEST.
-- Диск: MBR, один раздел 0x0C с сектора 2048. FAT32, не меньше 65525 кластеров: кластер 32 КиБ до
-  8 ГиБ, дальше 64 КиБ. Том = данные + 1 ГиБ свободного места, не меньше 2 ГиБ. FAT при этом
-  0,25–0,5 МБ, монтирование на тестовом сервере — около 1 с.
-- Метка — имя каталога (A-Z 0-9 _ -), каталог на сервере `/rmdisk/ПОЛЬЗОВАТЕЛЬ/МЕТКА`.
-- Загрузочный сектор, FSInfo, обе FAT — в памяти; каталоги (длинные имена UTF-16, короткие
-  `ОСНОВА~N`) — в слое записи; данные файлов читаются из самих файлов.
-- Не попадают в том: ссылки на каталоги, особые файлы, файлы от 4 ГиБ, имена с `\ / : * ? " < > |`,
-  точкой или пробелом в конце.
-- **Время FAT — UTC.** pcfs сервера (`mount ... timezone=-10800` от utdomount) пишет UTC и время,
-  записанное по местному, показывает на 3 ч вперёд.
+- Disk: MBR, one partition 0x0C starting at sector 2048. FAT32, at least 65525 clusters: cluster 32 KiB up to
+  8 GiB, then 64 KiB. Volume = data + 1 GiB free space, at least 2 GiB. FAT then
+  0.25–0.5 MB, mounting on the test server — about 1 s.
+- Label — directory name (A-Z 0-9 _ -), directory on the server `/rmdisk/USER/LABEL`.
+- Boot sector, FSInfo, both FATs — in memory; directories (long names UTF-16, short
+  `BASE~N`) — in the write layer; file data is read from the files themselves.
+- Not included in the volume: directory symlinks, special files, files 4 GiB and larger, names with `\ / : * ? " < > |`,
+  a trailing dot or space.
+- **FAT time is UTC.** The server's pcfs (`mount ... timezone=-10800` from utdomount) writes UTC and shows times
+  recorded as local 3 hours ahead.
 
-**Запись сервера -> каталог**
-- Запись идёт в слой (безымянный разреженный файл в `~/.cache/srclient`, копирование кластера при
-  первой записи). Через 2 с без записей (или по SYNCHRONIZE CACHE, возврату, выходу) том разбирается
-  и сравнивается с прежним деревом:
-  - соответствие — по первому кластеру (пустые файлы — по имени в том же каталоге);
-  - переименованные и перенесённые — сначала во временные `.srusb-move-N` в корне каталога, потом на
-    место (порядок не важен: переносы, вложенные каталоги, обмен именами);
-  - удалённые — с конца (содержимое раньше каталогов); каталог с файлами хоста, которых не было в
-    томе, не удаляется;
-  - новые и изменённые файлы (другой размер или кластер не из своего файла) — во временный
-    `.srusb-w` рядом и переименованием поверх, права прежние, время из FAT.
-  - Потом кластеры файлов снова указывают на файлы хоста, слой освобождается (`PUNCH_HOLE`).
-- Проверено на тестовом сервере (сеанс root): новый файл, дозапись `>>`, `cp` 250 КБ и 5 МБ, mkdir, перенос в
-  другой каталог, переименование каталога, удаление, кириллица — на хосте через 2–4 с, контрольные
-  суммы совпадают. **sync на сервере не нужен**: pcfs отдаёт данные при закрытии файла (5 МБ `cp` —
-  4 с, около 1,3 МБ/с; через DTU — 190 КБ/с). Файл, который долго пишется открытым, может
-  задержаться до fsflush (30 с); если понадобится — `sync` скриптом на сервере для флешек `SRDIR*`
-  (предложение пользователя).
-- Без сервера: `srusb -T КАТАЛОГ ОБРАЗ` (том в файл: `fsck.fat`, `mdir -i ОБРАЗ@@1M`), `srusb -S
-  КАТАЛОГ ОБРАЗ` (образ, изменённый mtools, — как запись сервера, затем перенос в каталог).
+**Server write -> directory**
+- Writes go to the layer (an unnamed sparse file in `~/.cache/srclient`, cluster copied on
+  first write). After 2 s without writes (or on SYNCHRONIZE CACHE, return, exit) the volume is parsed
+  and compared with the previous tree:
+  - matching — by first cluster (empty files — by name in the same directory);
+  - renamed and moved — first to temporary `.srusb-move-N` in the directory root, then into
+    place (order does not matter: moves, nested directories, name swaps);
+  - deleted — from the end (contents before directories); a directory with host files that were not in
+    the volume is not deleted;
+  - new and changed files (different size or cluster not from their own file) — to a temporary
+    `.srusb-w` nearby and renamed over, permissions kept, time from FAT.
+  - Then file clusters point to host files again, the layer is freed (`PUNCH_HOLE`).
+- Verified on the test server (root session): new file, append `>>`, `cp` of 250 KB and 5 MB, mkdir, move to
+  another directory, directory rename, delete, Cyrillic — on the host after 2–4 s, checksums
+  match. **No sync on the server is needed**: pcfs delivers data on file close (5 MB `cp` —
+  4 s, about 1.3 MB/s; through a DTU — 190 KB/s). A file kept open for a long write may
+  be delayed until fsflush (30 s); if needed — `sync` by a script on the server for `SRDIR*` flash drives
+  (user's suggestion).
+- Without a server: `srusb -T DIRECTORY IMAGE` (volume to a file: `fsck.fat`, `mdir -i IMAGE@@1M`), `srusb -S
+  DIRECTORY IMAGE` (an image modified by mtools — like a server write, then transferred into the directory).
 
-**Каталог хоста изменился -> сервер.** Исследование: можно ли заставить ядро сервера перечитать FAT?
-- Опыт 1: том пересобран на месте (новый файл в 1 кластер) — сервер его увидел, но только потому,
-  что корневой каталог после монтирования ещё не читался.
-- Опыт 2: ещё одна пересборка — нового файла нет и через 30 с: pcfs держит каталог в кеше.
-- Опыт 3: пересборка + UNIT ATTENTION 06/28 (носитель сменился) — сервер не прислал ни одной
-  команды, сообщать некому; файла нет.
-- После опытов запись сервера — `I/O error`: FAT pcfs в памяти (прочитана при монтировании) и том
-  разошлись. Так же испортились бы файлы: pcfs заняла бы кластеры, свободные в её старой FAT.
-- **Вывод:** смонтированная pcfs не перечитывает ни FAT, ни уже прочитанные каталоги, сигнала
-  для неё нет. Работает только перемонтирование: srusb «вынимает» флешку и вставляет заново
-  (тот же серийный номер), когда каталог изменился и сервер 5 с ничего не писал (проверка каждые
-  3 с, при 20 000 файлов — 15 с). На тестовом сервере: 8 с от изменения до монтирования, новый файл и каталог
-  видны, все контрольные суммы совпадают.
-- Цена: открытые на сервере файлы и окна Nautilus этого каталога закрываются; несохранённое в них
-  на сервере не теряется только если программа пишет файл заново.
+**Host directory changed -> server.** Investigation: can the server kernel be made to re-read the FAT?
+- Experiment 1: the volume was rebuilt in place (new file of 1 cluster) — the server saw it, but only because
+  the root directory had not yet been read after mounting.
+- Experiment 2: another rebuild — the new file is still absent after 30 s: pcfs keeps the directory cached.
+- Experiment 3: rebuild + UNIT ATTENTION 06/28 (medium changed) — the server sent no
+  commands at all, there is nobody to notify; no file.
+- After the experiments, a server write — `I/O error`: the in-memory pcfs FAT (read at mount time) and the volume
+  diverged. Files would be corrupted the same way: pcfs would occupy clusters free in its old FAT.
+- **Conclusion:** a mounted pcfs does not re-read either the FAT or already-read directories, and there is no
+  signal for it. Only remounting works: srusb “removes” the flash drive and inserts it again
+  (the same serial number) when the directory changed and the server has not written anything for 5 s (check every
+  3 s, with 20,000 files — 15 s). On the test server: 8 s from change to mount, the new file and directory
+  are visible, all checksums match.
+- Cost: files open on the server and Nautilus windows of this directory are closed; unsaved changes in them
+  on the server are not lost only if the program rewrites the file.
 
-**Окно эмулятора**: «Накопители → Передать каталог…» — диалог выбора каталога zenity (без
-xdg-desktop-portal: `GDK_DEBUG=no-portals`, иначе диалог показывает портал сеанса хоста — на другом
-рабочем столе); без zenity — ввод пути. Последний каталог — `folder=` в `srclient.conf`.
-**Список каталогов** (`~/.config/srclient/folders.tsv`, путь на строку): каталог, переданный хоть
-раз, остаётся в списке и после перезапуска. В меню «Накопители» и в списке у значка — раздел
-«Каталоги этого компьютера» с серийным номером (окно считает его само, как srusb: FNV-1a 64 от
-настоящего пути — правило usb-storage.tsv можно написать заранее); щелчок — передать / вернуть
-(при возврате — сначала последние изменения сервера). Каталога нет (удалён, перенесён) — пункт
-серый, «(нет каталога)»; убрать из списка — «Убрать каталог из списка».
-**Повторная передача после перезапуска эмулятора** (2026-11-05): каталог, бывший в сеансе, когда
-эмулятор вышел («Выход», закрытие окна) или упал, при следующем запуске передаётся сам (строка
-`+/путь` в `folders.tsv`; старый формат читается как прежде). Метка снимается, когда каталог
-возвращён: щелчком, сервером (конец сеанса), при смене сервера, — и когда каталога больше нет.
-Проверено на тестовом сервере: эмулятор вышел через «Выход» при открытом сеансе root и запущен снова —
-сеанс тот же, каталог смонтирован через 10 с. Запуск у экрана входа: каталог передан, но при входе
-серверный обработчик монтирования флешек тестового сервера его не монтирует (одобрение — только при
-вставке в открытый сеанс; так же и флешка, вставленная в DTU до входа) — после входа галочку снять
-и поставить.
-`SR_USB_PORT` — порт srusb для второго клиента на хосте. Команда srusb `replug 0|1` — без
-переподключения (для опытов).
+**Emulator window**: “Drives → Pass directory…” — a directory chooser dialog via zenity (without
+xdg-desktop-portal: `GDK_DEBUG=no-portals`, otherwise the dialog is shown by the host session portal — on another
+desktop); without zenity — path entry. Last directory — `folder=` in `srclient.conf`.
+**Directory list** (`~/.config/srclient/folders.tsv`, path per line): a directory that has been passed at least
+once stays in the list after restart as well. In the “Drives” menu and in the list by the icon — a section
+“Directories on this computer” with the serial number (the window computes it itself, like srusb: FNV-1a 64 of
+the real path — a usb-storage.tsv rule can be written in advance); click — pass / return
+(on return — first the latest server changes). No directory (deleted, moved) — the item is
+grey, “(no directory)”; remove from the list — “Remove directory from list”.
+**Re-passing after emulator restart** (2026-11-05): a directory that was in the session when the
+emulator exited (“Exit”, window close) or crashed is passed again automatically on the next start (the line
+`+/path` in `folders.tsv`; the old format is read as before). The check mark is cleared when the directory
+is returned: by click, by the server (end of session), on server change — and when the directory no longer exists.
+Verified on the test server: the emulator exited via “Exit” with an open root session and was started again —
+the session is the same, the directory is mounted after 10 s. Starting at the login screen: the directory is passed, but on login
+the test server's flash-drive mount handler does not mount it (approval — only when
+inserted into an open session; likewise a flash drive inserted into a DTU before login) — after login untick
+and tick the checkbox again.
+`SR_USB_PORT` — srusb port for a second client on the host. srusb command `replug 0|1` — without
+reconnecting (for experiments).
 
-**Конец сеанса** (выход, извлечение карты): сервер размонтирует накопители и закрывает соединение
-7777, а при следующем входе (и при возврате карты) сам их не монтирует — у DTU флешку вставляют
-заново (проверено на тестовом сервере, 2026-10-23). srusb: соединение, обслуживавшее устройство, закрыто, и 3 с
-не пришло другого — устройство возвращено (флешка — хосту, каталог — список без галочки), сообщение
-«не в сеансе — передайте снова». Раньше галочка оставалась при несмонтированном накопителе.
+**End of session** (logout, card eject): the server unmounts the drives and closes the 7777 connection,
+and on the next login (and on card return) does not mount them by itself — with a DTU the flash drive is inserted
+again (verified on the test server, 2026-10-23). srusb: the connection serving the device is closed and no other arrived
+within 3 s — the device is returned (flash drive — to the host, directory — list without a check mark), message
+“not in session — pass again”. Previously the check mark remained with the drive unmounted.
 
-**Скорость накопителей (2026-11-05, тестовый сервер, запись обмена 7777).** `dd` по сырому устройству
-каталога (`$UTDEVROOT/dev/rdsk/disk1p1`, 16 МБ): чтение 7,5 с, запись 8,4 с — около 2 МБ/с в обе
-стороны, то есть дело не в записи. Каждая команда SCSI — ровно 2 КБ (CBW `dCBWDataTransferLength
-0x800`, READ(10) на 4 сектора): CBW -> ответ, запрос данных -> 2 КБ, запрос CSW -> CSW — три
-обмена на 2 КБ, каждый ждёт ответа. srusb отвечает за 18 мкс (медиана), сервер на ответ — за 185–500
-мкс: на эмулятор приходится около 6 % времени, остальное — сервер. Размер команды задаёт utstoraged:
-буфер LUN = max(размер блока, 0x800) (`uts_get_media_params`, константа `0x800` в `sub $0x800,%eax`),
-`uts_do_rw` режет запрос ядра (до maxphys, 56 КБ) на куски этого буфера; сообщения 7777 и так режутся
-по 0x800 отдельно (`ut_bulk_send`/`ut_bulk_receive` — предел DTU). Опыт: константа 0x800 -> 0x10000
-(файл utstoraged SRSS 4.0, смещение 0x1365e: `00 08 00 00` -> `00 00 01 00`) — команды по 56 КБ
-(maxphys), чтение 16 МБ 3,1 с, запись 3,5 с (5,2 и 4,7 МБ/с, в 2,4 раза быстрее), данные читаются
-обратно верно; на DTU должно ускорить так же (меньше обменов CBW/CSW), не проверено. Эмулятором
-это не ускорить: правка — сервера.
+**Drive speed (2026-11-05, test server, 7777 exchange recording).** `dd` on the raw device of the
+directory (`$UTDEVROOT/dev/rdsk/disk1p1`, 16 MB): read 7.5 s, write 8.4 s — about 2 MB/s in both
+directions, so writing is not the issue. Each SCSI command is exactly 2 KB (CBW `dCBWDataTransferLength
+0x800`, READ(10) for 4 sectors): CBW -> response, data request -> 2 KB, CSW request -> CSW — three
+exchanges per 2 KB, each waiting for a response. srusb responds in 18 µs (median), the server to a response — in 185–500
+µs: the emulator accounts for about 6 % of the time, the rest is the server. Command size is set by utstoraged:
+LUN buffer = max(block size, 0x800) (`uts_get_media_params`, constant `0x800` in `sub $0x800,%eax`),
+`uts_do_rw` splits the kernel request (up to maxphys, 56 KB) into pieces of this buffer; 7777 messages are anyway split
+by 0x800 separately (`ut_bulk_send`/`ut_bulk_receive` — the DTU limit). Experiment: constant 0x800 -> 0x10000
+(SRSS 4.0 utstoraged file, offset 0x1365e: `00 08 00 00` -> `00 00 01 00`) — commands of 56 KB
+(maxphys), reading 16 MB 3.1 s, writing 3.5 s (5.2 and 4.7 MB/s, 2.4 times faster), data reads
+back correctly; on a DTU it should speed up the same way (fewer CBW/CSW exchanges), not verified. The emulator cannot speed it up:
+the fix is server-side.
 
-**Значок накопителей мигает** (srusb -> окно: `act SYS io|sync|replug|idle` при смене состояния):
-зелёным — обмен данными (последние 0,6 с), у каталога оранжевым — изменения сеанса ещё не
-перенесены или не прошли 5 с после записи (изменения хоста пока не проверяются), переподключение
-(флешка вынута, сервер её ещё не открыл). Обычная флешка — только зелёный. В подсказке значка —
-что происходит. Проверено на тестовом сервере: монтирование и чтение — зелёный, запись с сервера — оранжевый
-около 5 с, изменение на хосте — оранжевый около 3 с; в покое опросов нет, значок не мигает.
+**Drive icon blinks** (srusb -> window: `act SYS io|sync|replug|idle` on state change):
+green — data exchange (last 0.6 s), for a directory orange — session changes have not yet been
+transferred or fewer than 5 s have passed since the write (host changes are not checked yet), reconnecting
+(flash drive removed, server has not opened it yet). A normal flash drive — only green. In the icon tooltip —
+what is happening. Verified on the test server: mount and read — green, server write — orange
+for about 5 s, host change — orange for about 3 s; at rest there are no polls, the icon does not blink.
 
-**Изменено с обеих сторон** (тест 4.10): файл изменён на хосте после того, как том его взял (размер,
-mtime с наносекундами, inode — `vd_hstat`), и сеанс тоже его изменил — файл хоста не трогается,
-версия сеанса — рядом `ИМЯ.from-session`, флешка переподключается; удалён в сеансе, а на хосте
-изменён — не удаляется. Раньше версия сеанса молча затирала правку хоста.
+**Changed on both sides** (test 4.10): a file was changed on the host after the volume took it (size,
+mtime with nanoseconds, inode — `vd_hstat`), and the session also changed it — the host file is not touched,
+the session version — next to it as `NAME.from-session`, the flash drive reconnects; deleted in the session but changed
+on the host — not deleted. Previously the session version silently overwrote the host edit.
 
-**Один каталог — один накопитель** (тесты 4.11, 4.12): `flock` — на каталог исключительная, на все
-каталоги выше — разделяемая (держится, пока каталог передан). Не передаются: тот же каталог, каталог
-внутри переданного, каталог, внутри которого переданный, — и в этом srusb, и в другом (другой
-эмулятор на хосте); сообщение «passed already…». Соседние каталоги — можно.
+**One directory — one drive** (tests 4.11, 4.12): `flock` — exclusive on the directory, shared on all
+parent directories (held while the directory is passed). Not passed: the same directory, a directory
+inside a passed one, a directory containing a passed one — both in this srusb and in another one (another
+emulator on the host); message “passed already…”. Sibling directories — allowed.
 
-## Тестирование на резкую смену окружения (2026-10-23, `test-plan.md`)
-Найдено и исправлено (кроме описанного выше):
-- каталог пропал во время переноса — изменения ждут его 30 с, потом «НЕ сохранены» (было — молча
-  терялись); нечитаемые файлы и имена, совпадающие без учёта регистра, — не в томе; chmod —
-  переподключение;
-- srusb завершился — перезапуск через 2 с, переданное передаётся снова; штатная остановка
-  (сигнал) — srusb сообщает `exit`, окно не пишет «изменения потеряны» и передаёт каталоги снова;
-- **окно замирало на подключении к серверу**: `connect()` 7009 был блокирующим — при адресе без
-  ответа ARP окно стояло 3 с из каждых 6, при потере SYN за маршрутизатором стояло бы около 2 мин
-  на попытку. Теперь неблокирующий, таймаут 10 с;
-- неизвестное имя сервера при запуске — клиент завершался; теперь окно работает, имя пробуется
-  каждые 3 с (сеть могла ещё не подняться);
-- ошибка записи в 7009 (сервер сбросил соединение в момент события карты) — клиент завершался
-  (`die`); теперь переподключение, как при закрытии соединения;
-- длинные пути: команда srusb собиралась в 300 байт (каталог с длинным кириллическим путём молча
-  обрезался), `srclient.conf` читался строками по 300 байт (сохранённый каталог обрезался, при
-  перезаписи оставался хвост) — буферы больше, путь каталога больше 599 байт не передаётся (с
-  сообщением), слишком длинные строки в `cards.tsv`, `folders.tsv`, `srclient.conf` пропускаются
-  целиком;
-- `cards.tsv` не читается (права) — раньше считалось первым запуском и список мог быть записан
-  заново одной картой; теперь первый запуск — только если файла нет;
-- **вставка буфера не останавливалась**: очередь печатала дальше после извлечения карты — в окно
-  входа или в чужой сеанс; отменить было нельзя (100 КБ вперемешку латиница/кириллица — около
-  35 ч: каждое переключение раскладки сеанса ждёт GKB 2,5 с). Теперь вставка останавливается
-  клавишей (Esc), картой, новым сеансом (connInf), обрывом 7009; в начале — «Вставка: N символов
-  (Esc — остановить)», при остановке — сколько не набрано;
-- два клиента с одним SN на хосте бесконечно отбирали терминал друг у друга (каждые 4 с), их srusb
-  дрались за порт — теперь `flock` на `$XDG_RUNTIME_DIR/srclient-SN.lock`: второй открывает окно
-  с сообщением «терминал уже запущен на этом компьютере» и не подключается;
-- метка тома из кириллического имени каталога — транслитерация («Документы» -> `DOKUMENTY`,
-  раньше — только латиница и цифры: «каталог 7» -> `/rmdisk/root/7`);
-- длинный путь каталога растягивал меню шире окна — в меню и подсказке середина пути — «…»
-  (первые 24 и последние 36 символов).
+## Testing for abrupt environment changes (2026-10-23, `test-plan.md`)
+Found and fixed (besides what is described above):
+- the directory disappeared during transfer — changes wait for it for 30 s, then “NOT saved” (previously — silently
+  lost); unreadable files and names differing only by case — not in the volume; chmod —
+  reconnect;
+- srusb exited — restart in 2 s, passed directories are passed again; normal shutdown
+  (signal) — srusb reports `exit`, the window does not say “changes lost” and passes the directories again;
+- **the window froze while connecting to the server**: `connect()` to 7009 was blocking — with an address without
+  an ARP reply the window stood for 3 s out of every 6, with SYN loss behind a router it would stand for about 2 min
+  per attempt. Now non-blocking, timeout 10 s;
+- unknown server name at startup — the client exited; now the window works, the name is tried
+  every 3 s (the network may not be up yet);
+- write error on 7009 (server reset the connection at the moment of a card event) — the client exited
+  (`die`); now it reconnects, as on connection close;
+- long paths: the srusb command was assembled in 300 bytes (a directory with a long Cyrillic path was silently
+  truncated), `srclient.conf` was read in 300-byte lines (the saved directory was truncated, on
+  rewrite a tail remained) — larger buffers, a directory path longer than 599 bytes is not passed (with a
+  message), overly long lines in `cards.tsv`, `folders.tsv`, `srclient.conf` are skipped
+  entirely;
+- `cards.tsv` unreadable (permissions) — previously treated as a first run and the list could be rewritten
+  with one card; now a first run is only when the file does not exist;
+- **clipboard paste did not stop**: the queue kept typing after card ejection — into the login window
+  or someone else's session; it could not be cancelled (100 KB mixed Latin/Cyrillic — about
+  35 h: each session layout switch waits 2.5 s for GKB). Now pasting is stopped by the
+  key (Esc), card, new session (connInf), 7009 disconnect; at the start — “Paste: N characters
+  (Esc to stop)”, on stop — how many were not typed;
+- two clients with the same SN on a host endlessly took the terminal from each other (every 4 s), their srusb
+  fought for the port — now `flock` on `$XDG_RUNTIME_DIR/srclient-SN.lock`: the second opens a window
+  with the message “terminal is already running on this computer” and does not connect;
+- volume label from a Cyrillic directory name — transliteration (“Документы” -> `DOKUMENTY`,
+  previously — Latin letters and digits only: “каталог 7” -> `/rmdisk/root/7`);
+- a long directory path stretched the menu wider than the window — in the menu and tooltip the middle of the path — “…”
+  (first 24 and last 36 characters).
 
-Без падений и замечаний: 1.1 (нет SRSS, недоступный адрес, неизвестное имя), 1.2, 1.3, 1.7 (клиент
-заморожен 60 с — сервер не разорвал, работа продолжилась), 1.8, 1.9 (мусор, двоичные данные,
-строки по 5000 байт, 200+ карт), 2.1, 4.1, 4.2, 4.4, 4.6 (`odd`), 4.7 (сервер заполнил том:
-ENOSPC, 1 ГиБ на хосте цел), 4.9/2.6 (сеанс ушёл посреди записи 1,2 ГБ: дошедшее — на хосте, накопитель
-возвращён), 4.14 (переименование только регистром; имя длиннее 255 байт не создаёт сам pcfs),
-5.1, 6.1, 6.2, 6.4, 6.5. Скорость записи сервера в каталог — 1,5–3 МБ/с (разбор — ниже, «Скорость
-накопителей»).
+No crashes or issues: 1.1 (no SRSS, unreachable address, unknown name), 1.2, 1.3, 1.7 (client
+frozen for 60 s — the server did not break the connection, work continued), 1.8, 1.9 (garbage, binary data,
+lines of 5000 bytes, 200+ cards), 2.1, 4.1, 4.2, 4.4, 4.6 (`odd`), 4.7 (server filled the volume:
+ENOSPC, 1 GiB on the host intact), 4.9/2.6 (session left in the middle of a 1.2 GB write: what arrived — on the host, the drive
+returned), 4.14 (case-only rename; a name longer than 255 bytes pcfs itself cannot create),
+5.1, 6.1, 6.2, 6.4, 6.5. Server write speed into the directory — 1.5–3 MB/s (analysis below, “Drive
+speed”).
 
-**Второй заход (2026-10-23 вечер).** Найдено и исправлено:
-- **1.5, 1.10 — смена сервера, «Выход», закрытие окна при переданных накопителях**: srusb
-  завершался сразу, запись сеанса терялась (на хосте — файл 0 байт). Теперь накопители сначала
-  возвращаются, как при снятой галочке (ждём, пока сеанс допишет: SRSS обрывает ввод-вывод
-  накопителя, как только терминал уходит с сервера), потом переход или выход; повтор — сразу;
-  не дольше 10 мин. Проверено: 5 МБ дописаны, cksum совпал;
-- **4.3 — каталог подменён файлом** (или пропал за 3 с переподключения): том строился из того,
-  что лежит по пути, «подключён заново»; теперь — «каталога больше нет — возвращён». Исчезнувший
-  каталог больше не сопровождается «изменения — в каталоге» (это затирало «изменения сеанса НЕ
-  сохранены»);
-- **4.5 — файл на хосте дописывается непрерывно** (журнал): накопитель переподключался каждые 5 с,
-  сервер почти всё время его не видел; теперь — после паузы в один обзор (3 с), а при непрерывных
-  изменениях — раз в 60 с. Пока растёт — сервер видит прежнюю копию; после — cksum совпал;
-- **4.8 — нет места для слоя записи на хосте** (tmpfs 20 МБ): сервер получает ошибку записи, в
-  каталог попадает поместившееся (cksum совпал с тем, что видит сервер); добавлено предупреждение
-  «запись сеанса отклонена — нет места»;
-- **5.4 — srcopy больше экрана** (1 МБ — окно 2730 строк при экране 900) молча не копировал; теперь
-  отказ с пределом (1280x900 — 314868 байт). 10 КБ, 300 КБ, двоичные данные — cksum совпал. При
-  заблокированном экране srcopy не работает (окно блокировки поверх) — описано в srcopy.c;
-- **два эмулятора на хосте и один физический накопитель**: второй srusb отнимал интерфейс у первого
-  (`USBDEVFS_DISCONNECT` снимает и чужой usbfs), обмены — EBUSY; теперь «занят другой программой
-  (имя, pid) — не передан»;
-- **сообщения srusb были по-английски** в русском окне — теперь `note КЛЮЧ` + таблица NOTES в srui.c;
-- **важные сообщения затирались** следующими (строка состояния — одно сообщение) — теперь
-  предупреждения красные, 10 с, обычные показываются после.
+**Second pass (2026-10-23 evening).** Found and fixed:
+- **1.5, 1.10 — server change, “Exit”, window close with passed drives**: srusb
+  exited immediately, the session write was lost (on the host — a 0-byte file). Now the drives are first
+  returned, as when the check mark is cleared (we wait for the session to finish writing: SRSS cuts off drive I/O
+  as soon as the terminal leaves the server), then switch or exit; retry — immediately;
+  no longer than 10 min. Verified: 5 MB appended, cksum matched;
+- **4.3 — directory replaced by a file** (or disappeared within 3 s of reconnect): the volume was built from what
+  was at the path, “reconnected”; now — “directory no longer exists — returned”. A disappeared
+  directory no longer comes with “changes — in directory” (this overwrote “session changes NOT
+  saved”);
+- **4.5 — file on the host appended continuously** (log): the drive reconnected every 5 s,
+  the server did not see it almost all the time; now — after a pause of one scan (3 s), and with continuous
+  changes — once every 60 s. While it grows — the server sees the previous copy; afterwards — cksum matched;
+- **4.8 — no space for the write layer on the host** (tmpfs 20 MB): the server gets a write error, what fits goes
+  into the directory (cksum matched what the server sees); added warning
+  “session write rejected — no space”;
+- **5.4 — srcopy larger than the screen** (1 MB — a window of 2730 lines with a 900-line screen) silently did not copy; now
+  refused with a limit (1280x900 — 314868 bytes). 10 KB, 300 KB, binary data — cksum matched. With
+  a locked screen srcopy does not work (the lock window is on top) — described in srcopy.c;
+- **two emulators on a host and one physical drive**: the second srusb took the interface from the first
+  (`USBDEVFS_DISCONNECT` detaches someone else's usbfs too), exchanges — EBUSY; now “busy by another program
+  (name, pid) — not passed”;
+- **srusb messages were in English** in the Russian window — now `note KEY` + NOTES table in srui.c;
+- **important messages were overwritten** by following ones (the status line holds one message) — now
+  warnings are red, 10 s, normal ones are shown afterwards.
 
-Без замечаний: 1.4 (перезагрузка сервера во время записи: дошедшие 10,9 МБ на хосте без нулевых
-секторов, клиент дождался сервера), 2.2 (смена карты во время набора пароля и входа — набор
-отменяется), 2.3 (удаление вставленной карты — вынута; незарегистрированная карта в режиме
-`optional` — окно входа, не «нет доступа»), 2.4 (карта во время переподключения 7009 и смены
-разрешения — применяется последняя), 4.13 (`kill -9 srusb` во время записи: перезапуск через 2 с,
-каталог передан снова, неперенесённое потеряно — с предупреждением; сервер жив), 4.15 (каталог на
-флешке хоста, флешка вынута: 30 с ждём — вернулась — изменения перенесены; не вернулась — «изменения
-НЕ сохранены»).
+No issues: 1.4 (server reboot during a write: the 10.9 MB that arrived are on the host without zero
+sectors, the client waited for the server), 2.2 (card change during password entry and login — typing
+is cancelled), 2.3 (removal of an inserted card — ejected; an unregistered card in the
+`optional` mode — login window, not “no access”), 2.4 (card during 7009 reconnect and permission change — the latest is
+applied), 4.13 (`kill -9 srusb` during a write: restart in 2 s,
+the directory is passed again, what was not transferred is lost — with a warning; server alive), 4.15 (directory on a
+host flash drive, flash drive removed: wait 30 s — came back — changes transferred; did not come back — “changes
+NOT saved”).
 
-**Ручная часть с пользователем (2026-10-23).** 3.2 — флешка выдернута из хоста посреди копирования
-(режим «отвечать»: 89 МБ потеряно, сервер жив; Nautilus ошибки не показал) и сразу после копирования
-(режим по умолчанию — пропадает сразу, как у DTU: файл цел, сервер жив); режим теперь настройка.
-3.3 — 20+ щелчков: состояние совпало с сервером; галочка теперь показывает намерение (возвращён —
-снята сразу, «ждём, пока сеанс допишет»). 3.4 — флешка смонтирована на хосте: размонтирование через
-`gio mount -u` (Thunar уходит из каталога; после udisksctl показывал пустой), затем udisksctl; занята
-(`fuser -m`) — отказ сразу с именами программ, Thunar остаётся.
-3.5 — две флешки, вторая вынута во время копирования на первую: копирование цело (cksum), сервер жив.
-3.6 (Harsky8): правило ro — смонтирована `read only`, запись отклонена; deny — не смонтирована
-(окно в сеансе; повтор: снять/поставить галочку — `decision ... mode=deny`, не смонтирована), эмулятор
-при этом пишет «передан» (решает сервер); без таблицы разделов и без ФС —
-«Не удалось подключить накопитель» (pcfs на p0), сервер жив; FAT на весь диск без разделов —
-монтируется p0, запись работает. Флешка возвращена: MBR, FAT32 64 КБ, метка Harsky8.
-3.7 (Harsky8 смонтирована в сеансе root): вынута и вставлена в пределах секунды (ядро хоста 23:43:24 —
-disconnect и новое устройство). Эмулятор: одно del, одно dev — без «призрака»; автопередача через 3 с.
-сервер: remove → размонтирована (23:43:23), insert 23:43:28 → смонтирована заново (disk4p1, rw) за 2 с;
-одна точка монтирования, старых каталогов в /rmdisk/root нет, utstoraged жив, ядер нет. Первый прогон
-(флешка на хосте, не в сеансе; перерыв 2 с) — так же чисто.
-3.8 (DVD-привод Hitachi-LG, диск ISO9660): лоток кнопкой не открывается, пока диск смонтирован
-(PREVENT MEDIUM REMOVAL от sd — как у DTU); извлечение — `utdiskadm -e` (штатно), затем сделаны
-на сервере команда извлечения и «Сценарии → Извлечь накопитель» (слежение службы накопителей).
-root (глобальная зона) и user1 (level0): извлечение — лоток выдвинут, ярлык убран; лоток с диском
-закрыт — смонтирован через 2 с; привод вынут со смонтированным диском — размонтирован, ярлык и
-точка убраны, watch завершился, utstoraged жив. По пути найдено: test -e нет в /bin/sh Solaris
-(watch падал), сеанс пользователя зоны определялся как глобальный (правка sess_find 23.10),
-Nautilus не видит каталог сценариев, созданный во время сеанса (setup кладёт заранее).
-Извлечение флешки (Harsky8, user1, level0): «Сценарии → Извлечь накопитель» — окно «можно вынуть»,
-ярлык убран; терминал в ~/Flash — «занят … (bash)», флешка смонтирована; после cd — отключена.
-Список программ сначала был пуст — две ловушки Solaris (tr, sed без перевода строки).
-2.5: на хосте — Gemalto GemPC Twin (08e6:3437) и OMNIKEY 3x21 (076b:3031); подключение, карта в ридере,
-смена виртуальной карты (user1 -> root -> user2 …) в это же время, отключение ридера с картой: эмулятор
-и srusb — те же PID, сеансы на сервере целы, ядер нет; pcscd — «Card absent or mute» при выдёргивании (норма).
-Ридеры в меню тогда были только в макете; с 9a89244 — настоящие (PC/SC хоста), см. «Карты из ридеров хоста».
-6.3: монитор хоста 1920x1080 -> 1680x1050 -> 1920x1080. До исправления эмулятор не замечал (Xlib держит
-размер экрана с подключения) — «Экран: …» старое; теперь ConfigureNotify корня: полный экран
-переподключается в новом разрешении, но сеанс SRSS остаётся в своём (1600x900, «started with another
-resolution») — эмулятор возвращается к нему, остаток — чёрный. Новое разрешение — у нового сеанса.
-Хаос 30 мин с пользователем (2026-10-24 01:29–02:02): тестовый клиент 00c2, сеанс user3 (level0, карта
-…c003), каталоги small и nest; подсказки — уведомления DBus (10: флешка вынуть/вставить, карта в ридер,
-ридер отключить/подключить, затишья). Эмулятор и srusb не падали (srusb убит хаосом несколько раз —
-перезапускался), ASan/UBSan молчат; fsck-pair: small OK 66, nest OK 6/12 — во всех затишьях; сервер
-после: точек и файлов решений нет, utstoraged жив, ядер нет. Флешка у user3 смонтирована через 12 с
-после вставки. Две ошибки монтирования каталога (I/O error) — каталог отпущен во время монтирования
-(гонка хаоса, без последствий). По пути исправлен chaos.py: -l обязателен (по умолчанию читался журнал
-эмулятора пользователя — проверки целостности пропускались), имена не в UTF-8 в журнале и выводе.
-Каталог odd в хаос не включать — его расхождения по замыслу (имена, недопустимые в FAT).
+**Manual part with the user (2026-10-23).** 3.2 — a flash drive pulled from the host in the middle of a copy
+(“respond” mode: 89 MB lost, server alive; Nautilus did not show an error) and right after the copy
+(default mode — disappears immediately, as on a DTU: file intact, server alive); the mode is now a setting.
+3.3 — 20+ clicks: the state matched the server; the check mark now shows the intent (returned —
+cleared immediately, “waiting for the session to finish writing”). 3.4 — flash drive mounted on the host: unmount via
+`gio mount -u` (Thunar leaves the directory; after udisksctl it showed an empty one), then udisksctl; busy
+(`fuser -m`) — refusal immediately with program names, Thunar stays.
+3.5 — two flash drives, the second removed while copying to the first: copy intact (cksum), server alive.
+3.6 (Harsky8): ro rule — mounted `read only`, write rejected; deny — not mounted
+(window in the session; retry: untick/tick the check mark — `decision ... mode=deny`, not mounted), the emulator
+still says “passed” (the server decides); without a partition table and without a filesystem —
+“Failed to connect drive” (pcfs on p0), server alive; FAT on the whole disk without partitions —
+mounts on p0, writing works. Flash drive returned: MBR, FAT32 64 KB, label Harsky8.
+3.7 (Harsky8 mounted in a root session): removed and inserted within a second (host kernel 23:43:24 —
+disconnect and a new device). Emulator: one del, one dev — no “ghost”; auto-pass after 3 s.
+server: remove → unmounted (23:43:23), insert 23:43:28 → mounted again (disk4p1, rw) in 2 s;
+one mount point, no old directories in /rmdisk/root, utstoraged alive, no cores. First run
+(flash drive on the host, not in the session; 2 s break) — equally clean.
+3.8 (Hitachi-LG DVD drive, ISO9660 disc): the tray does not open with the button while the disc is mounted
+(PREVENT MEDIUM REMOVAL from sd — like on a DTU); eject — `utdiskadm -e` (standard), then an eject command
+and “Scripts → Eject drive” were made on the server (monitoring of the storage service).
+root (global zone) and user1 (level0): eject — tray opened, icon removed; tray with the disc
+closed — mounted in 2 s; drive removed with a mounted disc — unmounted, icon and
+point removed, watch finished, utstoraged alive. Found along the way: test -e is absent from Solaris /bin/sh
+(watch crashed), a zone user's session was identified as global (sess_find fix 23.10),
+Nautilus does not see the scripts directory created during the session (setup puts it in advance).
+Ejecting the flash drive (Harsky8, user1, level0): “Scripts → Eject drive” — window “can be removed”,
+icon removed; terminal in ~/Flash — “busy … (bash)”, flash drive mounted; after cd — disconnected.
+The program list was initially empty — two Solaris traps (tr, sed without a newline).
+2.5: on the host — Gemalto GemPC Twin (08e6:3437) and OMNIKEY 3x21 (076b:3031); connection, card in the reader,
+virtual card change (user1 -> root -> user2 …) at the same time, reader disconnect with a card: the emulator
+and srusb — same PIDs, sessions on the server intact, no cores; pcscd — “Card absent or mute” on unplug (normal).
+Readers in the menu were then only in the mock-up; since 9a89244 — real (host PC/SC), see “Cards from host readers”.
+6.3: host monitor 1920x1080 -> 1680x1050 -> 1920x1080. Before the fix the emulator did not notice (Xlib keeps
+the screen size from connection) — “Screen: …” was stale; now root ConfigureNotify: full screen
+reconnects at the new resolution, but the SRSS session stays in its own (1600x900, “started with another
+resolution”) — the emulator returns to it, the remainder is black. New resolution — for a new session.
+Chaos 30 min with the user (2026-10-24 01:29–02:02): test client 00c2, user3 session (level0, card
+…c003), directories small and nest; prompts — DBus notifications (10: flash drive remove/insert, card into reader,
+reader disconnect/connect, quiet periods). The emulator and srusb did not crash (srusb was killed by chaos several times —
+restarted), ASan/UBSan silent; fsck-pair: small OK 66, nest OK 6/12 — in all quiet periods; server
+afterwards: no mount points and solution files, utstoraged alive, no cores. The flash drive at user3 was mounted 12 s
+after insertion. Two directory mount errors (I/O error) — the directory was released during mounting
+(chaos race, no consequences). Along the way chaos.py was fixed: -l is mandatory (by default it read the user's
+emulator log — integrity checks were skipped), and non-UTF-8 names in the log and output.
+Do not include the odd directory in chaos — its differences are by design (names invalid in FAT).
 
-Хаос 2 ч (2026-10-24 02:19–04:20, `chaos.py`, клиент 00c2, user3 на тестовом сервере, без пользователя): 2335
-действий — host 507, card 367, server 284, pass 253, release 193, folder 176, res 148, type 137,
-full 96, freeze 96, kill 14 (srusb -9), затишья 21 с fsck-pair. Эмулятор не падал, ASan/UBSan
-молчат, ядер на сервере нет, fsck-pair small/nest — 42 из 42 OK. После — правило `* user3 rw` убрано.
-Текст отказа для неразмеченной флешки не уточняем (решение пользователя): эмулятор передаёт
-накопитель как есть, а что с ним делать — решает сервер; он может научиться работать с такими сам.
+Chaos 2 h (2026-10-24 02:19–04:20, `chaos.py`, client 00c2, user3 on the test server, without the user): 2335
+actions — host 507, card 367, server 284, pass 253, release 193, folder 176, res 148, type 137,
+full 96, freeze 96, kill 14 (srusb -9), quiet periods 21 with fsck-pair. The emulator did not crash, ASan/UBSan
+silent, no cores on the server, fsck-pair small/nest — 42 of 42 OK. Afterwards — the `* user3 rw` rule was removed.
+We do not refine the failure text for an unpartitioned flash drive (user's decision): the emulator passes
+the drive as is, and what to do with it is decided by the server; it may learn to handle such drives itself.
 
-## Требования к настройкам (пользователь, 2026-10-22)
-- У аппаратного DTU есть особые сочетания клавиш, открывающие окна настройки самого терминала (IP
-  адрес, адрес сервера и прочее). По документации Sun Ray (на нашем DTU не проверено): Stop+M (на
-  клавиатурах не Sun — Ctrl+Pause+M) — меню настройки (OSD прошивки), Stop+N — MAC/сеть.
-- Нам нужно то же для двух режимов:
-  1. **классическое приложение** (окно) — настройки удобнее из обычного меню приложения;
-  2. **полноэкранный режим в ВМ** — вызов окна настройки особым сочетанием, как у DTU.
-- Там же — то, чего нет у аппаратного клиента (у него кардридер и карта): **меню виртуальных карт**
-  (создание, удаление, тип и т. п.; возможно — проброс физических карт). Подробности — позже.
-- Сейчас (ярлык на хосте) настроек нет: сервер, SN — переменные `SR_SERVER`, `SR_SN` (без неё SN —
-  свой для каждой терминальной сети хоста, см. ui.md)
-  `srclient-launch.sh`; карта — ключ `-c ТИП.ID`, раскладка — `-k`, размер — `-g`.
+## Settings requirements (user, 2026-10-22)
+- A hardware DTU has special key combinations that open the terminal's own settings windows (IP
+  address, server address, etc.). According to Sun Ray documentation (not verified on our DTU): Stop+M (on
+  non-Sun keyboards — Ctrl+Pause+M) — settings menu (firmware OSD), Stop+N — MAC/network.
+- We need the same for two modes:
+  1. **classic application** (window) — settings are more convenient from the application's normal menu;
+  2. **full-screen mode in a VM** — invoking the settings window with a special combination, like on a DTU.
+- Also there — what the hardware client does not have (it has a card reader and a card): **virtual card menu**
+  (create, delete, type, etc.; possibly — passing through physical cards). Details — later.
+- Currently (launcher on the host) there are no settings: server, SN — `SR_SERVER`, `SR_SN` variables (without it SN —
+  its own for each terminal network of the host, see ui.md)
+  `srclient-launch.sh`; card — `-c TYPE.ID` option, layout — `-k`, size — `-g`.
 
-## Дальше (список 2026-10-22; что открыто сейчас — `state.md`)
-0. **Синхронизация раскладок и буфер обмена** (пользователь, 2026-10-22):
-   - раскладка сеанса (GKB, Alt+Shift_L -> скрипт раскладки) следует за группой XKB хоста: клиент ведёт
-     предполагаемую раскладку сеанса (переключение — Shift_L при зажатом только Alt; GKB ловит ровно
-     Alt+Shift_L, с Ctrl — нет) и при расхождении (XkbStateNotify, FocusIn) сам шлёт Alt+Shift_L —
-     когда отпущены клавиши. Клиент не знает раскладку сеанса после переподключения (сеанс мог
-     остаться в ru) — **Ctrl+Alt+Shift+K**: «раскладка сеанса другая», клиент выравнивает. При
-     заблокированном экране переключение не доходит (xscreensaver держит клавиатуру); `-L` — без
-     синхронизации. Проверено на тестовом сервере (user2): EN/RU на панели следует за хостом;
-     **Блокировка и пароль (2026-10-23, user1 на тестовом сервере):** переключения хоста при заблокированном
-     экране клиент отправляет (Alt+Shift_L), GKB их не получает — модель клиента «us», сеанс «ru», пароль
-     набирается кириллицей и не подходит. Xsun без XKB: GKB меняет таблицу клавиш (`xmodmap -pke`:
-     ru — `keycode 16 = Cyrillic_a Cyrillic_A f F`, us — `keycode 16 = F`); Mode_switch — правый Alt
-     (keycode 237 = HID 0xE6 + 7; ещё Control_L/R в том же mod4). **Разблокировать: набирать пароль с
-     зажатым правым Alt (AltGr)** — латиница в обеих таблицах (проверено на сеансе root: без AltGr
-     пароль не подошёл, с AltGr — разблокировано); после входа — Ctrl+Alt+Shift+K, если панель
-     показывает не ту раскладку. Диагностика: `tools/srss-client/xkbstate.c` (собран на Solaris 10,
-     на сервере `DISPLAY=:N XAUTHORITY=/var/dt/A:N-… xkbstate`) или `xmodmap -pke`.
-     **Решение (по предложению пользователя):** на заблокированном экране в сеансе всегда английская
-     раскладка — скрипт сеанса на сервере: следит за
-     `xscreensaver-command -watch`, при LOCK сохраняет русскую таблицу и ставит латинскую (коды 11–63,
-     столбцы 3–4), при UNBLANK возвращает. Проверено на тестовом сервере (user1): заблокирован в русской, пароль
-     набран обычно — подошёл, после разблокировки снова русская. xscreensaver 4.05 до первого гашения
-     отвечает на `-time` «no saver status» — ожидание по `-version`.
-   - **вставка в сеанс Ctrl+Alt+Shift+V**: CLIPBOARD (иначе PRIMARY) хоста набирается клавишами:
-     латиница и ASCII — по US, кириллица — по ЙЦУКЕН (таблица ru сервера); раскладку сеанса клиент на время
-     переключает (только на границах, знаки общие для обеих — без переключения) и ждёт 2,5 с (GKB ->
-     скрипт раскладки -> программы перечитывают таблицу), в конце — к раскладке хоста. Проверено на тестовом сервере:
-     «Привет, Мир! 123 @#$%^&*() [x] {y} <z> ~ | ё Ё СЪЕШЬ» — точно. Те же 2,5 с — после любого
-     переключения (синхронизации при возврате в окно, Alt+Shift пользователя; `SR_LAYOUT_WAIT`, с):
-     иначе вставка сразу после синхронизации набирает первые буквы в старой раскладке (у пользователя
-     «ТЕСТ тест…» -> «NTСТ тест…»). AltGr (Mode_switch) для латиницы в ru не годится: VTE принимает
-     его за Meta;
-   - **из сеанса на хост — `srcopy`** (tools/srss-client/srcopy.c; на сервере — srcopy в PATH,
-     сборка на Solaris 10): `команда | srcopy` или `srcopy` (выделение PRIMARY, `-c` — CLIPBOARD) на 2 с
-     показывает окно (в центре: в 0,0 его закрывает полоса TX — нет Expose), пиксели которого (R,G,B)
-     несут «SRC» «LIP», длину, сумму и байты (128 пикселей в строке). Клиент рисует пиксели без
-     потерь (сжатые команды не объявлены), видит метку в a6, читает данные из буфера кадра, сверяет
-     сумму и становится владельцем CLIPBOARD и PRIMARY хоста. Проверено на тестовом сервере: `(ls /; echo
-     "Результат: тест 123") | srcopy` — 123 байта, кириллица цела. На DTU — цветная полоска на 2 с.
-     В установку сервера пока не входит — бинарник поставлен на тестовый сервер вручную.
-1. ~~Окно и живой ввод~~ — srclient.c; ~~прямая запись в XImage~~ (32 bpp), ~~полноэкранный режим~~,
-   ~~размер окна~~ (меню «Экран»). Осталось: XShm.
-2. ~~b1~~ (звук), ~~микрофон~~ (2026-11-05). Осталось: `cb` (поля статуса), `c4` эпоха (сейчас 1).
-3. ~~Звук~~, ~~смарт-карта~~, ~~USB~~ (srusb), ~~видео~~ (a7).
-4. Записи DTU — по мере надобности (пользователь готов сделать пару сеансов на аппаратном клиенте).
+## Further work (list of 2026-10-22; what is open now — `state.md`)
+0. **Layout and clipboard synchronization** (user, 2026-10-22):
+   - session layout (GKB, Alt+Shift_L -> layout script) follows the host XKB group: the client tracks
+     the expected session layout (switching — Shift_L while only Alt is held; GKB catches exactly
+     Alt+Shift_L, not with Ctrl) and on mismatch (XkbStateNotify, FocusIn) sends Alt+Shift_L itself —
+     when the keys are released. The client does not know the session layout after reconnect (the session may
+     remain in ru) — **Ctrl+Alt+Shift+K**: “session layout differs”, the client aligns. When
+     the screen is locked, switching does not get through (xscreensaver holds the keyboard); `-L` — no
+     synchronization. Verified on the test server (user2): EN/RU on the panel follows the host;
+     **Lock and password (2026-10-23, user1 on the test server):** while the screen is locked the client sends
+     host layout switches (Alt+Shift_L), GKB does not receive them — client model “us”, session “ru”, the password
+     is typed in Cyrillic and does not match. Xsun without XKB: GKB changes the key table (`xmodmap -pke`:
+     ru — `keycode 16 = Cyrillic_a Cyrillic_A f F`, us — `keycode 16 = F`); Mode_switch — right Alt
+     (keycode 237 = HID 0xE6 + 7; also Control_L/R in the same mod4). **To unlock: type the password while
+     holding right Alt (AltGr)** — Latin in both tables (verified on a root session: without AltGr
+     the password did not match, with AltGr — unlocked); after login — Ctrl+Alt+Shift+K, if the panel
+     shows the wrong layout. Diagnostics: `tools/srss-client/xkbstate.c` (built on Solaris 10,
+     on the server `DISPLAY=:N XAUTHORITY=/var/dt/A:N-… xkbstate`) or `xmodmap -pke`.
+     **Solution (per user suggestion):** on a locked screen the session always uses the English
+     layout — a session script on the server: watches
+     `xscreensaver-command -watch`, on LOCK saves the Russian table and sets the Latin one (codes 11–63,
+     columns 3–4), on UNBLANK restores it. Verified on the test server (user1): locked while in Russian, password
+     typed normally — matched, after unlock Russian again. xscreensaver 4.05 before the first blank
+     responds to `-time` with “no saver status” — wait via `-version`.
+   - **paste into the session Ctrl+Alt+Shift+V**: the host CLIPBOARD (otherwise PRIMARY) is typed with keys:
+     Latin and ASCII — by US, Cyrillic — by ЙЦУКЕН (the server's ru table); the client temporarily switches the session
+     layout (only at boundaries, symbols shared by both — without switching) and waits 2.5 s (GKB ->
+     layout script -> programs re-read the table), at the end — back to the host layout. Verified on the test server:
+     “Привет, Мир! 123 @#$%^&*() [x] {y} <z> ~ | ё Ё СЪЕШЬ” — exactly. The same 2.5 s — after any
+     switch (synchronization on returning to the window, user's Alt+Shift; `SR_LAYOUT_WAIT`, s):
+     otherwise pasting right after synchronization types the first letters in the old layout (at the user's
+     “ТЕСТ тест…” -> “NTСТ тест…”). AltGr (Mode_switch) is not suitable for Latin in ru: VTE takes
+     it for Meta;
+   - **from the session to the host — `srcopy`** (tools/srss-client/srcopy.c; on the server — srcopy in PATH,
+     built on Solaris 10): `command | srcopy` or `srcopy` (PRIMARY selection, `-c` — CLIPBOARD) for 2 s
+     shows a window (in the center: at 0,0 it is covered by the TX bar — no Expose), whose pixels (R,G,B)
+     carry “SRC” “LIP”, length, checksum and bytes (128 pixels per row). The client draws the pixels without
+     loss (compressed commands are not declared), sees the marker in a6, reads data from the frame buffer, verifies
+     the checksum and becomes the owner of the host CLIPBOARD and PRIMARY. Verified on the test server: `(ls /; echo
+     "Результат: тест 123") | srcopy` — 123 bytes, Cyrillic intact. On a DTU — a colored strip for 2 s.
+     Not yet part of the server installation — the binary was placed on the test server manually.
+1. ~~Window and live input~~ — srclient.c; ~~direct write to XImage~~ (32 bpp), ~~full-screen mode~~,
+   ~~window size~~ (“Screen” menu). Remaining: XShm.
+2. ~~b1~~ (sound), ~~microphone~~ (2026-11-05). Remaining: `cb` (status fields), `c4` epoch (currently 1).
+3. ~~Sound~~, ~~smart card~~, ~~USB~~ (srusb), ~~video~~ (a7).
+4. DTU recordings — as needed (the user is ready to do a couple of sessions on the hardware client).

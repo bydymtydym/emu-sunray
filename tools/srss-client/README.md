@@ -1,57 +1,59 @@
-# Программный клиент Sun Ray (исследование)
+# Sun Ray software client (research)
 
-Подробности протокола и ход работы — `docs/srss-client/notes.md`.
+**English** | [Русский](README.ru.md)
 
-- `srclient.c` — клиент на C/Xlib (окно X, клавиатура, мышь, курсор, повтор потерянного, звук):
+Protocol details and work progress — `docs/srss-client/notes.md`.
+
+- `srclient.c` — client in C/Xlib (X window, keyboard, mouse, cursor, retransmission of lost packets, sound):
   - Debian: `cc -O2 -o srclient srclient.c $(pkg-config --cflags --libs xft) -lX11`
   - Solaris 10 (Sun Studio): `/opt/SUNWspro/bin/cc -O -DNO_UI -o srclient srclient.c
-    -I/usr/openwin/include -L/usr/openwin/lib -R/usr/openwin/lib -lX11 -lsocket -lnsl` — без окна
-    приложения (меню, строка состояния — `srui.c` только для Linux: ifaddrs, Xft); проверено
-    2026-11-05: собирается, псевдо-MAC по сети выбирается (`terminal 080020… (ХОСТ 192.168.122.0/24)`)
-  - запуск: `srclient [-g WxH] [-n SN] [-c ТИП.ID] СЕРВЕР[,СЕРВЕР…]` (SN — 12 hex, «MAC» терминала, у каждого
-    клиента свой; `-c MicroPayflex.000031db0000010a` — вставленная смарт-карта; `-a ФАЙЛ` — звук:
-    48 кГц, 16 бит, порядок байт машины; Linux: `-a /dev/stdout | aplay -f S16_LE -r 48000 -c 1`,
+    -I/usr/openwin/include -L/usr/openwin/lib -R/usr/openwin/lib -lX11 -lsocket -lnsl` — without the
+    application window (menu, status bar — `srui.c` only for Linux: ifaddrs, Xft); verified
+    2026-11-05: builds, the pseudo-MAC is selected over the network (`terminal 080020… (HOST 192.168.122.0/24)`)
+  - launch: `srclient [-g WxH] [-n SN] [-c TYPE.ID] SERVER[,SERVER…]` (SN — 12 hex, the terminal's “MAC”, each
+    client has its own; `-c MicroPayflex.000031db0000010a` — inserted smart card; `-a FILE` — sound:
+    48 kHz, 16 bit, machine byte order; Linux: `-a /dev/stdout | aplay -f S16_LE -r 48000 -c 1`,
     Solaris: `-a /dev/audio`)
-  - группа серверов (failover group SRSS): перенаправление сервера на другой сервер группы
-    (`redirectInf`: сеанс этого терминала или карты — там, либо там меньше нагрузка) выполняется, как
-    на DTU; несколько серверов через запятую — первый и запасные (как `AuthSrvr` и `AltAuth` в DHCP):
-    сервер замолчал на 50 с или не принимает соединение — следующий по списку; задан один сервер и он
-    не отвечает — сервер той же сети, который объявляет себя (окно их слышит; DTU ищет
-    широковещанием). Проброс USB (`srusb`) переходит на новый сервер вместе с терминалом.
-    `SR_PCSC=0` — не опрашивать считыватели карт хоста (несколько клиентов на одном хосте:
-    занятый считыватель задерживает запуск)
-- `srclient-launch.sh` — запуск на хосте против тестового сервера (ярлык «Sun Ray» на рабочем столе):
-  собирает клиент при изменении исходника, звук — в paplay, микрофон — из parec (пока сеанс пишет звук;
-  другая команда — `SR_MIC`), журнал — `$XDG_RUNTIME_DIR/srclient.log`;
-  в окне: Ctrl+Alt+Shift+C — карта, Ctrl+Alt+Shift+V — вставить буфер хоста (набором), Ctrl+Alt+Shift+K —
-  поправить раскладку сеанса (она следует за раскладкой хоста), Ctrl+Alt+Shift+F — полный экран,
-  Ctrl+Alt+Shift+M — меню (сочетания меняются: «Клавиатура → Горячие клавиши…»); нужен адрес в терминальной сети: `sudo ip addr add 192.168.14.250/20 dev term_test`
-- `srclient-win.sh` — srclient для Windows (7 и новее, x64; окно `srwin.c` вместо `srui.c`): сборка
-  MinGW-w64 на Linux (`apt install gcc-mingw-w64-x86-64 gettext`), `srclient-win.sh [КАТАЛОГ]` —
-  `srclient.exe` (статический, без DLL), `locale/`, `doc/` (по умолчанию `build/srss-client-win`),
-  каталог копируется как есть. Запуск: `srclient.exe [СЕРВЕР]` (нет — сервер из настроек или
-  спросит); настройки, карты (`cards.tsv`) — `%APPDATA%\srclient`; ридеры — `winscard.dll`;
-  накопители, каталоги и RS-232 — `srusb.exe` (флешки — с правами администратора, RS-232 — COM-порт,
-  `\\.\pipe\ИМЯ`, `tcp:ХОСТ:ПОРТ`). Отладочный канал — `-D tcp:ПОРТ`
-  (127.0.0.1; `srctl.py -s tcp:ПОРТ`). Подробно — `docs/srss-client/ui.md`, «Windows».
-- `srusb.c` — проброс флешек и USB-приводов хоста в сеанс (TCP 7011/7777, как USB-порты DTU; Linux,
-  usbfs; Windows — `srusbw.c`, SPTI, собирает `srclient-win.sh`): `cc -O2 -o srusb srusb.c`; `sudo srusb -n SN СЕРВЕР` — вставленные после запуска,
-  `-a` — и уже вставленные, `-d VID:PID|СЕРИЙНЫЙ|3-2` — только эти, `-l` — список. Ярлык запускает его
-  сам (`SR_USB=0` — без него).
-  - `vdisk.c` (включается в srusb) — каталог хоста как флешка: `-f КАТАЛОГ`, в окне «Накопители →
-    Передать каталог…»; изменения в сеансе возвращаются в каталог, изменения на хосте — флешка
-    переподключается. Без сервера: `srusb -T КАТАЛОГ ОБРАЗ`, `srusb -S КАТАЛОГ ОБРАЗ`. Подробно —
-    `docs/srss-client/notes.md`, «Каталог хоста как флешка».
-- `srser.c` (включается в srusb) — последовательный порт терминала: `-s /dev/ttyUSB0` (порт хоста) или
-  `-s pty` (псевдотерминал, ссылка `$XDG_RUNTIME_DIR/srserial`) или `-s tcp:ХОСТ:ПОРТ` (TCP-поток — например,
-  последовательный порт виртуальной машины); на сервере — `$UTDEVROOT/dev/term/a`. Windows (srusb.exe):
-  `COM3`, `\\.\pipe\ИМЯ` (порт виртуальной машины), `tcp:ХОСТ:ПОРТ`.
-  В окне — меню «RS-232» (найденные порты, добавленные вручную, выключен), без окна — `SR_SERIAL=…`.
-  Подробно — `docs/srss-client/notes.md`, «Последовательный порт», и `docs/srss-client/ui.md`, «RS-232».
-- `sr_client.py`, `srproto.py` — прототип на Python (кадр в PPM, ввод по сценарию `SR_SCRIPT`).
-- `srcopy.c` — копирование из сеанса в буфер хоста (через пиксели окна): `команда | srcopy`, `srcopy`
-  (выделение), `srcopy -c` (CLIPBOARD); собирать на Solaris 10, ставить на сервер в каталог из PATH.
-- `replay_server.py` — имитатор сервера: аутентификация на 127.0.0.1:7009 и потоки из записи
-  (`replay_server.py ЗАПИСЬ ПОРТ[,ПОРТ] [СКОРОСТЬ] [С_СЕКУНДЫ]`, клиент — `srclient 127.0.0.1`);
-  порты через `+` идут с одного адреса друг за другом — новый сервер на порту прежнего (`dtu-s6.pcap 41778+41058 6`: сеанс, затем экран входа).
-- `probe_auth.py` — только аутентификация; `pcapdump.py`, `replay.py` — разбор записей tcpdump (`pcapdump.py ЗАПИСЬ usb` — сообщения USB 7777).
+  - server group (SRSS failover group): server redirection to another server in the group
+    (`redirectInf`: this terminal's or card's session is there, or the load there is lower) works as
+    on a DTU; several comma-separated servers — the first one and standbys (like `AuthSrvr` and `AltAuth` in DHCP):
+    server silent for 50 s or refusing connections — the next in the list; a single server is set and it
+    does not respond — a server on the same network that announces itself (the window hears them; a DTU searches
+    by broadcast). USB forwarding (`srusb`) moves to the new server along with the terminal.
+    `SR_PCSC=0` — do not poll the host's card readers (several clients on one host:
+    a busy reader delays startup)
+- `srclient-launch.sh` — launch on the host against a test server (“Sun Ray” desktop shortcut):
+  builds the client when the source changes, sound — to paplay, microphone — from parec (while the session is playing sound;
+  another command — `SR_MIC`), log — `$XDG_RUNTIME_DIR/srclient.log`;
+  in the window: Ctrl+Alt+Shift+C — card, Ctrl+Alt+Shift+V — paste host clipboard (by typing), Ctrl+Alt+Shift+K —
+  adjust the session layout (it follows the host layout), Ctrl+Alt+Shift+F — full screen,
+  Ctrl+Alt+Shift+M — menu (shortcuts are changed in: “Keyboard → Shortcuts…”); an address on the terminal network is required: `sudo ip addr add 192.168.14.250/20 dev term_test`
+- `srclient-win.sh` — srclient for Windows (7 and newer, x64; `srwin.c` window instead of `srui.c`): build
+  with MinGW-w64 on Linux (`apt install gcc-mingw-w64-x86-64 gettext`), `srclient-win.sh [DIRECTORY]` —
+  `srclient.exe` (static, no DLLs), `locale/`, `doc/` (default `build/srss-client-win`),
+  the directory is copied as is. Launch: `srclient.exe [SERVER]` (if none — server from settings or
+  it will ask); settings, cards (`cards.tsv`) — `%APPDATA%\srclient`; readers — `winscard.dll`;
+  storage, directories, and RS-232 — `srusb.exe` (flash drives — with administrator rights, RS-232 — COM port,
+  `\\.\pipe\NAME`, `tcp:HOST:PORT`). Debug channel — `-D tcp:PORT`
+  (127.0.0.1; `srctl.py -s tcp:PORT`). Details — `docs/srss-client/ui.md`, “Windows”.
+- `srusb.c` — forwarding of host flash drives and USB drives into the session (TCP 7011/7777, like DTU USB ports; Linux,
+  usbfs; Windows — `srusbw.c`, SPTI, built by `srclient-win.sh`): `cc -O2 -o srusb srusb.c`; `sudo srusb -n SN SERVER` — devices inserted after launch,
+  `-a` — also those already inserted, `-d VID:PID|SERIAL|3-2` — only these, `-l` — list. The shortcut launches it
+  itself (`SR_USB=0` — without it).
+  - `vdisk.c` (included in srusb) — a host directory as a flash drive: `-f DIRECTORY`, in the window “Storage →
+    Pass a folder…”; changes in the session are returned to the directory, changes on the host — the flash drive
+    reconnects. Without a server: `srusb -T DIRECTORY IMAGE`, `srusb -S DIRECTORY IMAGE`. Details —
+    `docs/srss-client/notes.md`, “Host directory as a flash drive”.
+- `srser.c` (included in srusb) — terminal serial port: `-s /dev/ttyUSB0` (host port) or
+  `-s pty` (pseudo-terminal, symlink `$XDG_RUNTIME_DIR/srserial`) or `-s tcp:HOST:PORT` (TCP stream — for example,
+  a virtual machine's serial port); on the server — `$UTDEVROOT/dev/term/a`. Windows (srusb.exe):
+  `COM3`, `\\.\pipe\NAME` (virtual machine port), `tcp:HOST:PORT`.
+  In the window — the “RS-232” menu (detected ports, manually added, disabled), without a window — `SR_SERIAL=…`.
+  Details — `docs/srss-client/notes.md`, “Serial port”, and `docs/srss-client/ui.md`, “RS-232”.
+- `sr_client.py`, `srproto.py` — Python prototype (frame in PPM, input per the `SR_SCRIPT` script).
+- `srcopy.c` — copying from the session to the host clipboard (via window pixels): `command | srcopy`, `srcopy`
+  (selection), `srcopy -c` (CLIPBOARD); build on Solaris 10, install on the server into a directory from PATH.
+- `replay_server.py` — server simulator: authentication on 127.0.0.1:7009 and streams from a capture
+  (`replay_server.py CAPTURE PORT[,PORT] [SPEED] [FROM_SECONDS]`, client — `srclient 127.0.0.1`);
+  ports joined by `+` follow one another from the same address — a new server on the previous server's port (`dtu-s6.pcap 41778+41058 6`: session, then login screen).
+- `probe_auth.py` — authentication only; `pcapdump.py`, `replay.py` — tcpdump capture parsing (`pcapdump.py CAPTURE usb` — USB 7777 messages).

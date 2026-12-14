@@ -1,66 +1,68 @@
-# Протокол Sun Ray (SRSS 4.0) — как его видит терминал
+# Sun Ray protocol (SRSS 4.0) — as seen by the terminal
 
-Описание собрано по записям обмена настоящего Sun Ray 3 (прошивка 4.3) с сервером SRSS 4.0 на
-Solaris 10, по декомпиляции серверных программ (utauthd — Java, модуль Xsun `ddxSUNWsunray.so.1`,
-`libutmedia`, `utstoraged`) и проверено эмулятором (`tools/srss-client`). Где поле не разобрано —
-так и сказано. Ход исследования, записи и опыты — `docs/srss-client/notes.md`.
+**English** | [Русский](PROTOCOL.ru.md)
 
-Публичные описания старых версий: M. Kuhn <https://www.cl.cam.ac.uk/~mgk25/sunray/protocol.html>,
-P. Evans <http://www.leonerd.org.uk/sunray/prot.ps> (прошивка 1.x, 2003).
+The description is compiled from captured traffic of a real Sun Ray 3 (firmware 4.3) with an SRSS 4.0 server on
+Solaris 10, from decompilation of the server programs (utauthd — Java, the Xsun module `ddxSUNWsunray.so.1`,
+`libutmedia`, `utstoraged`), and verified with the emulator (`tools/srss-client`). Where a field has not been decoded,
+it says so. Research progress, notes and experiments — `docs/srss-client/notes.md`.
 
-## Каналы
+Public descriptions of older versions: M. Kuhn <https://www.cl.cam.ac.uk/~mgk25/sunray/protocol.html>,
+P. Evans <http://www.leonerd.org.uk/sunray/prot.ps> (firmware 1.x, 2003).
 
-| Канал | Кто подключается | Что |
+## Channels
+
+| Channel | Who connects | What |
 |---|---|---|
-| UDP 224.101.101.101:7009 (multicast) | сервер шлёт всем | анонс сервера: имя, интерфейсы, нагрузка, сеансы |
-| TCP сервер:7009 (utauthd) | терминал | вход: кто он, какая карта; сеанс; пульс; команды смарт-карте |
-| UDP терминал:порт ⇄ сервер | оба | экран (команды рисования), звук, видео; клавиатура, мышь, состояние |
-| TCP сервер:7011 (utdevmgrd) | терминал | список устройств терминала: USB, последовательный порт, ридер |
-| TCP терминал:7777 | сервер (каждая служба своё соединение) | работа с устройством: USB (utstoraged), последовательный порт (utseriald) |
+| UDP 224.101.101.101:7009 (multicast) | server broadcasts to everyone | server announcement: name, interfaces, load, sessions |
+| TCP server:7009 (utauthd) | terminal | login: who it is, which card; session; heartbeat; smart card commands |
+| UDP terminal:port ⇄ server | both | screen (drawing commands), audio, video; keyboard, mouse, status |
+| TCP server:7011 (utdevmgrd) | terminal | list of terminal devices: USB, serial port, reader |
+| TCP terminal:7777 | server (each service has its own connection) | device I/O: USB (utstoraged), serial port (utseriald) |
 
-Шифрования нет: в SRSS 4.0 `Crypto.java` utauthd не используется, всё — открытым текстом.
-Буфера обмена в протоколе нет (обход — `docs/CLIPBOARD.md`).
+There is no encryption: in SRSS 4.0 `Crypto.java` of utauthd is not used, everything is plaintext.
+There is no clipboard in the protocol (workaround — `docs/CLIPBOARD.md`).
 
-Терминал называется **SN** — MAC в 12 hex (`080020…`; у эмулятора — псевдо-MAC, в сеть он не попадает,
-это только имя терминала в протоколе). На сервере устройство терминала —
+The terminal is called **SN** — its MAC in 12 hex digits (`080020…`; the emulator uses a pseudo-MAC, it does not
+appear on the network, it is only the terminal name in the protocol). On the server the terminal device is
 `/tmp/SUNWut/units/IEEE802.<SN>/…`.
 
-## Анонс сервера (UDP 224.101.101.101:7009)
+## Server announcement (UDP 224.101.101.101:7009)
 
-Каждый сервер раз в 20 с шлёт текст из строк `\n`:
+Every server sends text of lines separated by `\n` every 20 s:
 
 ```
-host=ИМЯ … cpus=N clock=МГц load=СРЕДНЯЯ starttime=UNIX time=UNIX …
-interface=ИМЯ ip=HEX mask=HEX …            (на каждый интерфейс терминальной сети)
+host=NAME … cpus=N clock=MHz load=AVERAGE starttime=UNIX time=UNIX …
+interface=NAME ip=HEX mask=HEX …            (one per terminal network interface)
 sessions=N idles=N
 ```
 
-`ip`, `mask` — hex (`c0a82001` = 192.168.32.1). Эмулятор слушает группу на каждом интерфейсе
-(с `INADDR_ANY` — только на интерфейсе маршрута по умолчанию), сервер, молчащий 2 мин, убирает из
-списка. Терминалу анонс не обязателен: адрес сервера можно задать прямо.
+`ip`, `mask` are hex (`c0a82001` = 192.168.32.1). The emulator listens to the group on every interface
+(with `INADDR_ANY` — only on the interface of the default route); it removes a server that has been silent for 2 min
+from the list. The announcement is not required for the terminal: the server address can be set directly.
 
-## TCP 7009 (utauthd): вход и сеанс
+## TCP 7009 (utauthd): login and session
 
-Текст: строка `КОМАНДА ключ=значение …\n`. Настоящий DTU перед первой строкой шлёт 2 и 6 нулевых
-байт — сервер их пропускает.
+Text: a line `COMMAND key=value …\n`. Before the first line, a real DTU sends 2 and 6 zero
+bytes — the server skips them.
 
-**Включение (без карты):**
+**Startup (without a card):**
 ```
 DTU: infoReq MTU=1500 _=1 barrierLevel=430 cause=insert ddcconfig=1:0 event=insert id=<SN>
-     initState=1 pn=<UDP-порт терминала> startRes=WxH:WxH state=disconnected tokenSeq=1
-     type=pseudo fw=<прошивка> hw=SunRayP9 namespace=IEEE802 sn=<SN>
+     initState=1 pn=<terminal UDP port> startRes=WxH:WxH state=disconnected tokenSeq=1
+     type=pseudo fw=<firmware> hw=SunRayP9 namespace=IEEE802 sn=<SN>
 SRV: connInf useReal=true tokenSeq=1 module=StartSession.m1 access=allowed token=pseudo.<SN>
-DTU: connRsp _=1 access=allowed pn=<порт> state=connected tokenSeq=1 fw=… hw=… namespace=… sn=…
+DTU: connRsp _=1 access=allowed pn=<port> state=connected tokenSeq=1 fw=… hw=… namespace=… sn=…
 ```
-Обязательны `hw` и `sn`; настоящий DTU шлёт ещё `clientRand`, `keyTypes`, `firstServer`, `realIP` —
-SRSS 4.0 их не требует (`firstServer` — адрес первого сервера, к которому терминал обратился,
-8 hex-цифр; эмулятор его называет). `startRes` — разрешение монитора (сеанс запускается в нём и сохраняет его до
-выхода). Токен без карты — `pseudo.<SN>`: у каждого терминала свой сеанс.
+`hw` and `sn` are mandatory; a real DTU also sends `clientRand`, `keyTypes`, `firstServer`, `realIP` —
+SRSS 4.0 does not require them (`firstServer` is the address of the first server the terminal contacted,
+8 hex digits; the emulator names it). `startRes` is the monitor resolution (the session starts in it and keeps it until
+exit). The token without a card is `pseudo.<SN>`: each terminal has its own session.
 
-**Пульс:** раз в ~20 с `keepAliveReq _=1 byteCount connTime idleTime latency lossCount pktCount pn
-state …`, сервер — `keepAliveCnf`.
+**Heartbeat:** every ~20 s `keepAliveReq _=1 byteCount connTime idleTime latency lossCount pktCount pn
+state …`, the server replies with `keepAliveCnf`.
 
-**Смарт-карта.** Вставлена — терминал снимает псевдо-токен и называет карту:
+**Smart card.** When inserted, the terminal removes the pseudo-token and names the card:
 ```
 DTU: infoReq _=1 event=remove type=pseudo id=<SN> pn state=connected
 DTU: infoReq … event=insert type=Asyncunknown id=0x0000000000000000 atr=<ATR> atr.hs=… atr.hist_len=…
@@ -69,194 +71,194 @@ SRV: discInf access=denied   (×2; DTU: discRsp state=disconnected)
 SRV: controlSmartCard tag=… head=<CLA INS P1 P2> command=apduInf [rlen=…] [tdata=…]
 DTU: infoSmartCard apdu_result=1 status=<SW> [rec_data=… rec_len=…] tag=…
 …
-SRV: connInf token=<ТИП>.<НОМЕР> tokenSeq=2    ->   DTU: connRsp (новый pn)
+SRV: connInf token=<TYPE>.<NUMBER> tokenSeq=2    ->   DTU: connRsp (new pn)
 ```
-Сервер сам читает номер карты сценариями `/etc/opt/SUNWut/smartcard/*.cfg` (стековый язык
-utauthd SmartCardID: сравнение ATR, APDU, номер — из ответа; криптопроцессор не используется).
-Токен `ТИП.НОМЕР` регистрируется за пользователем (`utuser`). Если терминал сразу называет тип и
-номер (`type=MicroPayflex id=…`), сервер принимает их без APDU.
-Поля ответов: `apdu_result` 1/0, `proc_byte`, `status`, `rec_len` (hex), `rec_data`; кроме `apduInf` —
-`cardReset` (ответ `reset_result`, `atr…`), `cardProto` (`protocol=T=1`, ответ `cardProto_result`),
-`cardPTS` (`cardPTS_result`); ключи `hash_bitmask`, `sync`, `noretry`, `led`.
-Извлечение: `infoReq _=1 event=remove id=0 … type=card`, затем `infoReq … event=insert type=pseudo
-id=<SN>` (`tokenSeq` +1); сервер — `discInf` ×2 и `connInf token=pseudo.<SN>`.
+The server reads the card number itself using scripts `/etc/opt/SUNWut/smartcard/*.cfg` (utauthd's stack
+language SmartCardID: comparing ATR, APDU, number — from the response; no crypto processor is used).
+The token `TYPE.NUMBER` is registered to the user (`utuser`). If the terminal names the type and
+number immediately (`type=MicroPayflex id=…`), the server accepts them without APDU.
+Response fields: `apdu_result` 1/0, `proc_byte`, `status`, `rec_len` (hex), `rec_data`; besides `apduInf` —
+`cardReset` (reply `reset_result`, `atr…`), `cardProto` (`protocol=T=1`, reply `cardProto_result`),
+`cardPTS` (`cardPTS_result`); keys `hash_bitmask`, `sync`, `noretry`, `led`.
+Removal: `infoReq _=1 event=remove id=0 … type=card`, then `infoReq … event=insert type=pseudo
+id=<SN>` (`tokenSeq` +1); the server — `discInf` ×2 and `connInf token=pseudo.<SN>`.
 
-Карты, проверенные с эмулятором: MicroPayflex (ATR `3b6900002494010301000100a9`; SELECT 0002, READ
-RECORD 8 байт = номер), Payflex — карта, которую Sun поставляла для Sun Ray (370-4328-01; ATR
-`3b6900002494010201000101a9`, `Payflex-All.cfg` даёт тип `Payflex`; те же SELECT 0002 и READ RECORD 8),
+Cards tested with the emulator: MicroPayflex (ATR `3b6900002494010301000100a9`; SELECT 0002, READ
+RECORD 8 bytes = number), Payflex — the card Sun supplied for Sun Ray (370-4328-01; ATR
+`3b6900002494010201000101a9`, `Payflex-All.cfg` gives type `Payflex`; the same SELECT 0002 and READ RECORD 8),
 ACS ACOS3 (`Acos3_16K.cfg`: SELECT `80a40000 ff00`, READ RECORD `80b20000` 8).
 
-**Группа серверов (failover group): перенаправление.** Серверы с общей подписью группы знают о
-сеансах друг друга. Сервер, к которому терминал подключился, сам его никуда не отправляет — создаёт
-у себя сеанс (экран входа). Отправляет `utswitch`: `utswitch -t` из штатных `Xsetup` и `Xreset`
-dtlogin (перед экраном входа и после выхода из сеанса), `utswitch -h СЕРВЕР`, `utselect`. По `-t`
-терминал уходит на сервер, где у этого токена открытый сеанс, а если такого нет — на менее
-загруженный сервер. Команда терминалу (проверено на трёх серверах SRSS 4.0, 2026-11-12):
+**Server group (failover group): redirection.** Servers with a common group signature know about
+each other's sessions. The server the terminal connected to does not send it anywhere itself — it creates
+a session on itself (login screen). Redirection is done by `utswitch`: `utswitch -t` from the standard `Xsetup` and `Xreset`
+of dtlogin (before the login screen and after logout from a session), `utswitch -h SERVER`, `utselect`. With `-t`
+the terminal goes to the server where this token has an open session, or if there is none — to the less
+loaded server. Command to the terminal (verified on three SRSS 4.0 servers, 2026-11-12):
 ```
 SRV: redirectInf redirectProps=tokenSet\075pseudo.<SN>\040doamgh\075true realId=<SN> authport=7009
      realType=pseudo authipa=c0a83202 roamInitiated=false authtoken=pseudo.<SN> tokenSeq=1
-DTU: (закрывает соединение, подключается к authipa:authport — адрес 8 hex-цифр)
-DTU: infoReq … cause=redirect … firstServer=<первый сервер> realId=<SN> realType=pseudo
+DTU: (closes the connection, connects to authipa:authport — an 8-hex-digit address)
+DTU: infoReq … cause=redirect … firstServer=<first server> realId=<SN> realType=pseudo
      roamInitiated=false tokenSet=pseudo.<SN> doamgh=true
-SRV: connInf … token=pseudo.<SN>            (сеанс этого токена на новом сервере)
+SRV: connInf … token=pseudo.<SN>            (this token's session on the new server)
 ```
-`redirectProps` — свойства для нового сервера, `\ooo` — восьмеричные коды `=` и пробела; терминал
-передаёт их своими параметрами. Так делает настоящий DTU (журналы SRSS 4.0 2016 г.: `CLAIMED …
+`redirectProps` are properties for the new server, `\ooo` are the octal codes of `=` and space; the terminal
+passes them as its own parameters. This is how a real DTU does it (SRSS 4.0 logs from 2016: `CLAIMED …
 PARAMETERS: {… cause=redirect, firstServer=c0a80002, realId=…, realType=acos3_16k,
-roamInitiated=false, tokenSet=…, doamgh=false …}`). Старый сервер пишет `DISCONNECT …
-discReq-or-terminated`; его экран входа остаётся отключённым и снимается «жнецом» через 15 минут.
+roamInitiated=false, tokenSet=…, doamgh=false …}`). The old server writes `DISCONNECT …
+discReq-or-terminated`; its login screen remains disconnected and is reaped by the "reaper" after 15 minutes.
 
-Сервер не отвечает — DTU идёт по списку `AltAuth` из DHCP (все серверы группы), затем ищет сервер
-широковещанием. Эмулятор: список серверов в командной строке (`СЕРВЕР,СЕРВЕР…`), молчание сервера
-50 с (два пропущенных `keepAliveCnf`) — переподключение, отказ — следующий сервер; при одном заданном
-сервере — сервер той же сети из анонсов.
+If the server does not respond, the DTU goes through the `AltAuth` list from DHCP (all servers in the group), then searches for a server
+by broadcast. Emulator: server list on the command line (`SERVER,SERVER…`), server silence for
+50 s (two missed `keepAliveCnf`) — reconnect, failure — next server; with one specified
+server — a server of the same network from announcements.
 
-## UDP: экран, звук, видео (сервер → терминал)
+## UDP: screen, audio, video (server → terminal)
 
-Пакет: заголовок 16 байт `seq | 0 | эхо раунда терминала | ? | ? | ? | 0x0100 | 0x0900` (0x0908 —
-тело сжато LZ). Поток Xsun начинается с seq 1, utaudio и mproxy — с 0. Эхо раунда — 0, пока сервер
-не получил от терминала ни одного пакета (первые 7 пакетов Xsun, 2 — utaudio, 4 — mproxy), дальше
-в записях нулём не бывает. Порт UDP каждый сервер (Xsun, utaudio, mproxy) берёт случайный из
-40000–42000 — новый Xsun после выхода из сеанса может взять порт прежнего: такой поток узнаётся по
-нулевому эху (srclient: `udp_io`). Дальше — команды **сплошным потоком через границы пакетов**: неполная команда
-продолжается в следующем пакете; поле заголовка [2] — сколько байт продолжения в начале пакета (после
-потери разбор идёт с первой целой команды). Порядок байт — сетевой.
+Packet: 16-byte header `seq | 0 | terminal round echo | ? | ? | ? | 0x0100 | 0x0900` (0x0908 —
+body compressed with LZ). The Xsun stream starts at seq 1, utaudio and mproxy — at 0. The round echo is 0 until the server
+has received at least one packet from the terminal (the first 7 Xsun packets, 2 for utaudio, 4 for mproxy); after that
+it is never zero in captures. Each server (Xsun, utaudio, mproxy) takes a random UDP port from
+40000–42000 — a new Xsun after logout can take the previous one's port: such a stream is recognized by
+the zero echo (srclient: `udp_io`). After that — commands **in a continuous stream across packet boundaries**: an incomplete command
+continues in the next packet; header field [2] is how many continuation bytes are at the start of the packet (after
+a loss, parsing starts from the first complete command). Byte order is network order.
 
-Команда: `op u8 | flags u8 | iseq u16 | x u16 | y u16 | w u16 | h u16` + данные (длины всех —
-`newtCmdLen` в libutmedia). Цвета — пиксель Xsun `0x00BBGGRR`: в a6 байты **B G R**, в остальных —
-`xx B G R`. Битмапы — строки по `rup(w,8)/8` байт, всё выровнено на 4.
+Command: `op u8 | flags u8 | iseq u16 | x u16 | y u16 | w u16 | h u16` + data (lengths of all —
+`newtCmdLen` in libutmedia). Colors are an Xsun pixel `0x00BBGGRR`: in a6 the bytes are **B G R**, in the rest —
+`xx B G R`. Bitmaps are rows of `rup(w,8)/8` bytes, everything aligned to 4.
 
-| op | данные | смысл |
+| op | data | meaning |
 |---|---|---|
-| a1 | `4·w·h` | ? (в начале, обычно 1×1) |
-| a2 | 4: цвет | заливка прямоугольника |
-| a3 | цвет + битмап | заливка по маске (1 — цвет, 0 — не трогать) |
-| a4 | 4: sx, sy | копирование области |
-| a5 | цвет0 + цвет1 + битмап | двухцветный битмап |
-| a6 | строки по `rup(3w,4)` байт B G R | пиксели |
-| a7 | `rup(6 + яркость + 2·цветность, 4)` | видео YUV (ниже) |
-| a8 | 8 | границы мыши |
-| a9 | 8 (фон, основной) + `rup(2·rb·h, 4)` | курсор: форма и маска подряд, `rb = rup(w,8)/8`; x, y — горячая точка; 0×0 — скрыть |
-| ab | 4 | светодиоды клавиатуры |
-| ac | 8 | служебная (перед b1/a7: `00000001`, прежний iseq) |
-| af | 12 (ff) | метка iseq — ждёт подтверждения |
-| b1 | `rup(cnt·nch·2, 4)` | звук (ниже) |
-| b9, d1 | 0 | служебные (d1 — конец начального обмена) |
-| d8 | `8·y` | служебная |
-| ad, ae, b0, b3–b5, ba–bd, bf | — | сжатые команды Xsun (текст из кэша глифов, списки прямоугольников, линии, сжатые изображения); сервер шлёт их, только если терминал объявил их в c5 — без них рисует простыми |
+| a1 | `4·w·h` | ? (at the start, usually 1×1) |
+| a2 | 4: color | fill rectangle |
+| a3 | color + bitmap | fill by mask (1 — color, 0 — leave untouched) |
+| a4 | 4: sx, sy | copy area |
+| a5 | color0 + color1 + bitmap | two-color bitmap |
+| a6 | rows of `rup(3w,4)` bytes B G R | pixels |
+| a7 | `rup(6 + luma + 2·chroma, 4)` | YUV video (below) |
+| a8 | 8 | mouse bounds |
+| a9 | 8 (background, foreground) + `rup(2·rb·h, 4)` | cursor: shape and mask consecutively, `rb = rup(w,8)/8`; x, y — hotspot; 0×0 — hide |
+| ab | 4 | keyboard LEDs |
+| ac | 8 | auxiliary (before b1/a7: `00000001`, previous iseq) |
+| af | 12 (ff) | iseq marker — waits for acknowledgment |
+| b1 | `rup(cnt·nch·2, 4)` | audio (below) |
+| b9, d1 | 0 | auxiliary (d1 — end of initial exchange) |
+| d8 | `8·y` | auxiliary |
+| ad, ae, b0, b3–b5, ba–bd, bf | — | compressed Xsun commands (text from glyph cache, rectangle lists, lines, compressed images); the server sends them only if the terminal declared them in c5 — without them it draws with simple commands |
 
-**Звук b1** (общий счётчик iseq): `x = aseq<<12 | фаза`, `y = отсчётов в блоке − 1`,
-`w = nch<<12 | cnt`, `h = (nch−1)<<12 | чередование−1`; данные — `cnt·nch` отсчётов int16
-big-endian на позициях блока `фаза, фаза+чередование, …` (потеря пакета прореживает блок, а не рвёт
-звук). Частота всегда 48 кГц (сервер пересчитывает), стерео — L R по очереди. Громкость микшера —
-масштаб отсчётов на сервере, отдельной команды нет; громкость самого DTU (клавиши) — у терминала,
-серверу она сообщается в c6. b1 может обрезаться концом пакета — берутся пришедшие отсчёты. Звук
-шлёт процесс `utaudio` сеанса своим потоком (свой порт и нумерация).
+**Audio b1** (shared iseq counter): `x = aseq<<12 | phase`, `y = samples in block − 1`,
+`w = nch<<12 | cnt`, `h = (nch−1)<<12 | interleave−1`; data — `cnt·nch` int16
+big-endian samples at block positions `phase, phase+interleave, …` (packet loss thins the block rather than breaking
+the audio). The rate is always 48 kHz (the server resamples), stereo — L R alternating. Mixer volume —
+sample scaling on the server, there is no separate command; the DTU's own volume (keys) is at the terminal,
+reported to the server in c6. b1 may be truncated by the end of a packet — the samples that arrived are taken. Audio
+is sent by the session's `utaudio` process in its own stream (its own port and numbering).
 
-**Микрофон** (записано с DTU, аналоговая гарнитура в гнёзда терминала). Пока программа сеанса читает
-`/dev/SUNWut/utaudio/N`, utaudio шлёт терминалу каждые 2 с команду **b2**: `x = 0`, `y` — 0x12bf в
-первой, дальше 0x017f (смысл не выяснен), `w = h = 0`, данные 8 байт: IPv4 и UDP-порт сервера, куда
-слать звук, `0000`. Конец записи — b2 с `y = 0xffff`. Терминал отвечает на каждую b2 командой
-**`c9 | время`** с данными `порт u16 | 0000` — порт, с которого пойдёт звук (5498), при остановке — 0.
-Звук идёт с этого порта на указанный адрес пакетами по 528 байт, 200 в секунду: заголовок 16 байт
-(`seq | 0 | 1 | 0 | 0x00cb | 0x0010 | 1 | 0`), команда **ac** (8 байт: `00000001`, прежний iseq) и
-команда **b1** в том же формате, что и для вывода: `x = 0`, `y = 239`, `w = 0x10f0` (1 канал, 240
-отсчётов), `h = 0`, затем 240 отсчётов int16 big-endian — **моно, 48 кГц**, 5 мс на пакет; iseq у ac
-и b1 общий (+2 на пакет). Сервер отдаёт программе тот формат, который она задала (AUDIO_SETINFO; по
-умолчанию μ-law 8 кГц), пересчитывая сам. Уровень с аналоговой гарнитуры низкий (пик ~5000), с
-заметным фоном 50 Гц.
+**Microphone** (recorded from a DTU, analog headset in the terminal's jacks). While the session program reads
+`/dev/SUNWut/utaudio/N`, utaudio sends the terminal a **b2** command every 2 s: `x = 0`, `y` — 0x12bf in
+the first, then 0x017f (meaning not determined), `w = h = 0`, data 8 bytes: IPv4 address and UDP port of the server to
+send audio to, `0000`. End of recording — b2 with `y = 0xffff`. The terminal replies to each b2 with command
+**`c9 | time`** with data `port u16 | 0000` — the port from which audio will go (5498), 0 when stopping.
+Audio goes from this port to the specified address in packets of 528 bytes, 200 per second: 16-byte header
+(`seq | 0 | 1 | 0 | 0x00cb | 0x0010 | 1 | 0`), **ac** command (8 bytes: `00000001`, previous iseq) and
+**b1** command in the same format as for output: `x = 0`, `y = 239`, `w = 0x10f0` (1 channel, 240
+samples), `h = 0`, then 240 int16 big-endian samples — **mono, 48 kHz**, 5 ms per packet; iseq is shared by ac
+and b1 (+2 per packet). The server gives the program the format it requested (AUDIO_SETINFO; by
+default μ-law 8 kHz), converting it itself. The level from the analog headset is low (peak ~5000), with a
+noticeable 50 Hz hum.
 
-**Видео a7** (mplayer `-vo x11:tsrt` → `mproxy` сеанса → терминал): `src_w, src_h u16`, `00`, флаги
-`dpcm<<6 | subx<<3 | suby` (sub 3 = 4), затем `src_h` строк яркости (dpcm: 4-битные коды, старший
-полубайт первым, `pred = clamp(pred + q[код])`, pred = 0x80 в начале строки,
-`q = -100 -80 -60 -40 -20 -10 -4 -1 1 4 10 20 40 60 80 100`; иначе байт на пиксель), затем U и V по
-`ceil(w/subx) × ceil(h/suby)`; YUV → RGB по BT.601; x, y, w, h — куда (с масштабированием). mproxy
-работает только если терминал объявил a7 в c5 и сообщает полосу (заголовок терминала [8]).
+**Video a7** (mplayer `-vo x11:tsrt` → session `mproxy` → terminal): `src_w, src_h u16`, `00`, flags
+`dpcm<<6 | subx<<3 | suby` (sub 3 = 4), then `src_h` luma rows (dpcm: 4-bit codes, high
+nibble first, `pred = clamp(pred + q[code])`, pred = 0x80 at the start of a row,
+`q = -100 -80 -60 -40 -20 -10 -4 -1 1 4 10 20 40 60 80 100`; otherwise one byte per pixel), then U and V at
+`ceil(w/subx) × ceil(h/suby)`; YUV → RGB per BT.601; x, y, w, h — destination (with scaling). mproxy
+works only if the terminal declared a7 in c5 and reports bandwidth (terminal header [8]).
 
-**Несколько потоков.** На один UDP-порт терминала шлют несколько процессов: Xsun сеанса (новый при
-вставке/извлечении карты и после выхода), utaudio, mproxy — каждый со своего порта и со своей
-нумерацией. Каждому — свои стартовые c6/c7/c1/c2/c5 и подтверждения; ввод — только Xsun.
+**Multiple streams.** Several processes send to one terminal UDP port: the session's Xsun (a new one on
+card insert/remove and after logout), utaudio, mproxy — each from its own port and with its own
+numbering. Each gets its own initial c6/c7/c1/c2/c5 and acknowledgments; input — Xsun only.
 
-## UDP: ввод и состояние (терминал → сервер)
+## UDP: input and status (terminal → server)
 
-Заголовок 16 байт: `seq | 0 | раунд | 0x07d0 | полоса (×8 КБ/с) | 0x00ff | последний принятый seq
-сервера | 0x0900` (0x0908 — просить LZ). Пустой пакет `заголовок + 0000` — подтверждение. Команды —
-слово `тип<<24 | время 24 бит (мс)` + данные:
+16-byte header: `seq | 0 | round | 0x07d0 | bandwidth (×8 KB/s) | 0x00ff | last accepted server seq | 0x0900`
+(0x0908 — request LZ). An empty packet `header + 0000` is an acknowledgment. Commands —
+a word `type<<24 | time 24 bit (ms)` + data:
 
-- `c1` клавиатура: `00 | раскладка | модификаторы u16 | 6 кодов USB HID | 0000`. Модификаторы: 1 Ctrl,
-  2 LShift, 4 Alt, 8 LMeta, 0x20 RShift, 0x40 AltGr, 0x100 Num, 0x200 Caps. Раскладка — HID
-  bCountryCode (номер в `keytable.map` Xsun: 33 US, 23 Russia). Пока клавиша зажата, терминал
-  повторяет состояние каждые ~0,5 с — без этого Xsun не делает автоповтор. Переключение раскладки —
-  в сеансе (Alt+Shift), не терминалом.
-- `ca` — то же, что c1, с номером события (шлётся вместе с c1).
-- `c2` мышь: `0x40|кнопки | x | y | 0`, кнопки 1, 2, 4, колесо — 8 и 0x10.
-- `c4` — запрос перерисовки пропущенного: `c4 | 1 | первый iseq | последний iseq` (после потери).
-- `c5` — возможности: слово `op<<24 | параметр` на каждую команду вывода, которую терминал умеет
+- `c1` keyboard: `00 | layout | modifiers u16 | 6 USB HID codes | 0000`. Modifiers: 1 Ctrl,
+  2 LShift, 4 Alt, 8 LMeta, 0x20 RShift, 0x40 AltGr, 0x100 Num, 0x200 Caps. Layout — HID
+  bCountryCode (number in Xsun's `keytable.map`: 33 US, 23 Russia). While a key is held, the terminal
+  repeats the state every ~0.5 s — without this Xsun does not auto-repeat. Layout switching —
+  in the session (Alt+Shift), not by the terminal.
+- `ca` — same as c1, with an event number (sent together with c1).
+- `c2` mouse: `0x40|buttons | x | y | 0`, buttons 1, 2, 4, wheel — 8 and 0x10.
+- `c4` — redraw request for missing data: `c4 | 1 | first iseq | last iseq` (after loss).
+- `c5` — capabilities: a word `op<<24 | parameter` for each output command the terminal supports
   (Sun Ray 3: a6 1e40d5, a2 1cb001, a5 25e00c, a3 27d00c, a4 27d003, a7 2ce069, b9 002040, aa 001001,
-  d2 011fff, сжатые…).
-- `c6` — строка «com.sun.corona:P1:SunRayP9-<прошивка>» и двоичный хвост; в нём громкость DTU
-  (`u16`, 0x1f максимум) и mute. Шлётся заново при каждом изменении.
-- `c7` — три прямоугольника: максимум (0,0,0x1400,0x0640) и текущий режим (0,0,W,H) дважды.
-- `cb` — статус (раз в 0,1–0,5 с).
-- `c9` — ответ на b2 (микрофон): `порт u16 | 0000`, см. выше.
-Начало: пустой пакет, c6, c7+c1+c2, c5 (после первого пакета сервера).
+  d2 011fff, compressed…).
+- `c6` — the string "com.sun.corona:P1:SunRayP9-<firmware>" and a binary tail; it contains the DTU
+  volume (`u16`, 0x1f maximum) and mute. Sent again on every change.
+- `c7` — three rectangles: maximum (0,0,0x1400,0x0640) and current mode (0,0,W,H) twice.
+- `cb` — status (every 0.1–0.5 s).
+- `c9` — reply to b2 (microphone): `port u16 | 0000`, see above.
+Start: empty packet, c6, c7+c1+c2, c5 (after the first packet from the server).
 
-## TCP 7011 (utdevmgrd): устройства терминала
+## TCP 7011 (utdevmgrd): terminal devices
 
-Строки `\n`. Терминал подключается сам: `connect`, затем каждое устройство и интерфейс:
+Lines separated by `\n`. The terminal connects itself: `connect`, then each device and interface:
 
 ```
 device term=IEEE802.<SN> bus=usb usb.curconf=0 rddver=1,2 devid=N owner fda=no termip=IP:7777
        callme=dtu nunits=1 class=0.0.0 prod=VID.PID.bcdDevice usb.devidx=1.2.3 usb.devmisc=18.1.1
-       usb.usb=210 usb.maxpkt=40 manuf=?ucs-2:x-ms-0409;СТРОКА model=… serial=… addr=1.1.2.8 t=…
-unit   term=… bus=usb addr=… devid=N unitid=КОНФ.ИНТЕРФЕЙС.АЛЬТ class=8.6.80 owner
+       usb.usb=210 usb.maxpkt=40 manuf=?ucs-2:x-ms-0409;STRING model=… serial=… addr=1.1.2.8 t=…
+unit   term=… bus=usb addr=… devid=N unitid=CONF.INTERFACE.ALT class=8.6.80 owner
        [usb.iconf=…] usb.conf=+BASE64- t=…
 ```
-VID, PID, класс — десятичные; bcdDevice, bcdUSB, maxpkt, `t` — hex; пробелы в строках — `_`; `addr` —
-путь по концентраторам (свои концентраторы DTU — `1.1`, `1.1.2`), последнее число — номер устройства
-в сообщениях 7777; `usb.conf` — дескриптор конфигурации целиком (base64 без `=`, в `+…-`). Сервер
-занимает устройство: `allocate term=… bus=usb addr=… owner=IP_СЕРВЕРА:ПОРТ uid=0 lease=none` (и с
-`unitid=`), терминал повторяет `device`/`unit` с владельцем. Отключение: `unit … owner` (пусто), затем
-`detach term=… bus=usb addr=… devid=N`. Пульс: `beat t=…` — сервер возвращает; сервер шлёт свой раз в
-20 с. Последовательный порт — `bus=ser addr=0`, ридер — `bus=sc sc.props=sc.status:in_sc.atr:…`.
+VID, PID, class are decimal; bcdDevice, bcdUSB, maxpkt, `t` are hex; spaces in strings are `_`; `addr` is
+the path through hubs (the DTU's own hubs are `1.1`, `1.1.2`), the last number is the device number
+in 7777 messages; `usb.conf` is the configuration descriptor in full (base64 without `=`, in `+…-`). The server
+claims a device: `allocate term=… bus=usb addr=… owner=SERVER_IP:PORT uid=0 lease=none` (and with
+`unitid=`), the terminal repeats `device`/`unit` with the owner. Disconnect: `unit … owner` (empty), then
+`detach term=… bus=usb addr=… devid=N`. Heartbeat: `beat t=…` — the server echoes it; the server sends its own every
+20 s. Serial port — `bus=ser addr=0`, reader — `bus=sc sc.props=sc.status:in_sc.atr:…`.
 
-## TCP 7777: работа с устройством (сервер → терминал)
+## TCP 7777: device I/O (server → terminal)
 
-Подключается сервер (`callme=dtu`), на каждое занятое устройство — своё соединение. Сообщение —
-заголовок 16 байт (сетевой порядок):
+The server connects (`callme=dtu`), one connection per claimed device. Message —
+16-byte header (network order):
 
-| байты | поле |
+| bytes | field |
 |---|---|
 | 0–1 | `UT` |
-| 2–3 | длина сообщения целиком |
-| 4–5 | код |
-| 6–7 | длина данных (bulk: сколько передать / принять; ответ повторяет) |
-| 8 | номер устройства (последнее число `addr`) |
-| 9 | конечная точка (0x81 IN, 0x01 OUT, 0 — управляющая) |
-| 10–11 | эхо в ответе (у последовательного порта — команда) |
-| 12–15 | в запросе — значение; в ответе — состояние: ≥ 0 — передано байт, < 0 — ошибка `0xfff0fffX` |
+| 2–3 | total message length |
+| 4–5 | code |
+| 6–7 | data length (bulk: how much to send / receive; the reply repeats it) |
+| 8 | device number (last number of `addr`) |
+| 9 | endpoint (0x81 IN, 0x01 OUT, 0 — control) |
+| 10–11 | echo in the reply (for the serial port — command) |
+| 12–15 | in a request — a value; in a reply — status: ≥ 0 — bytes transferred, < 0 — error `0xfff0fffX` |
 
-**USB (utstoraged):** 0x61/0x62 — открыть/закрыть канал конечной точки; 0xb4 — управляющий запрос
-(setup 8 байт little endian, для OUT — данные); 0x87 — bulk OUT; 0x96 — bulk IN; 0x42 — прерывания;
-0x34 — пульс сервера (терминал возвращает; 3 без ответа — разрыв); 0x36 — освобождение после
-`detach`. Не больше 0x800 байт за сообщение, каждое ждёт ответа. Ошибки: X = 4 — STALL (сервер делает
-clear halt и reset recovery Bulk-Only), `fff0fffb` — отказ SET_INTERFACE. Последовательность: SET_CONFIGURATION
-1, GET_INTERFACE, открыть 0x81 и 0x01, через 2 с GET MAX LUN, затем Bulk-Only (CBW 31 байт, данные, CSW
-13 байт). Подробнее, со скоростью и правкой сервера, — `docs/STORAGE.md`.
+**USB (utstoraged):** 0x61/0x62 — open/close the endpoint channel; 0xb4 — control request
+(8-byte setup in little endian, for OUT — data); 0x87 — bulk OUT; 0x96 — bulk IN; 0x42 — interrupts;
+0x34 — server heartbeat (the terminal echoes it; 3 without a reply — disconnect); 0x36 — release after
+`detach`. No more than 0x800 bytes per message, each waits for a reply. Errors: X = 4 — STALL (the server does
+clear halt and Bulk-Only reset recovery), `fff0fffb` — SET_INTERFACE refused. Sequence: SET_CONFIGURATION
+1, GET_INTERFACE, open 0x81 and 0x01, after 2 s GET MAX LUN, then Bulk-Only (CBW 31 bytes, data, CSW
+13 bytes). More details, with speed and the server patch — `docs/STORAGE.md`.
 
-**Последовательный порт (utseriald):** устройство на сервере `$UTDEVROOT/dev/term/a`. Каждое открытие —
-`allocate … bus=ser addr=0 unitid=0` по 7011 и своё соединение 7777:
-- `1002` — настройка, ответ — тот же заголовок со значением 0: `0001` скорость (код B-скорости
-  Solaris: 9 — 1200, 13 — 9600, 14 — 19200, 15 — 38400, 18 — 115200), `0002` бит в символе, `0003`
-  стоп-биты, `0004` чётность (0 нет, 1 нечёт, 2 чёт), `0006` RTS/CTS, `0007`/`0008` XOFF/XON, `0009`
-  XON/XOFF, `000a` сброс очередей (1 приём, 2 передача, 3 обе), `000c`/`000d` поднять/опустить линии
-  (биты TIOCM), `000e` — состояние линий, `000f` — дождаться отправки;
-- `1003` — данные в порт; терминал возвращает сообщение, когда данные отправлены;
-- `1004` — чтение до [6] байт: терминал держит запрос и отвечает, когда пришли байты;
-- `1001` — закрытие (`0b08`, `0c08` → ответ `fff0fffc`, висящий `1004` отпускается пустым ответом).
-Открытие: настройки, `000c 6`, `000e`, `1004`; закрытие: `000f`, `0006 0`, `000a 3`, `000d 4`, `1001`.
+**Serial port (utseriald):** the device on the server is `$UTDEVROOT/dev/term/a`. Each open —
+`allocate … bus=ser addr=0 unitid=0` over 7011 and its own 7777 connection:
+- `1002` — configuration, reply — the same header with value 0: `0001` speed (Solaris B-speed
+  code: 9 — 1200, 13 — 9600, 14 — 19200, 15 — 38400, 18 — 115200), `0002` bits per character, `0003`
+  stop bits, `0004` parity (0 none, 1 odd, 2 even), `0006` RTS/CTS, `0007`/`0008` XOFF/XON, `0009`
+  XON/XOFF, `000a` flush queues (1 receive, 2 transmit, 3 both), `000c`/`000d` raise/drop lines
+  (TIOCM bits), `000e` — line status, `000f` — wait for transmit;
+- `1003` — data to the port; the terminal returns the message when the data has been sent;
+- `1004` — read up to [6] bytes: the terminal holds the request and replies when bytes arrive;
+- `1001` — close (`0b08`, `0c08` → reply `fff0fffc`, a pending `1004` is released with an empty reply).
+Open: settings, `000c 6`, `000e`, `1004`; close: `000f`, `0006 0`, `000a 3`, `000d 4`, `1001`.
 
-## Что эмулятор не делает (пока)
+## What the emulator does not do (yet)
 
-LZ-сжатие пакетов, сжатые команды Xsun (b3–b5, bb, ba, ad/bf…), DHCP-параметры
-Sun Ray (терминал узнаёт сервер из анонса или из настройки), обновление прошивки, OSD-меню DTU.
+LZ packet compression, compressed Xsun commands (b3–b5, bb, ba, ad/bf…), Sun Ray DHCP parameters
+(the terminal learns the server from the announcement or from configuration), firmware updates, DTU OSD menu.

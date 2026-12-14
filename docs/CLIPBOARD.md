@@ -1,77 +1,79 @@
-# Буфер обмена между хостом и сеансом Sun Ray
+# Clipboard between the host and a Sun Ray session
 
-В протоколе Sun Ray (SRSS 4.0) буфера обмена нет: терминал — это экран, клавиатура и мышь, всё
-остальное живёт на сервере. Эмулятор (`tools/srss-client`) переносит текст в обе стороны тем, что в
-протоколе есть: **на сервер — набором с клавиатуры, с сервера — пикселями экрана**. Сервер ничего
-дополнительного не требует, кроме маленькой программы `srcopy` для обратного направления.
+**English** | [Русский](CLIPBOARD.ru.md)
 
-## Хост → сеанс: набор (Ctrl+Alt+Shift+V)
+The Sun Ray protocol (SRSS 4.0) has no clipboard: the terminal is a screen, keyboard, and mouse; everything
+else lives on the server. The emulator (`tools/srss-client`) moves text in both directions using what the
+protocol does have: **to the server — by typing on the keyboard, from the server — via screen pixels**. The server requires nothing
+extra except the small `srcopy` program for the reverse direction.
 
-«Клавиатура → Передать содержимое буфера в сеанс» (сочетание по умолчанию Ctrl+Alt+Shift+V,
-меняется в «Горячих клавишах»):
+## Host → session: typing (Ctrl+Alt+Shift+V)
 
-1. Окно берёт текст CLIPBOARD хоста (пусто — PRIMARY) — после того как отпущены клавиши сочетания
-   (иначе Ctrl/Alt/Shift попали бы в набор).
-2. Каждый символ переводится в нажатие клавиши USB HID с Shift или без (`paste_text`, srclient.c):
-   латиница и знаки ASCII — по раскладке US, кириллица — по ЙЦУКЕН. Если нужна другая раскладка,
-   в очередь ставится переключение раскладки сеанса (Alt+Shift — как переключает сам пользователь;
-   эмулятор следит, какая раскладка в сеансе сейчас). Символы, одинаковые в обеих раскладках
-   (цифры, пробел, `-=!%*()_+`, перевод строки, табуляция), раскладку не переключают.
-3. Очередь уходит серверу по нажатию раз в 4 мс (сообщения `c1`, как у DTU). `\r\n` — один перевод
-   строки; символы, которых нет ни в одной раскладке, пропускаются.
-4. В строке состояния — «Вставка N символов (Esc — остановить)». Останавливают: любая клавиша (она
-   сама не уходит), вставка/извлечение карты, другой сеанс, обрыв связи — с числом ненабранных.
+“Keyboard → Pass the clipboard to the session” (default shortcut Ctrl+Alt+Shift+V,
+changeable in “Shortcuts…”):
 
-Работает в любом поле любой программы сеанса и на экране входа (это обычный набор). Ограничения:
-скорость (около 125 символов в секунду: нажатие и отпускание — по 4 мс), автозамена и автоотступы редакторов срабатывают как при наборе руками,
-символы вне US/ЙЦУКЕН не передаются.
+1. The window takes the text from the host CLIPBOARD (if empty — PRIMARY) — after the shortcut keys are released
+   (otherwise Ctrl/Alt/Shift would end up in the typed text).
+2. Each character is translated into a USB HID key press with or without Shift (`paste_text`, srclient.c):
+   Latin letters and ASCII characters — using the US layout, Cyrillic — using ЙЦУКЕН. If another layout is needed,
+   a session layout switch is queued (Alt+Shift — just as the user switches it;
+   the emulator tracks which layout the session currently has). Characters that are the same in both layouts
+   (digits, space, `-=!%*()_+`, newline, tab) do not switch the layout.
+3. The queue is sent to the server one key press every 4 ms (messages `c1`, as on a DTU). `\r\n` — one line
+   break; characters that are in neither layout are skipped.
+4. In the status bar — “Inserting N characters (Esc — stop)”. It is stopped by: any key (it
+   itself is not sent), card insertion/removal, another session, connection loss — with the number of untyped characters.
 
-**Псевдо-MAC в сеанс** («Сервер → Передать псевдо-MAC в сеанс») — тот же механизм: набирается
+Works in any field of any session program and on the login screen (it is ordinary typing). Limitations:
+speed (about 125 characters per second: key press and release — 4 ms each), autocorrect and auto-indent in editors trigger as with manual typing,
+characters outside US/ЙЦУКЕН are not transmitted.
+
+**Pseudo-MAC into the session** (“Server → Pass the pseudo-MAC to the session”) — the same mechanism: it types
 `080020xxxxxx`.
 
-## Сеанс → хост: srcopy (картинка с текстом)
+## Session → host: srcopy (an image with text)
 
-`srcopy` — программа для сервера (`tools/srss-client/srcopy.c`, Solaris 10 и Linux, только Xlib):
+`srcopy` — a program for the server (`tools/srss-client/srcopy.c`, Solaris 10 and Linux, Xlib only):
 
 ```sh
-команда | srcopy          # текст из stdin
-srcopy                    # выделение (PRIMARY) сеанса
-srcopy -c                 # буфер обмена (CLIPBOARD) сеанса
+command | srcopy          # text from stdin
+srcopy                    # the session's selection (PRIMARY)
+srcopy -c                 # the session's clipboard (CLIPBOARD)
 ```
 
-Она на 2 с показывает в левом верхнем углу экрана маленькое окно, пиксели которого — сам текст:
-по 3 байта на пиксель (R, G, B), 128 пикселей в строке; в начале — метка `SRC` `LIP`, длина (24 бита)
-и сумма байтов (24 бита). Сервер шлёт пиксели терминалу без потерь (команда a6, B G R), эмулятор
-узнаёт метку в начале прямоугольника (`pixels`, srclient.c), ждёт, пока прорисуется всё окно и
-сойдётся сумма, и делает текст владельцем CLIPBOARD и PRIMARY хоста (`clip_take`, `clip_request`:
-UTF8_STRING, STRING, TEXT). Настоящий DTU покажет на 2 с цветную полоску — вреда нет.
+For 2 s it shows a small window in the upper-left corner of the screen whose pixels are the text itself:
+3 bytes per pixel (R, G, B), 128 pixels per line; at the beginning — the marker `SRC` `LIP`, the length (24 bits)
+and the byte sum (24 bits). The server sends the pixels to the terminal losslessly (command a6, B G R), the emulator
+recognizes the marker at the start of the rectangle (`pixels`, srclient.c), waits until the whole window is drawn and
+the sum matches, and makes the text the owner of the host CLIPBOARD and PRIMARY (`clip_take`, `clip_request`:
+UTF8_STRING, STRING, TEXT). A real DTU will show a colored stripe for 2 s — no harm done.
 
-Пределы: столько, сколько помещается на экран (1280×900 — около 315 КБ; больше — отказ с пределом);
-на заблокированном экране не работает (окно блокировки сверху); кодировку не меняет (UTF-8 сеанса
-приходит как есть). Проверено: 1 МБ — отказ с сообщением, 123 байта с кириллицей — целы.
+Limits: as much as fits on the screen (1280×900 — about 315 KB; more — refusal with the limit);
+does not work on a locked screen (the lock window is on top); does not change the encoding (the session's UTF-8
+comes through as is). Verified: 1 MB — refusal with a message, 123 bytes with Cyrillic — intact.
 
-Сборка на Solaris 10 (Sun Studio):
+Building on Solaris 10 (Sun Studio):
 ```sh
 cc -O -o srcopy srcopy.c -I/usr/openwin/include -L/usr/openwin/lib -R/usr/openwin/lib -lX11
 ```
-Поставить в каталог, который есть в PATH всех пользователей сервера; «Клавиатура → Получить
-содержимое буфера из сеанса…» в окне эмулятора напоминает, как пользоваться.
+Install into a directory that is in the PATH of all server users; “Keyboard → Get
+the clipboard of the session…” in the emulator window reminds you how to use it.
 
-## Буфер хоста в окне эмулятора
+## Host clipboard in the emulator window
 
-- **Диалоги** (имя карты, сервер, каталог, порт): Ctrl+V при любой раскладке (по коду клавиши V) и
-  Shift+Insert — CLIPBOARD (пусто — PRIMARY), средняя кнопка — PRIMARY; вставляется первая строка,
-  управляющие символы выбрасываются; правка — Left/Right, Home/End, Backspace/Delete, щелчок ставит
-  курсор.
-- **Токен новой виртуальной карты** после «Создать виртуальную карту» — сразу в CLIPBOARD и PRIMARY
-  (чтобы зарегистрировать его на сервере).
-- **Псевдо-MAC** — «Сервер → Передать псевдо-MAC в буфер обмена» (`080020xxxxxx`, как в именах SRSS
+- **Dialogs** (card name, server, directory, port): Ctrl+V in any layout (by key code V) and
+  Shift+Insert — CLIPBOARD (if empty — PRIMARY), middle button — PRIMARY; the first line is pasted,
+  control characters are discarded; editing — Left/Right, Home/End, Backspace/Delete, a click places
+  the cursor.
+- **New virtual card token** after “Create a virtual card” — immediately into CLIPBOARD and PRIMARY
+  (to register it on the server).
+- **Pseudo-MAC** — “Server → Pass the pseudo-MAC to the clipboard” (`080020xxxxxx`, as in SRSS names
   `IEEE802.…`, `pseudo.…`).
 
-## Почему так
+## Why this way
 
-- Отдельный канал (TCP-служба на сервере) потребовал бы новой серверной службы и доступа к X-сеансу
-  пользователя; набор и пиксели идут теми же путями, что и у настоящего терминала, работают с любым
-  сервером SRSS 4.0 и не открывают ничего нового в сети.
-- На сервер — набор, а не вставка X-выделения: у сервера нет «владельца» текста хоста, а набор
-  понимает любая программа, включая окно входа и консольные программы.
+- A separate channel (a TCP service on the server) would require a new server service and access to the user's X session;
+  typing and pixels go along the same paths as on a real terminal, work with any
+  SRSS 4.0 server, and open nothing new on the network.
+- To the server — typing, not X-selection pasting: the server has no “owner” of the host text, while typing
+  is understood by any program, including the login window and console programs.
